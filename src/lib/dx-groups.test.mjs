@@ -21,6 +21,33 @@ test("parseDx: key หรือ dxpos ที่ไม่รู้จัก = inv
   assert.equal(parseDx(null, "x"), "invalid");
 });
 
+// S–T ที่ทั้ง AN ไม่มี V–Y
+const INJURY =
+  "((LEFT(dg.icd10, 3) BETWEEN ? AND ?) AND NOT EXISTS (SELECT 1 FROM iptdiag nx WHERE nx.an = dg.an AND (LEFT(nx.icd10, 3) BETWEEN ? AND ?)))";
+const COLS = { icd10: "dg.icd10", an: "dg.an", diagtype: "dg.diagtype" };
+
+test("dxGroupSql: S/T ไม่มี V–Y ใช้ NOT EXISTS ของ AN เดียวกัน", () => {
+  assert.deepEqual(parseDx("injury_no_ext", "sdx"), { keys: ["injury_no_ext"], pos: "sdx" });
+  assert.deepEqual(dxGroupSql(COLS, ["injury_no_ext"]), { sql: INJURY, params: ["S00", "T98", "V00", "Y99"] });
+});
+
+test("dxGroupSql: หลายกลุ่มเป็น OR, NOT EXISTS ไม่กระทบกลุ่มอื่น, params ตามลำดับ ? ไม่ขึ้นกับลำดับที่เลือก", () => {
+  const both = { sql: `((LEFT(dg.icd10, 3) BETWEEN ? AND ?) OR ${INJURY})`, params: ["E40", "E46", "S00", "T98", "V00", "Y99"] };
+  assert.deepEqual(dxGroupSql(COLS, ["malnutrition", "injury_no_ext"]), both);
+  assert.deepEqual(dxGroupSql(COLS, ["injury_no_ext", "malnutrition"]), both);
+  assert.equal(dxGroupSql(COLS, ["malnutrition", "injury_no_ext"], "pdx").sql, `(${both.sql} AND dg.diagtype = '1')`);
+});
+
+test("dxGroupSql: pdx/sdx กรองเฉพาะแถว S/T ไม่กรอง V–Y", () => {
+  assert.equal(dxGroupSql(COLS, ["injury_no_ext"], "pdx").sql, `(${INJURY} AND dg.diagtype = '1')`);
+  assert.equal(dxGroupSql(COLS, ["injury_no_ext"], "sdx").sql, `(${INJURY} AND (dg.diagtype IS NULL OR dg.diagtype <> '1'))`);
+});
+
+test("dxGroupSql: ขาดคอลัมน์ที่ต้องใช้ = throw ไม่ได้ SQL ที่มี undefined", () => {
+  assert.throws(() => dxGroupSql({ icd10: "d.icd10" }, ["malnutrition", "injury_no_ext"]), /an/);
+  assert.throws(() => dxGroupSql({ icd10: "d.icd10" }, ["malnutrition"], "pdx"), /diagtype/);
+});
+
 test("dxGroupSql: ช่วงเป็น bind parameter จาก DX_GROUPS", () => {
   assert.deepEqual(dxGroupSql({ icd10: "d.icd10" }, ["malnutrition"]), {
     sql: "(LEFT(d.icd10, 3) BETWEEN ? AND ?)",
