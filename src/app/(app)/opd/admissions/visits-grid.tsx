@@ -6,6 +6,7 @@ import { DataGrid, gridColumnHelper, type SummaryGrid } from "@/components/data-
 import { copyable } from "@/components/copy-button/copy-button";
 import { PatientName } from "@/components/patient-name/patient-name";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
+import { DxFilter } from "@/components/dx-filter/dx-filter";
 import { MultiSelect } from "@/components/multi-select/multi-select";
 import { FdhPreviewModal } from "@/components/fdh-preview/fdh-preview";
 import { usePersistedFilter } from "@/lib/persisted-filter";
@@ -24,7 +25,7 @@ import { ClosePrivilegeButton } from "./close-button";
 import { AppCloseBadge, Cid, HisCloseBadge } from "./close-log";
 import { HisHcode, RightCheckContext, RightCheckStatus, SrmHcode, SrmRight, SrmStatus, useRightCheck } from "./right-check";
 
-const FILTERS = ["pttypes", "deps", "unclosed"] as const;
+const FILTERS = ["pttypes", "deps", "dx", "dxpos", "unclosed"] as const;
 const dash = <span className="text-muted">–</span>;
 const nowrap = { className: "whitespace-nowrap" };
 const CLAIM_LABEL: Record<ClaimStatus, string> = { closed: "ปิดสิทธิแล้ว", authen_only: "มีแค่ authen", none: "ยังไม่ปิดสิทธิ" };
@@ -320,7 +321,7 @@ function SelectionBar({ onClear }: { onClear: () => void }) {
 export function VisitsGrid({ pttypeOptions, depOptions }: { pttypeOptions: CodeOptionGroup[]; depOptions: CodeOptionGroup[] }) {
   usePersistedFilter("opd/admissions", FILTERS);
   const { start, end } = useDateRange(OPD_MAX_DAYS);
-  const { pttypes, deps, unclosed, set } = useUrlParams(FILTERS);
+  const { pttypes, deps, dx, dxpos, unclosed, set } = useUrlParams(FILTERS);
   const [picked, setPicked] = useState<Map<string, VisitRow>>(() => new Map());
   const toggle = (rows: VisitRow[], on: boolean) =>
     setPicked((prev) => {
@@ -355,7 +356,7 @@ export function VisitsGrid({ pttypeOptions, depOptions }: { pttypeOptions: CodeO
           />
           <DataGrid<VisitRow, VisitsPage>
             endpoint="/api/opd/admissions"
-            params={{ start, end, pttypes, deps, unclosed }}
+            params={{ start, end, pttypes, deps, dx, dxpos, unclosed }}
             liveSearch
             // fragment: ตัวกรองทุกตัวอยู่แถวเดียวกับช่องค้นหาของ DataGrid (จอแคบขึ้นบรรทัดใหม่เอง)
             toolbar={
@@ -363,6 +364,7 @@ export function VisitsGrid({ pttypeOptions, depOptions }: { pttypeOptions: CodeO
                 <FundSelect groups={pttypeOptions} value={split(pttypes)} onChange={(v) => set({ pttypes: v.join(",") })} />
                 <MultiSelect label="กรองตามสิทธิการรักษา" hideLabel groups={pttypeOptions} value={split(pttypes)} onChange={(v) => set({ pttypes: v.join(",") })} />
                 <MultiSelect label="กรองตามแผนก" hideLabel groups={depOptions} value={split(deps)} onChange={(v) => set({ deps: v.join(",") })} />
+                <DxFilter />
                 <div role="group" aria-label="วันที่รับบริการ" className="flex items-center gap-2">
                   <DateRangeFilter
                     maxDays={OPD_MAX_DAYS}

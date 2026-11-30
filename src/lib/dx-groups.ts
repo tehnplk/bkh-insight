@@ -1,8 +1,8 @@
-// กลุ่มโรค (ICD-10) ที่ใช้กรอง admission และนับบนหน้าแรก: นิยามที่เดียว pure ไม่มี import ใช้ได้ทั้ง route และหน้า (client)
-// ช่วงเทียบ LEFT(icd10, 3) แบบรวมปลาย เพราะ iptdiag.icd10 ของ HOSxP ไม่มีจุด (E43, E440, E441)
+// กลุ่มโรค (ICD-10) ที่ใช้กรอง admission/visit และนับบนหน้าแรก: นิยามที่เดียว pure ไม่มี import ใช้ได้ทั้ง route และหน้า (client)
+// ช่วงเทียบ LEFT(icd10, 3) แบบรวมปลาย เพราะ icd10 ของ iptdiag/ovstdiag ใน HOSxP ไม่มีจุด (E43, E440, E441)
 
 type DxRanges = readonly (readonly [string, string])[];
-/** without = ทั้ง AN ต้องไม่มีรหัสในช่วงนี้ ไม่ว่า diagtype ไหน (V–Y ใน HOSxP มี diagtype 1–5 ปนกัน) */
+/** without = ทั้ง AN (หรือ VN) ต้องไม่มีรหัสในช่วงนี้ ไม่ว่า diagtype ไหน (V–Y ใน HOSxP มี diagtype 1–5 ปนกัน) */
 type DxGroup = { key: string; label: string; ranges: DxRanges; without?: DxRanges };
 
 export const DX_GROUPS = [
@@ -33,18 +33,22 @@ export function parseDx(rawDx: string | null, rawPos: string | null): { keys: Dx
 const anyOf = (parts: string[]) => (parts.length > 1 ? `(${parts.join(" OR ")})` : parts.join(""));
 const inRanges = (icd10: string, ranges: DxRanges) => anyOf(ranges.map(() => `(LEFT(${icd10}, 3) BETWEEN ? AND ?)`));
 
+/** an = แถวของ iptdiag (IPD), vn = แถวของ ovstdiag (OPD) ส่งได้ตัวเดียว ; ทุกค่าเป็นชื่อคอลัมน์คงที่ในโค้ด ห้ามมาจากผู้ใช้ */
+type DxCols = { icd10: string; diagtype?: string } & ({ an?: string; vn?: never } | { vn: string; an?: never });
+
 /**
  * `((LEFT(icd10, 3) BETWEEN ? AND ?) OR …)` + ตำแหน่ง ; params มาจาก DX_GROUPS เท่านั้น (ผู้ใช้ส่งแค่ key) ห้ามเรียกด้วย keys ว่าง
- * กลุ่มที่มี without ต่อ NOT EXISTS เฉพาะกลุ่มนั้น (ตำแหน่งกรองเฉพาะแถวของ ranges) ต้องส่ง an ; pdx/sdx ต้องส่ง diagtype ขาด = throw
+ * กลุ่มที่มี without ต่อ NOT EXISTS เฉพาะกลุ่มนั้น (ตำแหน่งกรองเฉพาะแถวของ ranges) ต้องส่ง an หรือ vn ; pdx/sdx ต้องส่ง diagtype ขาด = throw
  */
-export function dxGroupSql(cols: { icd10: string; an?: string; diagtype?: string }, keys: readonly DxKey[], pos: DxPos = "all") {
+export function dxGroupSql(cols: DxCols, keys: readonly DxKey[], pos: DxPos = "all") {
   const groups: readonly DxGroup[] = DX_GROUPS.filter((g) => keys.includes(g.key));
-  if (!cols.an && groups.some((g) => g.without)) throw new Error("dxGroupSql: กลุ่มที่มี without ต้องส่งคอลัมน์ an");
+  const nx = cols.vn ? `ovstdiag nx WHERE nx.vn = ${cols.vn}` : cols.an && `iptdiag nx WHERE nx.an = ${cols.an}`;
+  if (!nx && groups.some((g) => g.without)) throw new Error("dxGroupSql: กลุ่มที่มี without ต้องส่งคอลัมน์ an หรือ vn");
   if (!cols.diagtype && pos !== "all") throw new Error("dxGroupSql: pdx/sdx ต้องส่งคอลัมน์ diagtype");
   const ors = anyOf(
     groups.map((g) => {
       const has = inRanges(cols.icd10, g.ranges);
-      return g.without ? `(${has} AND NOT EXISTS (SELECT 1 FROM iptdiag nx WHERE nx.an = ${cols.an} AND ${inRanges("nx.icd10", g.without)}))` : has;
+      return g.without ? `(${has} AND NOT EXISTS (SELECT 1 FROM ${nx} AND ${inRanges("nx.icd10", g.without)}))` : has;
     }),
   );
   const posSql = pos === "pdx" ? ` AND ${cols.diagtype} = '1'` : pos === "sdx" ? ` AND (${cols.diagtype} IS NULL OR ${cols.diagtype} <> '1')` : "";
