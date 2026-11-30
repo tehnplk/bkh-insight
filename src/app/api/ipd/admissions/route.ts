@@ -157,7 +157,7 @@ const XLSX_COLUMNS: XlsxColumn<XlsxRow>[] = [
   { key: "uc_money", header: "ลูกหนี้สิทธิ (บาท)", width: 14, type: "money" },
 ];
 
-/** GET ?start&end[&pttypes=89,77][&wards=01,02][&dx=malnutrition[&dxpos=pdx|sdx]][&adjrw_min=0.5][&adjrw_max=2] + พารามิเตอร์ DataGrid: admission ที่จำหน่ายในช่วง ไม่ส่ง = ทุกสิทธิ/ทุก ward/ทุกโรค */
+/** GET ?start&end[&pttypes=89,77][&wards=01,02][&dx=malnutrition,injury_no_ext[&dxpos=pdx|sdx]][&adjrw_min=0.5][&adjrw_max=2] + พารามิเตอร์ DataGrid: admission ที่จำหน่ายในช่วง ไม่ส่ง = ทุกสิทธิ/ทุก ward/ทุกโรค */
 export async function GET(request: NextRequest) {
   if (!(await isAuthed())) return unauthorized();
   const params = request.nextUrl.searchParams;
@@ -171,7 +171,7 @@ export async function GET(request: NextRequest) {
   const dxSel = parseDx(params.get("dx"), params.get("dxpos"));
   if (dxSel === "invalid") return badRequest("dx หรือ dxpos ไม่ถูกต้อง");
   // มีรหัสในกลุ่มที่เลือก (OR ข้ามกลุ่ม) ตามตำแหน่งรหัส ; alias dg เพราะ d ใช้กับ dchstts ใน FROM
-  const dx = dxSel && dxGroupSql({ icd10: "dg.icd10", diagtype: "dg.diagtype" }, dxSel.keys, dxSel.pos);
+  const dx = dxSel && dxGroupSql({ icd10: "dg.icd10", an: "dg.an", diagtype: "dg.diagtype" }, dxSel.keys, dxSel.pos);
   const adj = parseAdjrw(params.get("adjrw_min"), params.get("adjrw_max"));
   if (adj === "invalid") return badRequest("adjrw_min/adjrw_max ไม่ถูกต้อง");
   const { min: adjMin, max: adjMax } = adj;
