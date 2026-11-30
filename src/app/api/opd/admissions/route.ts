@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { escapeLike, hisQuery, insightQuery } from "@/lib/db";
 import { facetRows, inFilterSql, parseColumnFilters, parseGridQuery, type FacetPage } from "@/lib/grid-query";
 import { columnFilterWhere, loadFacet, type ColumnFilterDefs, type SqlValue } from "@/lib/column-filter-sql";
+import { dxGroupSql, parseDx } from "@/lib/dx-groups";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { formatBaht } from "@/lib/number-format";
 import { sexAgeText } from "@/lib/sex-age";
@@ -187,7 +188,7 @@ function admitText(r: VisitRow): string {
 }
 
 /**
- * GET ?start&end[&pttypes=89,77][&deps=053][&unclosed=1][&cf={...}] + พารามิเตอร์ DataGrid: visit ผู้ป่วยนอกในช่วงวันรับบริการ
+ * GET ?start&end[&pttypes=89,77][&deps=053][&dx=malnutrition,injury_no_ext[&dxpos=pdx|sdx]][&unclosed=1][&cf={...}] + พารามิเตอร์ DataGrid: visit ผู้ป่วยนอกในช่วงวันรับบริการ
  * &facet=<คอลัมน์>[&facetQ=] -> ค่าที่ไม่ซ้ำของคอลัมน์ (ตัวกรองหัวคอลัมน์)
  */
 export async function GET(request: NextRequest) {
@@ -200,6 +201,10 @@ export async function GET(request: NextRequest) {
   if (rawPttypes === "invalid") return badRequest("pttypes ไม่ถูกต้อง");
   const rawDeps = parseCodes(params.get("deps"));
   if (rawDeps === "invalid") return badRequest("deps ไม่ถูกต้อง");
+  const dxSel = parseDx(params.get("dx"), params.get("dxpos"));
+  if (dxSel === "invalid") return badRequest("dx หรือ dxpos ไม่ถูกต้อง");
+  // มีรหัสในกลุ่มที่เลือก (OR ข้ามกลุ่ม) ตามตำแหน่งรหัส แบบเดียวกับ /api/ipd/admissions (prove-query ผ่าน: ovstdiag ix_vn_icd_unique)
+  const dx = dxSel && dxGroupSql({ icd10: "dg.icd10", vn: "dg.vn", diagtype: "dg.diagtype" }, dxSel.keys, dxSel.pos);
   // unclosed=1: เฉพาะ visit ที่ยังไม่มีเลขปิดสิทธิ (ช่อง "ไม่พบเลขปิดสิทธิ")
   const unclosed = params.get("unclosed") === "1";
   const grid = parseGridQuery<SortKey>(params, SORTABLE);
@@ -247,6 +252,10 @@ export async function GET(request: NextRequest) {
       if (depCodes) {
         parts.push(inList(depSql("o"), depCodes.length));
         args.push(...depCodes);
+      }
+      if (dx) {
+        parts.push(`EXISTS (SELECT 1 FROM ovstdiag dg WHERE dg.vn = o.vn AND ${dx.sql})`);
+        args.push(...dx.params);
       }
       if (q) {
         const like = `%${escapeLike(q)}%`;

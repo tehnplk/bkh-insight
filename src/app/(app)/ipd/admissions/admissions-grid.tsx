@@ -9,11 +9,11 @@ import {
   DateRangeFilter,
   useDateRange,
 } from "@/components/date-range-filter/date-range-filter";
+import { DxFilter } from "@/components/dx-filter/dx-filter";
 import { MultiSelect } from "@/components/multi-select/multi-select";
 import { FdhPreviewModal } from "@/components/fdh-preview/fdh-preview";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { usePersistedFilter } from "@/lib/persisted-filter";
-import { DX_GROUPS, DX_POSITIONS } from "@/lib/dx-groups";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import type { CodeOptionGroup } from "@/app/api/fund/types";
@@ -53,7 +53,6 @@ import { ClaimBadge } from "@/app/(app)/fund/_components/claim-badge";
 import { OVERDUE_VALUES, UNSENT_VALUES } from "@/app/api/fdh/claim-batch/claim";
 
 const FILTERS = ["pttypes", "wards", "dx", "dxpos"] as const;
-const DX_OPTIONS = [{ value: "dx", label: "กลุ่มโรค", options: DX_GROUPS.map((g) => ({ value: g.key, label: g.label })) }];
 /** ข้อความอัตรา เช่น "เฉพาะสิทธิ UC: AdjRW × อัตราตามวันจำหน่าย · ตั้งแต่ 16 ก.ย. 2569 5,100.00 บาท (หน่วยบริการหลักต่างจังหวัด 9,860.00 บาท) · ..." */
 const RATE_NOTE = `เฉพาะสิทธิ UC: AdjRW × อัตราตามวันจำหน่าย · ${ADJRW_RATES.map((r) => `ตั้งแต่ ${formatThaiDate(r.from)} ${formatBaht(r.normal)} บาท (หน่วยบริการหลักต่างจังหวัด ${formatBaht(r.outProvince)} บาท)`).join(" · ")}`;
 const dash = <span className="text-muted">–</span>;
@@ -888,31 +887,7 @@ export function AdmissionsGrid({
               value={split(wards)}
               onChange={(v) => set({ wards: v.join(",") })}
             />
-            <MultiSelect
-              label="กรองตามกลุ่มโรค"
-              hideLabel
-              allLabel="ทุกกลุ่มโรค"
-              groups={DX_OPTIONS}
-              value={split(dx)}
-              // ไม่เลือกกลุ่มโรค = ตำแหน่งรหัสไม่มีความหมาย ล้างไปด้วย
-              onChange={(v) => set(v.length ? { dx: v.join(",") } : { dx: null, dxpos: null })}
-            />
-            {dx && (
-              <label className="flex items-center gap-2 text-sm" title="ตำแหน่งรหัสโรค">
-                <span className="sr-only">ตำแหน่งรหัสโรค</span>
-                <select
-                  value={dxpos || "all"}
-                  onChange={(e) => set({ dxpos: e.target.value === "all" ? null : e.target.value })}
-                  className={SELECT_CLASS}
-                >
-                  {DX_POSITIONS.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <DxFilter />
             <div
               role="group"
               aria-label="วันที่จำหน่าย"
