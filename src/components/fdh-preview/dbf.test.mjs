@@ -70,7 +70,7 @@ test("round trip: C left/space padded and truncated by bytes, N right aligned wi
 
 test("toEclaim with a DBF writer: {FILE}.dbf per folder, INS has HCODE, same rows and values as TEXT", () => {
   const files = [
-    { file: "INS", columns: [], rows: [{ HN: "1", INSCL: "OFC", HCODE: "11252", ec_datein: "2026-01-01", SEQ: "v1", HTYPE: "1" }] },
+    { file: "INS", columns: [], rows: [{ HN: "1", INSCL: "OFC", HCODE: "11252", ec_datein: "2026-01-01", SEQ: "v1", ec_htype: "1" }] },
     { file: "PAT", columns: [], rows: [{ HCODE: "11252", HN: "1", DOB: "1990-05-02", TITLE: "นาย", FNAME: "สมชาย", LNAME: "ใจดี" }] },
     { file: "CHA", columns: [], rows: [{ HN: "1", DATE: "2026-11-16", CHRGITEM: "03", AMOUNT: "150.00", claim_amount: "100.00", SEQ: "v1" }] },
     { file: "DRU", columns: [], rows: [{ SEQ: "v1", AMOUNT: "20", DRUGPRICE: "1.5", TOTCOPAY: "0.00", TOTAL: "30.00" }] },

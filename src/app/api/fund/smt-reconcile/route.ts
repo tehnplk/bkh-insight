@@ -5,7 +5,7 @@ import { facetRows, filterRows, parseColumnFilters, parseGridQuery, type GridPag
 import { todayIso } from "@/lib/thai-date";
 import { xlsxResponse } from "@/lib/xlsx";
 import { badRequest, isAuthed, unauthorized } from "../_lib/fund";
-import { fiscalYearOf, parseFiscalYear } from "../uc-dashboard/dashboard";
+import { FY_BACK, fiscalYearOf, parseFiscalYear } from "../uc-dashboard/dashboard";
 import {
   STATUS_LABEL, hsubMissing, reconcile, summarize, toLine,
   type ReconcileRow, type ReconcileStatus, type ReconcileSummary, type SmtApiRow, type SmtLine, type StmFileInput,
@@ -72,6 +72,7 @@ function parseFy(params: URLSearchParams, today: string) {
   const currentFy = fiscalYearOf(today);
   return params.get("fy") ? parseFiscalYear(params.get("fy")!, currentFy) : currentFy;
 }
+const badFy = (today: string) => badRequest(`ดูได้เฉพาะเดือนบริการในปีงบ ${fiscalYearOf(today) - FY_BACK}–${fiscalYearOf(today)}`);
 
 // $1, $2 = เดือนบริการแรก/สุดท้ายของปีงบ ; hsub_total = รายงานพึงจ่าย รพ.สต. ที่แนบกับไฟล์ (ไม่มี = null)
 const STM_SQL = `SELECT f.doc_no, f.patient_type, f.period_month, f.run_no, f.transfer_date, f.net_total, h.net_total AS hsub_total
@@ -99,7 +100,7 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const today = todayIso();
   const fy = parseFy(params, today);
-  if (fy === null) return badRequest("fy ไม่ถูกต้อง");
+  if (fy === null) return badFy(today);
   const grid = parseGridQuery(params, SORTABLE);
   if (!grid.ok) return badRequest(grid.error);
   const { page, pageSize, sort, dir, q, format } = grid.query;
@@ -154,7 +155,7 @@ export async function POST(request: NextRequest) {
   if (!(await isAuthed())) return unauthorized();
   const today = todayIso();
   const fy = parseFy(request.nextUrl.searchParams, today);
-  if (fy === null) return badRequest("fy ไม่ถูกต้อง");
+  if (fy === null) return badFy(today);
   try {
     // cache ว่างจะดึงสดตรงนี้เลย (อายุ ~0) จึงไม่ต้องล้าง
     const { fetched_at } = await loadSmt(fy, smtEnd(fy, today));
