@@ -19,22 +19,22 @@ export const ECLAIM_MAX_BYTES = 10 * 1024 * 1024;
  * `=` ว่าง = ไม่มีแหล่งข้อมูลหรือไฟล์ TXT ของ HOSxP ส่งว่าง ; ต่อท้าย `:2` = ทศนิยม 2 ตำแหน่ง, `:n` = ตัวเลขไม่เติมทศนิยม (1, 100, 0) แบบไฟล์ของ HOSxP
  */
 export const ECLAIM_COLUMNS: Record<string, string> = {
-  INS: "HN INSCL SUBTYPE CID DATEIN=ec_datein DATEEXP=ec_dateexp HOSPMAIN=ec_hospmain HOSPSUB=ec_hospsub GOVCODE=ec_govcode GOVNAME=ec_govname PERMITNO DOCNO=ec_docno OWNRPID=ec_ownrpid OWNNAME=ec_ownname AN SEQ SUBINSCL RELINSCL= HTYPE",
+  INS: "HN INSCL SUBTYPE CID DATEIN=ec_datein DATEEXP=ec_dateexp HOSPMAIN=ec_hospmain HOSPSUB=ec_hospsub GOVCODE=ec_govcode GOVNAME=ec_govname PERMITNO DOCNO=ec_docno OWNRPID=ec_ownrpid OWNNAME=ec_ownname AN SEQ SUBINSCL RELINSCL= HTYPE=ec_htype",
   PAT: "HCODE HN CHANGWAT AMPHUR DOB SEX MARRIAGE OCCUPA NATION PERSON_ID NAMEPAT TITLE FNAME LNAME IDTYPE",
   OPD: "HN CLINIC=ec_clinic DATEOPD TIMEOPD SEQ UUC",
   ORF: "HN DATEOPD CLINIC=ec_clinic REFER REFERTYPE SEQ",
   ODX: "HN DATEDX CLINIC=ec_clinic DIAG DXTYPE DRDX=ec_drdx PERSON_ID SEQ",
   OOP: "HN DATEOPD CLINIC=ec_clinic OPER DROPID PERSON_ID SEQ",
-  IPD: "HN AN DATEADM TIMEADM DATEDSC TIMEDSC DISCHS DISCHT WARDDSC DEPT ADM_W UUC SVCTYPE",
+  IPD: "HN AN DATEADM TIMEADM DATEDSC TIMEDSC DISCHS DISCHT WARDDSC DEPT ADM_W=ec_adm_w UUC SVCTYPE",
   IRF: "AN REFER REFERTYPE",
   IDX: "AN DIAG DXTYPE DRDX",
-  IOP: "AN OPER OPTYPE DROPID DATEIN TIMEIN DATEOUT TIMEOUT",
+  IOP: "AN OPER OPTYPE DROPID DATEIN TIMEIN DATEOUT=ec_dateout TIMEOUT=ec_timeout",
   CHT: "HN AN DATE TOTAL:2 PAID:2 PTTYPE=ec_pttype PERSON_ID SEQ",
   CHA: "HN AN DATE CHRGITEM AMOUNT:2 PERSON_ID SEQ",
   AER: "HN AN DATEOPD AUTHAE AEDATE AETIME AETYPE REFER_NO REFMAINI IREFTYPE REFMAINO OREFTYPE UCAE EMTYPE SEQ AESTATUS DALERT TALERT",
   ADP: "HN AN DATEOPD TYPE CODE QTY:n RATE:n SEQ CAGCODE DOSE CA_TYPE SERIALNO TOTCOPAY:n USE_STATUS TOTAL:2 QTYDAY TMLTCODE=ec_tmlt STATUS1 BI CLINIC=ec_clinic ITEMSRC= PROVIDER= GRAVIDA GA_WEEK DCIP/E_SCR=DCIP/E_screen LMP SP_ITEM",
   LVD: "SEQLVD AN DATEOUT TIMEOUT DATEIN TIMEIN QTYDAY",
-  DRU: "HCODE HN AN CLINIC=ec_clinic PERSON_ID DATE_SERV DID DIDNAME=ec_didname AMOUNT:n DRUGPRIC=DRUGPRICE:2 DRUGCOST:2 DIDSTD=ec_didstd UNIT UNIT_PACK=ec_unitpack SEQ DRUGTYPE= DRUGREMARK PA_NO TOTCOPAY:n USE_STATUS TOTAL=",
+  DRU: "HCODE HN AN CLINIC=ec_clinic PERSON_ID DATE_SERV DID DIDNAME AMOUNT:n DRUGPRIC=DRUGPRICE:2 DRUGCOST:2 DIDSTD=ec_didstd UNIT UNIT_PACK SEQ DRUGTYPE= DRUGREMARK PA_NO TOTCOPAY:n USE_STATUS TOTAL=",
 };
 
 const spec = (file: string) =>
@@ -116,7 +116,7 @@ export const adpRows = (rows: FileRow[], inscl: (r: FileRow) => string = () => "
   sumRows(
     rows.map((r) => ({ ...r, CODE: inscl(r) === "OFC" ? (r.ec_billcode ?? "") : r.CODE, USE_STATUS: !r.AN && String(r.TYPE) === "11" ? "2" : r.USE_STATUS })),
     ["QTY", "TOTAL", "TOTCOPAY"],
-    ["PROVIDER", "CLINIC", "ec_clinic"], // ไม่อยู่ในไฟล์ (PROVIDER) หรือต่างกันตามแผนกที่สั่ง: ใช้ของแถวแรก
+    ["PROVIDER", "ITEMSRC", "CLINIC", "ec_clinic"], // ไม่อยู่ในไฟล์ (PROVIDER, ITEMSRC) หรือต่างกันตามแผนกที่สั่ง: ใช้ของแถวแรก
   );
 
 /** NAMEPAT ของ e-Claim = "ชื่อ  นามสกุล , คำนำหน้า" (เว้นสองช่องหลังชื่อ) แบบไฟล์ของ HOSxP ไม่ใช่ค่า NAMEPAT ของ FDH */
@@ -180,6 +180,9 @@ const PREP: Record<string, (rows: FileRow[], inscl: (r: FileRow) => string) => F
   DRU: (rows) => rows.filter((r) => Number(r.AMOUNT) !== 0).map((r) => (r.AN ? r : { ...r, USE_STATUS: "2" })),
 };
 
+/** แฟ้มที่ e-Claim ส่ง SEQ ว่างในแถวผู้ป่วยใน (มี AN) เหมือนเดิม ; แฟ้ม FDH ส่ง SEQ = visit ที่ admit (INS/AER มี SEQ ทั้งสองแบบ) */
+const NO_IP_SEQ = ["CHT", "CHA", "ADP", "DRU"];
+
 /**
  * แยกเป็นโฟลเดอร์ละสิทธิ (INSCL ของแฟ้ม INS) เพราะ e-Claim นำเข้าทีละสิทธิ: แถวของแฟ้มอื่นตามสิทธิของ SEQ (OP) / AN (IP) ใน INS ;
  * PAT ไปทุกสิทธิที่ HN นั้นมี ; ไม่พบใน INS = NO-INS ; ทุกโฟลเดอร์มีครบ 16 แฟ้ม ; ส่ง dbf = เขียน {FILE}.dbf แทน {FILE}.txt ;
@@ -201,7 +204,10 @@ export function toEclaim(files: File[], dbf?: DbfWriter, hm: FileRow[] = []): Ec
   for (const f of files) {
     if (!ECLAIM_COLUMNS[f.file]) continue; // PHDB, LABFU
     const inscl = (r: FileRow) => scheme.get(s(r[key])) ?? "NO-INS";
-    const rows = f.file === "OOP" ? [...f.rows, ...healthMedOop(rowsOf("OPD"), rowsOf("PAT"), hm)] : f.rows;
+    const rows =
+      f.file === "OOP" ? [...f.rows, ...healthMedOop(rowsOf("OPD"), rowsOf("PAT"), hm)]
+      : NO_IP_SEQ.includes(f.file) ? f.rows.map((r) => (r.AN ? { ...r, SEQ: "" } : r))
+      : f.rows;
     for (const r of PREP[f.file]?.(rows, inscl) ?? rows) {
       const targets = f.file === "PAT" ? [...(byHn.get(s(r.HN)) ?? ["NO-INS"])] : [inscl(r)];
       for (const inscl of targets) {

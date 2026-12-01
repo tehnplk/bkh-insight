@@ -25,7 +25,7 @@ const DBF = {
 };
 // ค่าที่มาจากคอลัมน์ชื่ออื่นของแฟ้ม FDH หรือคอลัมน์ช่วย ec_* ใน SQL
 const SRC = { "INS.DATEIN": "ec_datein", "INS.DATEEXP": "ec_dateexp", "INS.GOVCODE": "ec_govcode", "INS.GOVNAME": "ec_govname", "INS.DOCNO": "ec_docno", "INS.OWNRPID": "ec_ownrpid", "INS.OWNNAME": "ec_ownname", "INS.HOSPMAIN": "ec_hospmain", "INS.HOSPSUB": "ec_hospsub", "ODX.DRDX": "ec_drdx", "CHT.PTTYPE": "ec_pttype", "ADP.DCIP/E_SCR": "DCIP/E_screen", "ADP.TMLTCODE": "ec_tmlt", "DRU.DRUGPRIC": "DRUGPRICE",
-  "DRU.DIDNAME": "ec_didname", "DRU.DIDSTD": "ec_didstd", "DRU.UNIT_PACK": "ec_unitpack" };
+  "DRU.DIDSTD": "ec_didstd", "INS.HTYPE": "ec_htype", "IPD.ADM_W": "ec_adm_w", "IOP.DATEOUT": "ec_dateout", "IOP.TIMEOUT": "ec_timeout" };
 for (const f of ["OPD", "ORF", "ODX", "OOP", "ADP", "DRU"]) SRC[`${f}.CLINIC`] = "ec_clinic";
 
 test("column order of every file matches the e-Claim DBF headers", () => {
@@ -109,7 +109,7 @@ test("toEclaim OP: folder per INSCL, all 16 files, empty = 0 bytes, no header, n
     { file: "PAT", columns: [], rows: [{ HN: "1", DOB: "1990-05-02", NAMEPAT: "นายสมชาย ใจดี", TITLE: "นาย", FNAME: "สมชาย", LNAME: "ใจดี" }] },
     { file: "OPD", columns: [], rows: [{ HN: "1", DATEOPD: "2026-10-31", TIMEOPD: "0905", SEQ: "v1", DETAIL: "x" }, { HN: "1", SEQ: "v1" }, { HN: "1", SEQ: "v2" }] },
     { file: "CHA", columns: [], rows: [{ CHRGITEM: "01", AMOUNT: "10.00", claim_amount: "10.00", SEQ: "v1" }] },
-    { file: "DRU", columns: [], rows: [{ SEQ: "v1", AMOUNT: "1", ec_didname: "x|y", USE_STATUS: "1" }, { SEQ: "v1", AMOUNT: "0" }] },
+    { file: "DRU", columns: [], rows: [{ SEQ: "v1", AMOUNT: "1", DIDNAME: "x|y", USE_STATUS: "1" }, { SEQ: "v1", AMOUNT: "0" }] },
     { file: "LABFU", columns: [], rows: [{ SEQ: "v2" }] },
     { file: "PHDB", columns: [], rows: [{ SEQ: "v1" }] },
   ];
@@ -167,6 +167,27 @@ test("OOP like HOSxP: skip ec_skip/0009/no code, dental repeats ec_n, DROPID = e
     "1|20261116|01401|8717811|123456|p|v2",
     "1|20261116|01401|8717820|123456|p|v2",
   ].map((l) => `${l}\r\n`).join(""));
+});
+
+test("toEclaim IP keeps the old values: no SEQ in CHT/CHA/ADP/DRU (INS/AER keep it), ADP merged regardless of ITEMSRC, ec_* for HTYPE/ADM_W/DATEOUT/TIMEOUT", () => {
+  const r = { HN: "1", AN: "a1", SEQ: "v1" };
+  const adp = { ...r, TYPE: 15, RATE: "100.00", QTY: "1.00", TOTAL: "100.00", TOTCOPAY: "0.00", ec_billcode: "" };
+  const [ofc] = toEclaim([
+    { file: "INS", columns: [], rows: [{ ...r, INSCL: "OFC", HTYPE: "", ec_htype: "1" }] },
+    { file: "IPD", columns: [], rows: [{ ...r, ADM_W: "3.46", ec_adm_w: "3.455" }] },
+    { file: "IOP", columns: [], rows: [{ AN: "a1", DATEOUT: "2026-11-05", TIMEOUT: "0900", ec_dateout: "1899-12-30", ec_timeout: "0000" }] },
+    { file: "CHT", columns: [], rows: [{ ...r, TOTAL: "200.00" }] },
+    { file: "CHA", columns: [], rows: [{ ...r, CHRGITEM: "15", AMOUNT: "200.00", claim_amount: "200.00" }] },
+    { file: "AER", columns: [], rows: [r] },
+    { file: "ADP", columns: [], rows: [{ ...adp, CODE: "XXXXXX", ITEMSRC: "1" }, { ...adp, CODE: "32001", ITEMSRC: "2" }] },
+    { file: "DRU", columns: [], rows: [{ ...r, AMOUNT: "1" }] },
+  ]);
+  const lines = (f) => ofc.files.find((x) => x.name === `${f}.txt`).data.split("\r\n").filter(Boolean).map((l) => l.split("|"));
+  const at = (f, c) => lines(f).map((l) => l[DBF[f].split("|").indexOf(c)]);
+  for (const f of ["CHT", "CHA", "ADP", "DRU"]) assert.deepEqual(at(f, "SEQ"), [""], f);
+  for (const f of ["INS", "AER"]) assert.deepEqual(at(f, "SEQ"), ["v1"], f);
+  assert.deepEqual([at("ADP", "QTY"), at("ADP", "TOTAL"), at("ADP", "ITEMSRC")], [["2"], ["200.00"], [""]]);
+  assert.deepEqual([at("INS", "HTYPE"), at("IPD", "ADM_W"), at("IOP", "DATEOUT"), at("IOP", "TIMEOUT")], [["1"], ["3.455"], ["18991230"], ["0000"]]);
 });
 
 test("toEclaim IP: rows follow INSCL of AN, unknown AN goes to NO-INS", () => {

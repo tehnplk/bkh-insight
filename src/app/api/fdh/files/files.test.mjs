@@ -31,7 +31,7 @@ test("every file has one page SQL: date params first, LIMIT/OFFSET last", () => 
   assert.equal(fileColumns("op", "INS")[0], "HN");
   // MySQL ต้องได้ '\r' '\n' (backslash จริง) ไม่ใช่ CR/LF ใน SQL
   assert.ok(pageSql("op", "OPD").includes(String.raw`'\r', ' '), '\n', ' '`));
-  assert.ok(pageSql("ip", "IPD").includes("ROUND(COALESCE(i.bw, 0) / 1000, 3) AS `ADM_W`"));
+  assert.ok(pageSql("ip", "IPD").includes("ROUND(COALESCE(i.bw, 0) / 1000, 2) AS `ADM_W`"));
 });
 
 test("ADP.TMLTCODE: filled in code from icode helper column (not a file column)", async () => {
@@ -80,6 +80,29 @@ test("OPD SQL (FDH) has no health_med scan; e-Claim Thai medicine rows by VN: pl
   assert.equal(s.match(/\?/g).length, 3);
   assert.match(s, /hs\.vn IN \(\?, \?, \?\)/);
   assert.match(s, /LEFT\(COALESCE\(.*hp\.cid, ''\), 6\) AS DROPID/);
+});
+
+test("FDH values: ITEMSRC, HTYPE, right details from ap, IOP end date, IP SEQ = admit visit, DRU without SP_ITEM; e-Claim ec_* stay out of the files", () => {
+  for (const t of FDH_TYPES) {
+    const adp = exportSql(t, "ADP"), dru = exportSql(t, "DRU"), ins = exportSql(t, "INS");
+    assert.ok(adp.includes("NOT REGEXP '^XX' THEN '2' ELSE '1' END AS `ITEMSRC`") && fileColumns(t, "ADP").includes("SP_ITEM"), t);
+    assert.ok(adp.includes("COALESCE(ia.vn, op.vn, '') AS `SEQ`") && dru.includes("COALESCE(i.vn, op.vn, '') AS `SEQ`"), t);
+    assert.ok(dru.includes("COALESCE(du.code, '') AS `SIGCODE`"), t);
+    assert.equal(fileColumns(t, "DRU").length, 23);
+    assert.ok(!fileColumns(t, "DRU").includes("SP_ITEM"), t);
+    assert.ok(ins.includes("CASE WHEN t.hipdata_code IN ('SSS', 'SSI') THEN '1' ELSE '' END AS `HTYPE`") && ins.includes("'1' AS ec_htype"), t);
+    for (const c of ["DATE_FORMAT(ap.expire_date, '%Y-%m-%d') AS `DATEEXP`", "ap.nhso_govcode, '') AS `GOVCODE`", "ap.nhso_govname, '') AS `GOVNAME`"]) assert.ok(ins.includes(c), `${t} ${c}`);
+    // pp ไม่มีคอลัมน์ในแฟ้มแล้ว แต่ join/ORDER BY ต้องอยู่ (จำนวนและลำดับแถวเท่าเดิม)
+    assert.ok(ins.includes("LEFT JOIN patient_pttype pp ON") && ins.endsWith("pp.patient_pttype_id"), t);
+    for (const f of FILE_ORDER[t]) assert.ok(!fileColumns(t, f).some((c) => c.startsWith("ec_")), `${t}/${f}`);
+  }
+  const [opCha, ipCha] = FDH_TYPES.map((t) => exportSql(t, "CHA"));
+  assert.ok(opCha.includes("COALESCE(op.vn, '') AS `SEQ`") && opCha.includes("GROUP BY op.hn, op.an, op.vn,") && !opCha.includes("a.vn"));
+  assert.ok(ipCha.includes("COALESCE(a.vn, '') AS `SEQ`") && ipCha.includes("GROUP BY op.hn, op.an, a.vn,") && !ipCha.includes("op.vn"));
+  assert.ok(exportSql("op", "CHT").includes("vs.vn AS `SEQ`") && exportSql("ip", "CHT").includes("a.vn AS `SEQ`"));
+  const iop = exportSql("ip", "IOP");
+  assert.ok(iop.includes("CASE WHEN io.enddate >= '1990-01-01' THEN io.enddate ELSE io.opdate END, '%Y-%m-%d') AS `DATEOUT`"));
+  assert.ok(iop.includes("CASE WHEN io.enddate >= '1990-01-01' THEN COALESCE(io.endtime, io.optime) ELSE io.optime END, '%H%i') AS `TIMEOUT`"));
 });
 
 test("toTxt: header, | separator, CRLF, null empty, cleans | CR LF and quotes", () => {
