@@ -48,6 +48,11 @@ test("reconcile: รวม total ต่อ key แบบสตางค์ จ�
   assert.ok(!rows.some((r) => r.key.startsWith("6808")));
 });
 
+test("reconcile: สองไฟล์ key เดียวกัน ยอดกับ stm_doc เป็นของไฟล์เดียวกัน (modal ของ /fund/stm-import เช็คจาก stm_doc)", () => {
+  const rows = reconcile([smt("6910_OP_01", 100)], [stm("11252_OPUCS256910_01", "2026-10-01", "OP", 1, "100.00"), stm("11252_OPUCS256910_1", "2026-10-01", "OP", 1, "70.00")], 2570);
+  assert.deepEqual(rows.map((r) => [r.key, r.stm_doc, r.stm_total]), [["6910_OP_01", "11252_OPUCS256910_1", 70]]);
+});
+
 test("reconcile: ส่วนต่าง = SMT − STM และ summarize นับสถานะ", () => {
   const rows = reconcile([smt("6907_IP_02", 3570435.98)], [stm("d", "2026-07-01", "IP", 2, "3578796.44")], 2569);
   assert.equal(rows[0].status, "diff");

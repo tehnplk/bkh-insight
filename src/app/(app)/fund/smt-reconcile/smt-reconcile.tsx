@@ -58,7 +58,8 @@ const COLUMNS = col.columns([
   }),
 ]);
 
-function Detail({ row }: { row: ReconcileRow }) {
+/** ยอดเทียบและรายการโอนใน SMT ของงวดหนึ่ง ใช้ใน modal ไฟล์ของ /fund/stm-import ด้วย */
+export function ReconcileDetail({ row }: { row: ReconcileRow }) {
   return (
     <div className="flex flex-col gap-4">
       <Facts>
@@ -112,7 +113,7 @@ function Detail({ row }: { row: ReconcileRow }) {
   );
 }
 
-const renderDetail = (r: ReconcileRow) => <Detail row={r} />;
+const renderDetail = (r: ReconcileRow) => <ReconcileDetail row={r} />;
 const detailTitle = (r: ReconcileRow) => (
   <>
     งวด {r.key} <span className="font-normal text-muted">{periodLabel(r.period_month)}</span>
@@ -123,7 +124,7 @@ const Value = ({ children }: { children: ReactNode }) => <span className="font-s
 const dot = <span aria-hidden="true"> · </span>;
 
 /** "14:05 น." ถ้าเป็นวันนี้ ไม่งั้นนำหน้าด้วยวันที่ พ.ศ. (เวลาไทย UTC+7 ไม่มี DST) */
-function thaiTime(iso: string) {
+export function thaiTime(iso: string) {
   const t = new Date(Date.parse(iso) + 7 * 3_600_000).toISOString();
   const day = t.slice(0, 10);
   return `${day === todayIso() ? "" : `${formatThaiDate(day)} `}${t.slice(11, 16)} น.`;

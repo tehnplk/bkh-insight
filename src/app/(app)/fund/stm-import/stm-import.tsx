@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useTransition, type DragEvent } from "react";
-import { Upload } from "lucide-react";
+import { FileText, Upload } from "lucide-react";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
 import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatBaht, formatCount } from "@/lib/number-format";
@@ -371,6 +371,8 @@ export function StmImport({ admin }: { admin: boolean }) {
           renderDetail={admin ? renderAdminDetail : renderDetail}
           detailTitle={detailTitle}
           detailSize="medium"
+          detailInColumn="doc_no"
+          detailIcon={<FileText aria-hidden className="size-4" />}
         />
       </div>
     </Changed>

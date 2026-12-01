@@ -1,12 +1,17 @@
 "use client";
 
 import { useState, useTransition, type ReactNode } from "react";
-import { Upload } from "lucide-react";
+import Link from "next/link";
+import { ExternalLink, Upload } from "lucide-react";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
+import { stmKey } from "@/app/api/fund/smt-reconcile/reconcile";
+import type { SmtReconcilePage } from "@/app/api/fund/smt-reconcile/route";
 import type { StmFileDetail } from "@/app/api/fund/stm-import/detail/route";
 import type { StmHsubDetail, StmHsubImportResult } from "@/app/api/fund/stm-import/hsub/route";
-import { Money, Skeleton, btn, num, useJson } from "../_components/ui";
+import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
+import { Money, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
+import { ReconcileDetail, thaiTime } from "../smt-reconcile/smt-reconcile";
 import { FUNDS, SCHEMES, SECTIONS, isCalc, periodLabel, runBadge } from "./labels";
 
 const dash = <span className="text-muted">–</span>;
@@ -55,7 +60,7 @@ function byHcode(rows: StmHsubDetail["rows"]) {
 }
 
 /** รายงานพึงจ่าย รพ.สต. (Hsub) ของไฟล์ STM UC OP: เก็บเฉพาะยอดรวม นำเข้า/นำเข้าใหม่ได้ทุกคน ลบเฉพาะ admin */
-function HsubSection({ id, admin }: { id: string; admin: boolean }) {
+function HsubSection({ id, admin, onChanged }: { id: string; admin: boolean; onChanged: () => void }) {
   const query = new URLSearchParams({ stm_file_id: id });
   const { loading, data, error, retry } = useJson<StmHsubDetail>(`/api/fund/stm-import/hsub?${query}`);
   const [pending, startTransition] = useTransition();
@@ -75,6 +80,7 @@ function HsubSection({ id, admin }: { id: string; admin: boolean }) {
       }
       setMsg({ ok: true, text: done(body) });
       retry();
+      onChanged();
     });
   }
 
@@ -192,9 +198,53 @@ function HsubSection({ id, admin }: { id: string; admin: boolean }) {
   );
 }
 
-/** เนื้อหา modal ของไฟล์ STM หนึ่งไฟล์: สรุปราย REP และยอดรายกองทุนจากชีตสรุป ; UC OP มีส่วนรายงานพึงจ่าย รพ.สต. */
+/** รายการโอนใน SMT ของงวดของไฟล์ STM UC และยอดเทียบ (API เดียวกับ /fund/smt-reconcile) */
+function SmtTransfers({ file }: { file: StmFileDetail["file"] }) {
+  const key = stmKey(file);
+  const filter = { fy: String(fiscalYearOf(file.period_month)), cf: JSON.stringify({ key: [key] }) };
+  const { loading, data, error, retry } = useJson<SmtReconcilePage>(`/api/fund/smt-reconcile?${new URLSearchParams({ ...filter, pageSize: "1" })}`);
+
+  if (loading) return <Skeleton rows={4} />;
+  // smt_error: ดึง SMT ไม่ได้ rows มีแค่ฝั่ง STM ห้ามแสดงเป็น "ไม่พบรายการโอน"
+  if (!data || data.smt_error)
+    return (
+      <div role="alert">
+        <p className="font-medium text-danger">โหลดรายการโอนไม่สำเร็จ</p>
+        <p className="mt-1 text-muted">{error ?? data?.smt_error}</p>
+        <button type="button" onClick={retry} className={`${btn} mt-3`}>ลองอีกครั้ง</button>
+      </div>
+    );
+
+  const row = data.rows.at(0);
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        {data.smt_fetched_at && <span className="text-muted tabular-nums">ข้อมูล SMT ณ {thaiTime(data.smt_fetched_at)}</span>}
+        {/* แท็บใหม่: modal นี้ยังเปิดอยู่ให้เทียบกัน */}
+        <Link
+          href={`/fund/smt-reconcile?${new URLSearchParams(filter)}`}
+          target="_blank"
+          className={`inline-flex items-center gap-1 rounded underline underline-offset-2 ${focusRing}`}
+        >
+          เปิดหน้าเทียบยอดโอน
+          <ExternalLink aria-hidden="true" className="size-3.5" />
+          <span className="sr-only">(แท็บใหม่)</span>
+        </Link>
+      </div>
+      {/* งวดซ้ำได้หลายเลขที่เอกสาร (unique เฉพาะ doc_no) แต่แถวเทียบมีไฟล์เดียวต่องวด จึงแสดงเมื่อเป็นไฟล์นี้เท่านั้น */}
+      {row?.stm_doc === file.doc_no ? (
+        <ReconcileDetail row={row} />
+      ) : (
+        <p className="text-warning">ไม่มียอดเทียบของไฟล์นี้{row?.stm_doc && ` เพราะงวด ${key} เทียบกับ ${row.stm_doc}`}</p>
+      )}
+    </div>
+  );
+}
+
+/** เนื้อหา modal ของไฟล์ STM หนึ่งไฟล์: การโอนเงินจาก SMT, สรุปราย REP และยอดรายกองทุนจากชีตสรุป ; UC OP มีส่วนรายงานพึงจ่าย รพ.สต. */
 export function StmFileDetailView({ id, admin }: { id: string; admin: boolean }) {
   const { loading, data, error, retry } = useJson<StmFileDetail>(`/api/fund/stm-import/detail?${new URLSearchParams({ id })}`);
+  const [hsubRev, setHsubRev] = useState(0); // นำเข้า/ลบ Hsub แล้วโหลดยอดเทียบ SMT ใหม่
 
   if (loading) return <Skeleton rows={8} />;
   if (error || !data)
@@ -230,6 +280,14 @@ export function StmFileDetailView({ id, admin }: { id: string; admin: boolean })
         <Kpi label="หัก (บาท)" value={formatBaht(Number(f.deduction))} />
         <Kpi label="ยอดโอนสุทธิ (บาท)" value={formatBaht(Number(f.net_total))} />
       </dl>
+
+      <Section title="การโอนเงิน (SMT)">
+        {f.scheme === "UCS" ? (
+          <SmtTransfers key={hsubRev} file={f} />
+        ) : (
+          <p className="text-muted">ไม่มีรายการโอนของ {SCHEMES[f.scheme] ?? f.scheme} เพราะข้อมูล SMT ที่ใช้เทียบกับ STM มีเฉพาะ UC</p>
+        )}
+      </Section>
 
       <Section title="สรุปราย REP">
         <div className={tableBox}>
@@ -290,7 +348,7 @@ export function StmFileDetailView({ id, admin }: { id: string; admin: boolean })
         )}
       </Section>
 
-      {f.scheme === "UCS" && f.patient_type === "OP" && <HsubSection id={id} admin={admin} />}
+      {f.scheme === "UCS" && f.patient_type === "OP" && <HsubSection id={id} admin={admin} onChanged={() => setHsubRev((n) => n + 1)} />}
     </div>
   );
 }
