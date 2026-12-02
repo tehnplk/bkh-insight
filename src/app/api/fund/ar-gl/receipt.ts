@@ -34,7 +34,7 @@ export type GlBatch = {
 };
 /**
  * แถว settle/diff ของ GlBatch รวมต่อ (ชุด, วันที่, บัญชี, ธง, เครื่องหมาย) ไม่มีข้อมูลรายตัว
- * lens = หนี้เลนส์ ; old_debt = หนี้ UC ผู้ป่วยในก่อน GL_RECEIPT_START ; old_cash = หนี้ที่มีรับชำระก่อน GL_RECEIPT_START แล้ว
+ * lens = หนี้เลนส์ (ไม่ใช้กันใบแล้ว: ปีงบ 2570 ปล่อย ปีงบ 2569 กันด้วย old_debt) ; old_debt = หนี้ UC ผู้ป่วยในก่อน GL_RECEIPT_START ; old_cash = หนี้ที่มีรับชำระก่อน GL_RECEIPT_START แล้ว
  * เฉพาะ diff: debt_batches = id ของทุกชุดที่ตัดหรือปิดส่วนต่างหนี้เดียวกัน, loose = หนี้เดียวกันมีการตัดที่ไม่มีชุด
  */
 export type GlSettle = JournalGroup & { batch_id: string; entry_date: string; lens: boolean; old_debt: boolean; old_cash: boolean; loose: boolean; debt_batches: string[] };
@@ -87,10 +87,10 @@ const ipConfirmed = (t: GlTransfer) =>
   (t.settles_by_stm && !unsettledIp(t.ref_doc_no, LEDGER_START)) || isPpfs(t) || ((ppPeriod(t) ?? "") >= "6910" && t.account_code === "4301020105.223") || isRecall(t);
 
 /**
- * รายการที่ยังไม่ปล่อยจนกว่าการเงินตอบ (q = เลขข้อคำถามที่ส่งการเงิน 1 ธ.ค. 2569 ; null = ยังไม่มีเลขข้อ) ได้คำตอบแล้วแก้ที่ตารางนี้ที่เดียว
+ * รายการที่ไม่ปล่อย (q = เลขข้อคำถามที่ส่งการเงิน 1 ธ.ค. 2569 ที่ยังรอคำตอบ ; null = รอยืนยันกับการเงิน ; manual = การเงินตอบแล้วว่าคีย์ใน GL เอง) แก้ที่ตารางนี้ที่เดียว
  * transfer ตรวจเงินโอนของใบเสร็จ, ledger ตรวจรายการตัดหนี้/ส่วนต่าง (ใช้กับไฟล์ปิดส่วนต่างด้วย)
  */
-const HOLD_RULES: { q: string | null; text: string; transfer?: (t: GlTransfer) => boolean; ledger?: (g: GlSettle) => boolean }[] = [
+const HOLD_RULES: { q: string | null; manual?: true; text: string; transfer?: (t: GlTransfer) => boolean; ledger?: (g: GlSettle) => boolean }[] = [
   // ข้อ 3, 8: ผู้ป่วยนอกยังไม่ตัดรายตัวตามใบเสร็จ และบัญชีของงบปีก่อนยังไม่ยืนยัน
   {
     q: "3, 8", text: `เงิน UC ผู้ป่วยนอกที่ลงลูกหนี้หรือ ${PRIOR_YEAR_ACCOUNT.code}`,
@@ -98,14 +98,14 @@ const HOLD_RULES: { q: string | null; text: string; transfer?: (t: GlTransfer) =
   },
   // ข้อ 9: การเงินตอบเฉพาะเงินเรียกคืน .202 (isRecall) ; อุทธรณ์ DMIS/อื่นๆ และเงินผู้ป่วยในที่ลงรายได้ (เช่น .228) ยังไม่มีคำตอบ
   { q: "9", text: "เงิน UC ผู้ป่วยในที่ยังไม่ยืนยันวิธีลงบัญชี (เช่น อุทธรณ์ หรือลงรายได้ .228)", transfer: (t) => isUc(t) && sideOf(t) === "IP" && !ipConfirmed(t) },
-  // ข้อ 2, 13: ทั้งตัดหนี้และปิดส่วนต่าง ; อปท. ไม่ใช้ เพราะ GL ปีงบ 2570 ตัดหนี้เก่า ± 3102010102.102 ตรงกับเราทุก REP
-  { q: "2, 13", text: "หนี้ UC ผู้ป่วยในก่อน 1 ต.ค. 2569 ยังไม่ได้เทียบหนี้ยกมาใน GL", ledger: (g) => g.old_debt },
-  // ข้อ 14: ใบขายเดือน ต.ค. 2569 ใน GL อาจลงค่าเลนส์ใน .202 ไปแล้ว
-  { q: "14", text: "หนี้เลนส์ รอยืนยันว่า GL ตั้งค่าเลนส์ใน .217 แล้ว", ledger: (g) => g.lens },
+  // ข้อ 2, 13, 14 (การเงินตอบ 2 ธ.ค. 2569): สมุดของเราคงกติกาเดิมของปีงบ 2569 ไว้ตรวจความถูกต้องเท่านั้น GL ปีงบ 2569 ทำด้วยโปรแกรมอื่นแล้ว
+  //   หนี้ UC IP ก่อน 1 ต.ค. 2569 (รวมเลนส์ ซึ่ง GL ปีงบ 2569 ลงใน .202) ทั้งตัดหนี้และปิดส่วนต่าง ; หนี้เลนส์ปีงบ 2570 ขึ้นไป GL ตั้งใน .217 แล้ว จึงปล่อย
+  //   อปท. ไม่ใช้ เพราะ GL ปีงบ 2570 ตัดหนี้เก่า ± 3102010102.102 ตรงกับเราทุก REP
+  { q: null, manual: true, text: "หนี้ UC ผู้ป่วยในก่อน 1 ต.ค. 2569 (GL ปีงบ 2569 ลงค่าเลนส์ใน .202 ไม่แยก .217)", ledger: (g) => g.old_debt },
   // ข้อ 7: บัญชีของเงินงบปีก่อน ยกเว้นที่ยืนยันแล้ว
   { q: "7", text: `เงินที่ลง ${PRIOR_YEAR_ACCOUNT.code} (ไม่ใช่ PPFS ปีงบ 2569 หรือเงินเรียกคืนผู้ป่วยใน)`, transfer: isOther201 },
-  // หลักเดิมอาจปิดหนี้ทั้งก้อนใน GL ตั้งแต่รับเงินครั้งแรก ถ้าตัดอีกลูกหนี้จะติดลบ (ใช้กับ อปท. ด้วย)
-  { q: null, text: "หนี้ที่รับเงินบางส่วนก่อน 1 ต.ค. 2569 ซึ่ง GL อาจปิดไปแล้ว", ledger: (g) => g.old_cash },
+  // ข้อ 2, 13 (2 ธ.ค. 2569): GL ปิดหนี้ปีงบ 2569 ที่รับเงินบางส่วนตั้งแต่รับครั้งแรก เงินที่มาทีหลังลง 3102010102.102 ถ้าตัดอีกลูกหนี้จะติดลบ (ใช้กับ อปท. ด้วย)
+  { q: null, manual: true, text: "หนี้ที่รับเงินบางส่วนก่อน 1 ต.ค. 2569 (GL ปิดหนี้ตั้งแต่รับครั้งแรก เงินที่มาทีหลังลง 3102010102.102)", ledger: (g) => g.old_cash },
 ];
 
 function holds(transfers: GlTransfer[], ledger: GlSettle[]): string[] {
@@ -113,7 +113,7 @@ function holds(transfers: GlTransfer[], ledger: GlSettle[]): string[] {
     const ts = r.transfer ? transfers.filter(r.transfer) : [];
     const gs = r.ledger ? ledger.filter(r.ledger) : [];
     if (!ts.length && !gs.length) return [];
-    return `${r.text}: ${baht(sumOf(ts, (t) => t.amount) - sumOf(gs, (g) => g.amount))} (${r.q ? `รอการเงินตอบข้อ ${r.q}` : "รอยืนยันกับการเงิน"})`;
+    return `${r.text}: ${baht(sumOf(ts, (t) => t.amount) - sumOf(gs, (g) => g.amount))} (${r.manual ? "การเงินคีย์ใน GL เอง" : r.q ? `รอการเงินตอบข้อ ${r.q}` : "รอยืนยันกับการเงิน"})`;
   });
 }
 

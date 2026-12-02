@@ -137,8 +137,6 @@ const glOf = (b) => ({
     loose: false, debt_batches: r.kind === "diff" ? [...new Set(b.rows.flatMap((o) => (o.ref === r.ref && o.batch_id ? o.batch_id : [])))] : [],
   }] : [])),
 });
-/** ข้อมูลเดียวกันเมื่อการเงินยืนยันข้อ 14 (หนี้เลนส์) แล้ว ; ก่อนตอบ หนี้เลนส์ทุกปีไม่ปล่อย */
-const after14 = (data) => ({ ...data, ledger: data.ledger.map((g) => ({ ...g, lens: false })) });
 
 /** กลุ่มของสมุดรายวัน: ar_ledger + ar_transfer (ติดลบ = รับ) + ส่วนปรับลดค่าแรง */
 const groupsOf = (b) => [
@@ -481,16 +479,15 @@ test("สมุดเงินรับ: ต้อกระจกหนี้ป
   });
   const id = "2026-11-23|0238";
   cut(b, id);
-  const [held, ...none] = glReceipts("2026-11", after14(glOf(b)));
+  const [held, ...none] = glReceipts("2026-11", glOf(b));
   assert.equal(none.length, 0);
   assert.equal(held.reasons.length, 1);
   assert.match(held.reasons[0], /ยอดยังไม่ตัดหนี้ 9,800\.00 บาท/);
 
   Object.assign(lines[1], { has_rep: true, cataract: 7000, catinst: 2800 });
   cut(b, id);
-  const vs = glReceipts("2026-11", after14(glOf(b)));
+  const vs = glReceipts("2026-11", glOf(b));
   assert.deepEqual(vs.map((v) => [v.no, v.reasons, v.money]), [["40485/0238", [], 21200]]);
-  assert.deepEqual(glReceipts("2026-11", glOf(b)).map((v) => v.reasons.map((r) => /: ([\d,.]+) บาท \(รอการเงินตอบข้อ 14\)$/.exec(r)?.[1])), [["5,600.00"]]);
   assert.deepEqual(glNet(vs), journalNet(b));
   assert.deepEqual(glNet(vs), { [BANK]: 21200, [MAIN]: -(15712 * 2 + 1000), [CR]: -(2800 * 2 + 500), "4301020105.231": 8712 * 2, "4301020105.232": -100 });
   assert.equal(glNet(vs)[BANK], moved(b));
@@ -504,7 +501,7 @@ test("สมุดเงินรับ: AN เดียวสองใบเส
       hisRows: [his("690000001", "20000.00", "2026-10-10")], split: { "690000001:LENS": 2800 }, lines, deduction: 400, transfers: transfersFor("6910_IP_04", lines, receipts, 400),
     });
     for (const [date, batch] of order) cut(b, `${date}|${batch}`);
-    const vs = ["2026-10", "2026-11", "2026-12"].flatMap((m) => glReceipts(m, after14(glOf(b))));
+    const vs = ["2026-10", "2026-11", "2026-12"].flatMap((m) => glReceipts(m, glOf(b)));
     assert.deepEqual(vs.flatMap((v) => v.reasons), []);
     const inReceipt = order === receipts;
     assert.deepEqual(vs.map((v) => [v.type, v.date, v.money, v.labor, v.diff]), [
@@ -531,7 +528,7 @@ test("สมุดเงินรับ: ใบเสร็จยังไม่
   });
   cut(b, "2026-11-28|0300");
   cut(b, "2026-11-23|0238");
-  assert.deepEqual(released(after14(glOf(b))), [["receipt", "2026-11-28"]]);
+  assert.deepEqual(released(glOf(b)), [["receipt", "2026-11-28"]]);
 });
 
 test("สมุดเงินรับ: ทุกรายมีสามใบเสร็จ ตัดลำดับไหนและหยุดขั้นไหนก็ไม่ปล่อยเงินเกิน ไม่ซ้ำ และไม่ลงส่วนต่างก่อนใบเสร็จผ่านครบ", () => {

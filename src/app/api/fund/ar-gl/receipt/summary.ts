@@ -48,7 +48,7 @@ function statusText({ state, prev, reasons }: GlReceipt): string {
 function unlinkedText({ scheme, patient_type }: UnlinkedBatch): [type: string, status: string] {
   if (scheme !== "UCS") return [`ตัดหนี้ ${scheme} ${patient_type}`, "นอกขอบเขตไฟล์นี้ (ไม่มีเงินโอนในระบบ)"];
   return patient_type === "OP"
-    ? ["ตัดหนี้ UC OP", "ยังไม่รองรับการส่งออก (รวมเงิน P&P ของหนี้ปีก่อน .216 รอการเงินตอบข้อ 11)"]
+    ? ["ตัดหนี้ UC OP", "ยังไม่รองรับการส่งออก (ชุดตัดหนี้ไม่ผูกใบเสร็จของเงินโอน (smt_batch) จึงจับคู่กับเงินโอนไม่ได้)"]
     : ["ตัดหนี้ UC IP แบบเดิม", "ยังไม่รองรับการส่งออก (ไม่ผูกใบเสร็จของเงินโอน)"];
 }
 
@@ -65,7 +65,7 @@ export function summaryRows(vouchers: GlReceipt[], missing: GlExport[], unlinked
       transfers: v.transfers.map(([d, batch]) => `${formatThaiDate(d)} ${batch}`).join(", "), docs: v.docs.join(", "),
       ...(v.type === "receipt"
         ? { type: "รับเงินโอน", book: "1 เงินรับ", note: GL_RECEIPT_NOTE }
-        : { type: "ปิดส่วนต่าง", book: "การเงินเลือก (ไม่มีเงินเข้า)", note: GL_CLOSE_NOTE }),
+        : { type: "ปิดส่วนต่าง", book: "5 ทั่วไป", note: GL_CLOSE_NOTE }), // ไม่มีเงินเข้า (การเงินตอบข้อ 12 วันที่ 2 ธ.ค. 2569)
       file: filePath(v), status: statusText(v),
     })),
     ...missing.map((h): SummaryRow => ({

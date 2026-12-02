@@ -282,7 +282,7 @@ export async function lockExports(tx: InsightTx, id?: string) {
 
 /**
  * เหตุที่ยกเลิกการรับหรือแก้วันที่โอน/บัญชี/ยอดไม่ได้ เพราะใบเสร็จของชุดโอนส่งออกเข้า GL แล้ว (null = ได้) ; เรียกหลัง lockExports
- * ชุดโอนมาจาก smt_key ที่แก้ไม่ได้ ไม่ใช่ transfer_date ; ประวัติไม่เก็บแหล่งเงิน แถว UC และ อปท. ที่วันที่และเลขชุดตรงกันจึงติดด้วยกัน (กันไว้ก่อน)
+ * ชุดโอนมาจาก smt_key ที่แก้ไม่ได้ ไม่ใช่ transfer_date ; ประวัติไม่เก็บแหล่งเงิน แถว UC และ อปท. ที่วันที่และเลขชุดตรงกันจึงติดด้วยกัน ซึ่งถูกต้อง เพราะชุดแบบนี้ใช้ใบเสร็จเดียวและไฟล์เดียว (การเงินตอบข้อ 15)
  */
 export async function exportLock(tx: InsightTx, keys: (string | null)[]): Promise<string | null> {
   const batches = [...new Set(keys.flatMap((k) => (k ? [exportBatch(k)] : [])))];
