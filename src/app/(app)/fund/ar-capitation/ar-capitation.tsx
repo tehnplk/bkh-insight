@@ -10,6 +10,7 @@ import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
 import type { CapRow } from "@/app/api/fund/ar-capitation/capitation";
 import type { CapAccountPreview, CapPreview, CapResult } from "@/app/api/fund/ar-capitation/route";
+import type { CapWaiting } from "@/app/api/fund/ar-capitation/data";
 import type { CapDebtPage } from "@/app/api/fund/ar-capitation/debts/route";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
 import { MonthSelect, Status, monthLabel, primary, send } from "../fwf-card/shared";
@@ -54,10 +55,33 @@ function Figures({ items }: { items: [string, number, string?][] }) {
   );
 }
 
+/** เงินโอนที่รออยู่พร้อมรายการ เพราะบัญชีที่หน้าเงินโอนแสดงอาจต่างจากบัญชีตอนลงรับ ; text = ทำไมต้องจัดการก่อน */
+function Waiting({ rows, text, action }: { rows: CapWaiting[]; text: string; action: string }) {
+  if (!rows.length) return null;
+  const total = rows.reduce((s, r) => s + Math.round(r.amount * 100), 0) / 100;
+  return (
+    <div className="flex flex-col gap-1 text-sm tabular-nums">
+      <p className="text-warning">
+        {text} {formatCount(rows.length)} รายการ {formatBaht(total)} บาท ยังไม่นับในยอดใช้ตัดได้ ·{" "}
+        <Link href="/fund/ar-transfer" className={`rounded underline underline-offset-2 ${focusRing}`}>{action}</Link>
+      </p>
+      <details className="text-muted">
+        <summary className={`w-fit cursor-pointer rounded ${focusRing}`}>ดูรายการเงินโอน</summary>
+        <ul className="mt-1 list-disc space-y-0.5 pl-5 break-words">
+          {rows.map((r, i) => (
+            <li key={i}>{formatThaiDate(r.transfer_date)} · {[r.ref_doc_no, r.fund_name].filter(Boolean).join(" · ") || "ไม่มีเลขที่เอกสาร"} · {formatBaht(r.amount)} บาท</li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 function AccountSection({ a, data, onOpen, onDone }: { a: CapAccountPreview; data: CapPreview; onOpen: () => void; onDone: (r: Result) => void }) {
   const [confirming, setConfirming] = useState(false);
   const [pending, startTransition] = useTransition();
   const t = a.totals;
+  const sure = a.waiting.filter((w) => !w.unknown), unsure = a.waiting.filter((w) => w.unknown);
 
   function confirm() {
     startTransition(async () => {
@@ -91,12 +115,8 @@ function AccountSection({ a, data, onOpen, onDone }: { a: CapAccountPreview; dat
           ["เหมาจ่ายคงเหลือหลังตัด (บาท)", a.pool_after],
         ]}
       />
-      {a.pending_n > 0 && (
-        <p className="text-sm text-warning tabular-nums">
-          เงินโอนเข้า {a.clear_code} ที่โอนถึง {formatThaiDate(data.month_end)} รอออกใบเสร็จ {formatCount(a.pending_n)} รายการ {formatBaht(a.pending)} บาท ยังไม่นับในยอดใช้ตัดได้ ·{" "}
-          <Link href="/fund/ar-transfer" className={`rounded underline underline-offset-2 ${focusRing}`}>ลงรับที่หน้าเงินโอนที่ได้รับ</Link>
-        </p>
-      )}
+      <Waiting rows={sure} text={`เงินโอนที่จะเข้า ${a.clear_code} เมื่อลงรับ ซึ่งโอนถึง ${formatThaiDate(data.month_end)} รอออกใบเสร็จ`} action="ลงรับที่หน้าเงินโอนที่ได้รับ" />
+      <Waiting rows={unsure} text={`บัญชีของรายการยังไม่แน่ชัด อาจเข้า ${a.clear_code} เงินโอนถึง ${formatThaiDate(data.month_end)} รอออกใบเสร็จ`} action="ให้ผู้ดูแลจับคู่กองทุนที่หน้าเงินโอนที่ได้รับ" />
       <div className="flex flex-wrap items-center gap-2">
         {t.n > 0 && <button type="button" onClick={onOpen} className={btn}>ดูรายหนี้ {formatCount(t.n)} ราย</button>}
         {a.can_confirm ? (
@@ -116,7 +136,11 @@ function AccountSection({ a, data, onOpen, onDone }: { a: CapAccountPreview; dat
             <>
               <button type="button" disabled aria-describedby={`cap-${a.code}-blocked`} className={primary}>ตัดหนี้สิ้นเดือน {monthLabel(data.month)}</button>
               {/* รายละเอียดเงินรอออกใบเสร็จอยู่ในบรรทัดเตือนด้านบนแล้ว */}
-              <span id={`cap-${a.code}-blocked`} className="text-sm text-muted">{a.pending_n > 0 && !(data.closed_through && data.month <= data.closed_through) ? "ลงรับเงินโอนก่อนตัดหนี้" : a.blocked}</span>
+              <span id={`cap-${a.code}-blocked`} className="text-sm text-muted">{
+                a.waiting.length > 0 && !(data.closed_through && data.month <= data.closed_through)
+                  ? [...(sure.length ? ["ลงรับเงินโอนก่อนตัดหนี้"] : []), ...(unsure.length ? ["บัญชีของรายการยังไม่แน่ชัด"] : [])].join(" · ")
+                  : a.blocked
+              }</span>
             </>
           )
         )}

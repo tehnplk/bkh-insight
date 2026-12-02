@@ -1,6 +1,8 @@
 import "server-only";
 import type { InsightTx } from "@/lib/db";
 import { LEDGER_START } from "../ar-sync/ledger";
+import { loadDebtorRule, loadFundMap } from "../ar-transfer/data";
+import { pendingInto } from "../ar-transfer/transfer";
 import { FWF_ACCOUNTS, monthEnd, monthOf, validMonth } from "../fwf-card/fwf";
 import { fyStartOf, planCapitation, poolAvailable, type CapDebt, type CapPlan } from "./capitation";
 
@@ -32,13 +34,14 @@ CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt') AND s.account_code = $1 AND s.ref_date BETWEEN $2::date AND $3::date AND b.balance > 0
 ORDER BY s.ref_date, s.ref`;
 // pool ของบัญชีรายได้ $1: รับโอนที่ลงรับแล้ว (ไม่ยกเลิก) ตามวันที่ใบเสร็จ ต้นปีงบ $2 ถึงสิ้นเดือน $3 ; ใช้แล้ว = settle ของทุกชุดในปีงบที่ตัดกับบัญชีนี้
-// pending = โอนถึงสิ้นเดือนที่ยังรอออกใบเสร็จ (ทุกปีงบ ไม่ยกเลิก) ยังไม่นับใน pool
+//   สะสมทั้งปีงบ: เงินที่ลงรับหลังตัดเดือนของใบเสร็จไปแล้วจึงอยู่ใน pool ของรอบถัดไปครั้งเดียว
 const POOL_SQL = `SELECT
   (SELECT COALESCE(SUM(amount), 0) FROM ar_transfer WHERE cancelled_at IS NULL AND account_code = $1 AND receipt_date BETWEEN $2::date AND $3::date) AS received,
-  (SELECT COALESCE(SUM(amount), 0) FROM ar_transfer WHERE cancelled_at IS NULL AND account_code = $1 AND receipt_date IS NULL AND transfer_date <= $3::date) AS pending,
-  (SELECT count(*)::int FROM ar_transfer WHERE cancelled_at IS NULL AND account_code = $1 AND receipt_date IS NULL AND transfer_date <= $3::date) AS pending_n,
   (SELECT COALESCE(-SUM(l.amount), 0) FROM ar_capitation_batch b JOIN ar_ledger l ON l.capitation_batch_id = b.id
     WHERE l.kind = 'settle' AND b.clear_code = $1 AND b.month >= $2::date AND b.month < $2::date + interval '1 year') AS used`;
+// รอออกใบเสร็จที่โอนถึง $1 (ทุกปีงบ ทุกบัญชี ไม่ยกเลิก) ยังไม่นับใน pool ; จะเข้าบัญชีใดดูจาก pendingInto
+const PENDING_SQL = `SELECT smt_key, account_code, amount, updated_by IS NOT NULL AS edited, transfer_date::text AS transfer_date, ref_doc_no, fund_name
+FROM ar_transfer WHERE cancelled_at IS NULL AND receipt_date IS NULL AND transfer_date <= $1::date ORDER BY transfer_date, id`;
 
 export const BATCH_INSERT_SQL = `INSERT INTO ar_capitation_batch (month, account_code, clear_code, clear_short_code, pool_before, pool_after, counts, created_by, created_user_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text AS id`;
@@ -59,7 +62,9 @@ export type CapBatch = {
   id: string; month: string; account_code: string; clear_code: string; clear_short_code: string; pool_before: string; pool_after: string;
   counts: Record<string, number>; created_by: string; created_at: string;
 };
-export type AccountPlan = { account: CapAccount; received: number; used: number; pending: number; pending_n: number; plan: CapPlan };
+export type AccountPlan = { account: CapAccount; received: number; used: number; plan: CapPlan };
+/** เงินโอนที่ต้องลงรับ (หรือจับคู่กองทุนเมื่อ unknown) ก่อนยืนยันตัดหนี้ */
+export type CapWaiting = { transfer_date: string; ref_doc_no: string | null; fund_name: string | null; amount: number; unknown: boolean };
 
 export const loadAccounts = (q: InsightTx) => q<CapAccount>(ACCOUNTS_SQL, [[FWF_ACCOUNTS.OP, FWF_ACCOUNTS.IP]]);
 
@@ -68,9 +73,21 @@ export async function planAccount(q: InsightTx, account: CapAccount, month: stri
   const from = fyStartOf(month);
   const [debts, [pool]] = await Promise.all([
     q<CapDebt>(DEBTS_SQL, [account.code, from, end]),
-    q<{ received: string; used: string; pending: string; pending_n: number }>(POOL_SQL, [account.clear_code, from, end]),
+    q<{ received: string; used: string }>(POOL_SQL, [account.clear_code, from, end]),
   ]);
   return {
-    account, received: Number(pool.received), used: Number(pool.used), pending: Number(pool.pending), pending_n: pool.pending_n,
+    account, received: Number(pool.received), used: Number(pool.used),
     plan: planCapitation(debts, poolAvailable(pool.received, pool.used), from, end) };
+}
+
+type PendingRow = Omit<CapWaiting, "amount" | "unknown"> & { smt_key: string | null; account_code: string; amount: string; edited: boolean };
+/** แถวรอออกใบเสร็จ + mapping + กติกาบัญชี ใช้กับทุกบัญชีเหมาจ่าย ; POST ต้องส่ง tx ที่ถือ lock ของ ar_ledger (lock เดียวกับการลงรับ) */
+export const loadPending = async (q: InsightTx, end: string) => ({
+  rows: await q<PendingRow>(PENDING_SQL, [end]), map: await loadFundMap(q), rule: await loadDebtorRule(q),
+});
+/** แถวที่จะเข้า clearCode เมื่อลงรับในปีงบของเดือน month หรือปีงบถัดไป (บัญชีขึ้นกับปีงบของวันที่ใบเสร็จ) */
+export function waitingFor(p: Awaited<ReturnType<typeof loadPending>>, clearCode: string, month: string): CapWaiting[] {
+  const nextFy = `${+fyStartOf(month).slice(0, 4) + 1}-10-01`;
+  return pendingInto(p.rows, clearCode, [`${month}-01`, nextFy], p.rule, p.map)
+    .map(({ transfer_date, ref_doc_no, fund_name, amount, unknown }) => ({ transfer_date, ref_doc_no, fund_name, amount: Number(amount), unknown }));
 }

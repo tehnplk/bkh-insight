@@ -2,7 +2,7 @@ import { auth } from "@/auth";
 import { todayIso } from "@/lib/thai-date";
 import { LEDGER_START, fromCents, toCents } from "../../ar-sync/ledger";
 import { locked } from "../../ar-sync/sync";
-import { MAX_RECEIPT_NO } from "../../ar-settle/settle";
+import { MAX_RECEIPT_NO, isRealDate } from "../../ar-settle/settle";
 import { planReceipt } from "./receipt";
 
 // แถว set ของหนี้ + บัญชี ($1 patient_type, $2 ref) ; คงเหลือ = ทุก source ของ (patient_type, ref)
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   if (!Number.isFinite(amount) || amount <= 0 || amount >= 1e10 || Math.round(amount * 100) !== amount * 100) return bad("จำนวนเงินต้องมากกว่า 0 และมีทศนิยมไม่เกิน 2 ตำแหน่ง");
   const today = todayIso();
   const date = b.receipt_date;
-  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || date < LEDGER_START || date > today)
+  if (!isRealDate(date) || date < LEDGER_START || date > today)
     return bad("วันที่รับเงินต้องอยู่ระหว่างวันเริ่มสมุดลูกหนี้ถึงวันนี้");
   const no = typeof b.receipt_no === "string" ? b.receipt_no.trim() : "";
   if (!no || no.length > MAX_RECEIPT_NO) return bad(`กรอกเลขที่ใบเสร็จ ไม่เกิน ${MAX_RECEIPT_NO} ตัวอักษร`);

@@ -38,7 +38,8 @@ LEFT JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x WHERE x.pati
 ORDER BY q.status = 'pending' DESC, COALESCE(q.decided_at, q.requested_at) DESC`;
 const SET_ROW_SQL = `SELECT source, ref, vn, an, patient_type, ref_date, pttype, hipdata_code, hospmain, hospmain_chwpart, account_code
 FROM ar_ledger WHERE patient_type = $1 AND ref = $2 AND kind = 'set' AND source IN ('rcpt_debt', 'ipt')`;
-const REF_RE = /^\d{1,15}$/;
+// หนี้ย่อยของ ar-sync ต่อท้ายด้วย :CR หรือ :LENS (มีจริงหรือไม่ดูจากแถว set)
+const REF_RE = /^\d{1,15}(:[A-Z]{1,8})?$/;
 const bad = (error: string, status = 400) => Response.json({ error }, { status });
 
 export async function GET() {
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
   const b = await request.json().catch(() => null);
   if (b?.patient_type !== "OP" && b?.patient_type !== "IP") return bad("patient_type ต้องเป็น OP หรือ IP");
   const ref = typeof b.ref === "string" ? b.ref.trim() : "";
-  if (!REF_RE.test(ref)) return bad("เลขอ้างอิงต้องเป็นตัวเลข (OP = เลขที่ลูกหนี้, IP = AN)");
+  if (!REF_RE.test(ref)) return bad("เลขอ้างอิงต้องเป็นเลขที่ลูกหนี้ (OP) หรือ AN (IP) ตามด้วย :CR หรือ :LENS ได้");
   const amount = Number(b.amount);
   if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) >= 1e10 || Math.round(amount * 100) !== amount * 100) return bad("จำนวนเงินต้องไม่เป็น 0 และมีทศนิยมไม่เกิน 2 ตำแหน่ง");
   const reason = typeof b.reason === "string" ? b.reason.trim() : "";

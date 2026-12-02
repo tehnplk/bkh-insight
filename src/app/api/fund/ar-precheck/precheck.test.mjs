@@ -1,7 +1,20 @@
 // รัน: node --test src/app/api/fund/ar-precheck/precheck.test.mjs (node >= 23.6 อ่าน .ts ได้เอง)
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
-import { MAX_STALE_VNS, buildRows, isMismatch, isStaleSlip, lockOverdue, matches, parseStaleVns, planStaleSlip, sortRows, summarize } from "./precheck.ts";
+
+// precheck.ts import ไฟล์ข้างเคียงแบบไม่มีนามสกุล (ตามที่ Next/TS ต้องการ) จึงเติม .ts ให้
+registerHooks({
+  resolve(spec, ctx, next) {
+    try {
+      return next(spec, ctx);
+    } catch (e) {
+      if (spec.startsWith(".")) return next(`${spec}.ts`, ctx);
+      throw e;
+    }
+  },
+});
+const { DEBT_LABEL, MAX_STALE_VNS, buildRows, isMismatch, isStaleSlip, lockOverdue, matches, parseStaleVns, planStaleSlip, lockLabel, sortRows, summarize } = await import("./precheck.ts");
 
 const src = (key, extra = {}) => ({
   key, vn: key, an: null, hn: `hn${key}`, patient_name: `name ${key}`, date: "2026-11-01", regdate: null,
@@ -30,13 +43,33 @@ test("OPD status order: no_stat > total > split > debt > unpaid > ok", () => {
   assert.equal(statusOf("opd", src("1"), []), "total");
 });
 
-test("IPD: ตั้งหนี้แล้ว = uc_money เมื่อ lock, ไม่ lock = 0 และสถานะ unlocked", () => {
+test("IPD ปีงบ 2570: ยอดที่ต้องตั้งหนี้ = uc_money เมื่อ lock, ไม่ lock = 0 และสถานะ unlocked", () => {
   const [locked, open] = buildRows("ipd", [src("A", { an: "A", finance_lock: "Y" }), src("B", { an: "B", finance_lock: "N" })], [rx("A"), rx("B")], [], TODAY);
   assert.deepEqual([locked.debt, locked.diff_debt, locked.status], [60, 0, "ok"]);
   assert.deepEqual([open.debt, open.diff_debt, open.status], [0, 60, "unlocked"]);
   // split มาก่อน unlocked
   assert.equal(statusOf("ipd", src("C", { an: "C", finance_lock: "N" }), [rx("C", "100", "41", "59")]), "split");
   assert.equal(statusOf("ipd", src("D", { an: "D", finance_lock: "Y", rcpt_money: "0" })), "unpaid");
+});
+
+test("IPD ปีงบ 2569 ตั้งหนี้ตามวันจำหน่ายไม่รอ lock ; ตั้งแต่ 1 ต.ค. 2569 ต้อง lock ; ข้อที่ตรวจก่อนยังใช้ และแสดง lock จริง", () => {
+  const ip = (date, finance_lock, extra = {}) => src("A", { vn: null, an: "A", date, finance_lock, debt_amount: null, ...extra });
+  const row = (s, r = [rx("A")]) => buildRows("ipd", [s], r, [], TODAY)[0];
+  const brief = (s) => { const r = row(s); return [r.debt, r.diff_debt, r.status, lockLabel(r.finance_lock)]; };
+  for (const lock of ["N", null]) {
+    assert.deepEqual(brief(ip("2026-09-30", lock)), [60, 0, "ok", "ยังไม่ล็อก"]);
+    assert.deepEqual(brief(ip("2026-10-01", lock)), [0, 60, "unlocked", "ยังไม่ล็อก"]);
+  }
+  for (const date of ["2026-09-30", "2026-10-01"]) assert.deepEqual(brief(ip(date, "Y")), [60, 0, "ok", "ล็อกแล้ว"]);
+  assert.equal(row(ip("2026-09-30", "N", { has_stat: 0 })).status, "no_stat");
+  assert.equal(row(ip("2026-09-30", "N"), [rx("A", "99")]).status, "total");
+  assert.equal(row(ip("2026-09-30", "N"), [rx("A", "100", "41", "59")]).status, "split");
+  assert.equal(row(ip("2026-09-30", "N", { rcpt_money: "0" })).status, "unpaid");
+  // OPD ไม่ใช้กติกานี้
+  assert.equal(statusOf("opd", src("1", { date: "2026-09-30", finance_lock: "N" })), "overdue_lock");
+  const { total } = summarize(buildRows("ipd", [ip("2026-09-30", "N"), { ...ip("2026-10-01", "N"), key: "B" }], [rx("A"), rx("B")], [], TODAY));
+  assert.deepEqual([total.debt, total.diff_debt, total.mismatch], [60, 60, 1]);
+  assert.deepEqual(DEBT_LABEL, { opd: "ตั้งหนี้แล้ว", ipd: "ยอดที่ต้องตั้งหนี้" });
 });
 
 test("compare in satang: 0.1 + 0.2 equals 0.3", () => {

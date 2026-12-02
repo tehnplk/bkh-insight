@@ -5,6 +5,10 @@
 import { journalLines, type JournalGroup } from "../ar-journal/journal";
 import { fiscalYearOf } from "../uc-dashboard/dashboard";
 
+/** การเงินเริ่มลงรับเงินหลักใหม่กับใบเสร็จตั้งแต่วันนี้ ; ก่อนหน้านี้ GL ลงหลักเดิมครบแล้ว (อยู่ไฟล์นี้เพราะหน้าเว็บใช้ด้วย ส่วน receipt.ts ใช้ฝั่ง server เท่านั้น) */
+export const GL_RECEIPT_START = "2026-10-01";
+/** บัญชีที่เงินโอนของ สปสช. (UC และ อปท.) เข้า */
+export const GL_BANK = "1101030102.10105";
 export const GL_SALES_NOTE = "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน";
 const SALES_KINDS = new Set(["set", "adjust", "cancel", "reverse", "diff"]);
 

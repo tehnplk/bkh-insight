@@ -1,5 +1,6 @@
 // กระทบยอดค่ารักษา (ใบสั่งยา opitemrece) กับข้อมูลสรุป (vn_stat/an_stat) และยอดตั้งหนี้ ก่อนลงลูกหนี้
-// pure ไม่มี import จึงรันทดสอบด้วย node ได้ตรง (precheck.test.mjs)
+// pure (precheck.test.mjs)
+import { ipdDue } from "../ar-sync/ledger";
 
 export type PrecheckType = "opd" | "ipd";
 /** ค่าเดียวต่อราย ตามลำดับการตรวจ (ข้อแรกที่ไม่ผ่าน) */
@@ -20,11 +21,15 @@ export const STATUS_LABEL: Record<PrecheckStatus, string> = {
   debt: "ใบลูกหนี้ไม่ตรง",
   unlocked: "ยังไม่ปิดการเงิน",
   unpaid: "ค้างชำระ",
-  ok: "ตรง",
+  ok: "ไม่พบจุดต้องแก้ใน HOSxP",
 };
-/** สถานะที่ยังไม่ต้องแก้: ตรง หรือรอขั้นตอนปกติของ HOSxP (นับ "ไม่ตรง" และ only=mismatch จากนี้ที่เดียว) */
+/** สถานะที่ยังไม่ต้องแก้: ไม่พบจุดต้องแก้ หรือรอขั้นตอนปกติของ HOSxP (นับ "ไม่ตรง" และ only=mismatch จากนี้ที่เดียว) */
 const SETTLED = new Set<PrecheckStatus>(["ok", "admitted", "pending_lock", "stale_fixed"]);
 export const isMismatch = (s: PrecheckStatus) => !SETTLED.has(s);
+/** หัวของสถานะในจุดที่แสดงยอดที่ลงสมุด: ตรวจเฉพาะข้อมูลใน HOSxP ไม่เทียบกับ booked (stale_fixed ดูแค่ว่าสมุดคงเหลือ 0) */
+export const STATUS_HEAD = "สถานะ (ไม่ได้เทียบยอดที่ลงสมุด)";
+/** หัวคอลัมน์ PrecheckRow.debt: ผู้ป่วยในเป็นยอดตามเงื่อนไข ipdDue อาจยังไม่ลงสมุด */
+export const DEBT_LABEL: Record<PrecheckType, string> = { opd: "ตั้งหนี้แล้ว", ipd: "ยอดที่ต้องตั้งหนี้" };
 export const lockLabel = (financeLock: string | null) => (financeLock === "Y" ? "ล็อกแล้ว" : "ยังไม่ล็อก");
 
 /** HOSxP ล็อกรายการ OPD ทุกวันราว 16.00 น. จึงให้เวลา 3 วันทำการ (จ.–ศ.) นับวันหลังวันรับบริการถึงวันนี้
@@ -84,7 +89,7 @@ export type PrecheckRow = Omit<PrecheckSource, "has_stat" | "income" | "paid_mon
   paid_money: number | null;
   rcpt_money: number | null;
   uc_money: number | null;
-  /** ตั้งหนี้แล้วใน HOSxP: OPD = ใบลูกหนี้, IPD = uc_money เมื่อปิดการเงินแล้ว ไม่งั้น 0 */
+  /** OPD = ใบลูกหนี้ใน HOSxP, IPD = uc_money เมื่อเข้าเงื่อนไขตั้งหนี้ (ipdDue) ไม่งั้น 0 */
   debt: number;
   /** ลงสมุดลูกหนี้แล้ว null = อ่าน insight ไม่ได้ */
   booked: number | null;
@@ -112,7 +117,8 @@ export function buildRows(type: PrecheckType, sources: PrecheckSource[], rx: RxS
     const inc = cents(income), paid = cents(paid_money), rcpt = cents(rcpt_money), uc = cents(uc_money);
     const locked = s.finance_lock === "Y";
     const opd = type === "opd";
-    const debt = opd ? cents(debt_amount) : locked ? uc : 0;
+    const due = opd ? locked : ipdDue(s.date, s.finance_lock);
+    const debt = opd ? cents(debt_amount) : due ? uc : 0;
     const nItems = Number(x?.n_items ?? 0);
     const ledger = bookedBy ? (bookedBy.get(s.key) ?? { booked: 0, balance: 0 }) : null;
     const status: PrecheckStatus =
@@ -129,7 +135,7 @@ export function buildRows(type: PrecheckType, sources: PrecheckSource[], rx: RxS
       : pay !== paid || rxDebt !== uc ? "split"
       : opd && debt < rxDebt ? "keyed_after"
       : opd && debt > rxDebt ? "debt"
-      : !locked ? "unlocked"
+      : !due ? "unlocked"
       : paid - rcpt > 0 ? "unpaid"
       : "ok";
     return {

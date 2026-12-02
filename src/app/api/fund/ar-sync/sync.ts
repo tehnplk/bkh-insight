@@ -1,12 +1,12 @@
 import "server-only";
-import { hisQuery, insightQuery, insightTransaction, type InsightTx } from "@/lib/db";
+import { hisQuery, insightExclusive, insightQuery, insightTransaction, InsightBusyError, InsightJobError, type InsightTx } from "@/lib/db";
 import { todayIso } from "@/lib/thai-date";
 import { inList, loadLookups } from "@/app/api/fund/_lib/fund";
 import { loadSubfunds } from "@/app/api/fund/_lib/subfund";
 import { byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
 import {
-  ADMIT_NOTE, CR_SPLIT, IP_CR_SPLIT, LEDGER_START, addDays, chunkRange, crRef, dailyWindows, isCrRef, monthRange, planCancels, planIpd, planOpd, planRecompute, resolve, toCents,
-  type AccountRule, type AccountRules, type Entry, type HisCancel, type HisDebt, type HisIpd, type RecomputeState, type Recomputed, type RefState,
+  ADJUST_ADVICE, ADMIT_NOTE, CR_SPLIT, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
+  type AccountRule, type AccountRules, type CaseCheck, type CaseRow, type Entry, type HeldLog, type HeldMap, type HisCancel, type HisDebt, type HisIpd, type HoldReason, type RecomputeState, type Recomputed, type RefState,
   type Right, type Source, type SyncCase,
 } from "./ledger";
 
@@ -36,7 +36,7 @@ JOIN rcpt_debt r ON r.debt_id = c.debt_id
 WHERE ${where}
   AND LENGTH(r.vn) = 12
 ORDER BY c.cancel_datetime, c.debt_id`;
-// C IPD ที่ปิดสิทธิแล้ว: ช่วงยาวกว่า 120 วันจะ full scan ipt (เราดึงชุดละ ≤31 วัน)
+// C IPD ที่เข้าเงื่อนไขตั้งหนี้ (ต้องตรงกับ ipdDue ; dchdate ว่าง = ต้องล็อก): ช่วงยาวกว่า 120 วันจะ full scan ipt (เราดึงชุดละ ≤31 วัน)
 //   สิทธิ = an_stat.pttype (สิทธิที่คิดเงิน) ; hospmain จาก ipt_pttype ของสิทธินั้น (ไม่มีใช้แถวแรกของ AN)
 const IPD_SQL = (where: string) => `SELECT i.an, i.dchdate,
        s.pttype AS pttype,
@@ -51,7 +51,7 @@ LEFT JOIN ipt_pttype ip ON ip.ipt_pttype_id = (
   ORDER BY (p2.pttype = s.pttype) DESC, p2.ipt_pttype_id LIMIT 1)
 LEFT JOIN hospcode hc ON hc.hospcode = NULLIF(ip.hospmain, '')
 WHERE ${where}
-  AND i.finance_lock = 'Y'
+  AND (i.finance_lock = 'Y' OR i.dchdate < '${IPD_LOCK_FROM}')
 ORDER BY i.dchdate, i.an`;
 const BY_RANGE = { opd: "d.debt_date BETWEEN ? AND ?", cancel: "c.cancel_datetime >= ? AND c.cancel_datetime < ?", ipd: "i.dchdate BETWEEN ? AND ?" };
 // รายราย (params [vn|an, LEDGER_START]) ไม่ตั้งหนี้ก่อนวันเริ่มสมุด ; cancel สแกน rcpt_debt_cancel ทั้งตาราง (InnoDB เล็ก) เหมือนรายวัน
@@ -66,24 +66,59 @@ ON CONFLICT (source, ref, kind) WHERE kind IN ('set', 'cancel') DO NOTHING
 RETURNING source, kind`;
 // ยอดของหนี้ (x = ทุกแถวของ (patient_type, ref) เดียวกับแถว set s): balance = ค่ารักษาเต็มของ source HOSxP (ไม่นับ diff),
 //   diff = ส่วนต่างตามเพดาน/สัดส่วน (diff ของ source HOSxP), settled = ตัดหนี้แล้วด้วย source อื่น (stm/fwf/capitation/manual), touched = มีแถวของ source อื่น (รวม manual adjust)
+//   total = คงเหลือทุก source รวม diff
 const REF_AGG = `SUM(x.amount) FILTER (WHERE x.source = s.source AND x.kind <> 'diff') AS balance,
   COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source AND x.kind = 'diff'), 0) AS diff,
   bool_or(x.kind = 'cancel') AS cancelled,
   COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled,
-  bool_or(x.source <> s.source) AS touched`;
+  bool_or(x.source <> s.source) AS touched,
+  SUM(x.amount) AS total`;
 const SET_COLS = "s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart, s.hospmain_type, s.account_code";
 // แถว set ของ ref + ยอดของหนี้ ; $3/$4 = ช่วง ref_date (IPD หา AN ที่หายไปจากผล) OPD ส่ง null
-const STATES_SQL = `SELECT ${SET_COLS}, b.balance, b.diff, b.cancelled, b.settled, b.touched
+const STATES_SQL = `SELECT ${SET_COLS}, b.balance, b.diff, b.cancelled, b.settled, b.touched, b.total
 FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT ${REF_AGG} FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref) b
 WHERE s.source = $1 AND s.kind = 'set' AND (s.ref = ANY($2::text[]) OR s.ref_date BETWEEN $3::date AND $4::date)`;
+// ref ของหนี้ OPD ทุกตัว (รวมหนี้ย่อย) ของ vn
+const VN_REFS_SQL = "SELECT ref, vn FROM ar_ledger WHERE source = 'rcpt_debt' AND kind = 'set' AND vn = ANY($1::varchar[])";
 // ชุดเขียนลง ledger ทีละชุด: ถือ lock นี้ตลอด transaction ให้การกดพร้อมกันเรียงคิว ไม่ตั้งหรือปรับซ้ำ
 const LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('ar_ledger'))";
 const CHUNK = 2000;
-/** คอลัมน์ของ SyncLog เวลาเป็น "YYYY-MM-DD HH24:MI" เวลาไทย (session timezone) */
-export const LOG_COLS = `id, mode, range_start, range_end, counts, requested_by, to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at,
-  to_char(finished_at, 'YYYY-MM-DD HH24:MI') AS finished_at, error`;
+/** คอลัมน์ของ SyncLog เวลาเป็น "YYYY-MM-DD HH24:MI" เวลาไทย (session timezone) ; counts = ตัวนับล้วน, held = รายที่พัก (แถวเก่าไม่มี = null) */
+export const LOG_COLS = `id, mode, range_start, range_end, counts - 'held' AS counts, counts->'held' AS held, requested_by,
+  to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, to_char(finished_at, 'YYYY-MM-DD HH24:MI') AS finished_at, error`;
+/**
+ * รอบที่ใช้แสดงรายที่พัก (mergeHeld) จำกัดจำนวนแยกตามชนิด ดึงย้อนหลังหรือดึงรายรายจึงไม่บังรอบ 01:00
+ * รายวัน = รอบที่สำเร็จล่าสุดเสมอแม้ไม่มีรายที่พัก (ไม่ย้อนไปรอบเก่ากว่าที่อาจแก้แล้ว) + รอบที่ใหม่กว่าซึ่งไม่สำเร็จ/ยังไม่มีผล ไม่เกิน 3 ; แต่ละส่วนไม่ซ้ำกัน
+ * รวมรอบที่ไม่สำเร็จ เพราะรายของชุดที่บันทึกแล้วพักจริง (held.partial)
+ */
+export const HELD_RUNS_SQL = `WITH ok AS (
+  SELECT id, mode, started_at, counts->'held' AS held FROM ar_sync_log
+  WHERE mode = 'daily' AND finished_at IS NOT NULL AND error IS NULL
+  ORDER BY started_at DESC, id DESC LIMIT 1
+)
+SELECT r.mode, to_char(r.started_at, 'YYYY-MM-DD HH24:MI') AS found_at, r.held, r.status FROM (
+  SELECT id, mode, started_at, held, 'ok' AS status FROM ok
+  UNION ALL
+  (SELECT id, mode, started_at, counts->'held', CASE WHEN finished_at IS NULL THEN 'unfinished' ELSE 'failed' END FROM ar_sync_log
+   WHERE mode = 'daily' AND (started_at, id) > (COALESCE((SELECT started_at FROM ok), '-infinity'), COALESCE((SELECT id FROM ok), 0))
+   ORDER BY started_at DESC, id DESC LIMIT 3)
+  UNION ALL
+  (SELECT id, mode, started_at, counts->'held', CASE WHEN error IS NULL THEN 'ok' ELSE 'failed' END FROM ar_sync_log
+   WHERE mode = 'backfill' AND finished_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 20)
+  UNION ALL
+  (SELECT id, mode, started_at, counts->'held', CASE WHEN error IS NULL THEN 'ok' ELSE 'failed' END FROM ar_sync_log
+   WHERE mode = 'case' AND finished_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 20)
+) r WHERE r.held IS NOT NULL OR r.mode = 'daily' ORDER BY r.started_at DESC, r.id DESC`;
+/**
+ * จำนวนครั้งที่ใบลูกหนี้ซึ่งยกเลิกใน HOSxP ลดหนี้ที่ตัดหรือปรับด้วยมือแล้ว รวม 31 วัน (นับเฉพาะรอบที่ลด รอบล่าสุดรอบเดียวจึงไม่พอ) ; แถวเก่าไม่มี key = 0
+ * ใบเดียวนับซ้ำได้: หนี้หลักที่เป็น 0 (แยกเป็น CR ทั้งใบ) ไม่มีแถว cancel ถ้ายอดกลับมาจะลดและนับอีก ; ไม่ใช่จำนวนที่ยังไม่ได้แก้
+ */
+export const CANCEL_TOUCHED_SQL = `SELECT COALESCE(SUM((counts->>'opd_cancel_touched')::int), 0)::int AS n, to_char(MAX(started_at), 'YYYY-MM-DD HH24:MI') AS found_at
+FROM ar_sync_log
+WHERE started_at >= now() - interval '31 days' AND jsonb_typeof(counts->'opd_cancel_touched') = 'number'`;
 
+/** ตัวนับเท่านั้น ; รายที่พักอยู่ใน counts.held ของฐาน แต่ LOG_COLS แยกเป็น SyncLog.held */
 export type SyncCounts = Record<string, number>;
 export type SyncLog = {
   id: string;
@@ -91,6 +126,7 @@ export type SyncLog = {
   range_start: string;
   range_end: string;
   counts: SyncCounts;
+  held: HeldLog | null;
   requested_by: string | null;
   started_at: string;
   finished_at: string | null;
@@ -108,13 +144,29 @@ export async function loadRules(): Promise<AccountRules> {
   return { rights, pttypes: new Map(pttypes.map((p) => [p.pttype, p.right_code])), rules, cup: new Set(cup.map((c) => c.hospcode)) };
 }
 
-type RawState<T> = Omit<T, "balance" | "diff"> & { balance: string; diff: string };
-const toState = <T,>(r: RawState<T>) => ({ ...r, balance: toCents(r.balance), diff: toCents(r.diff) }) as T;
+type RawState<T> = Omit<T, "balance" | "diff" | "total"> & { balance: string; diff: string; total: string };
+const toState = <T,>(r: RawState<T>) => ({ ...r, balance: toCents(r.balance), diff: toCents(r.diff), total: toCents(r.total) }) as T;
 
 async function loadStates(tx: InsightTx, source: Source, refs: string[], window?: { from: string; to: string }) {
-  // โหลดหนี้ CR ของ debt_id/AN มาด้วย (plan* ใช้ทั้งสอง ref)
-  const rows = await tx<RawState<RefState>>(STATES_SQL, [source, refs.flatMap((r) => [r, crRef(r)]), window?.from ?? null, window?.to ?? null]);
+  // โหลดหนี้ย่อยของ debt_id/AN มาด้วย (plan* ใช้ทุก ref)
+  const rows = await tx<RawState<RefState>>(STATES_SQL, [source, refs.flatMap((r) => [r, ...subRefs(source === "ipt" ? "IP" : "OP", r)]), window?.from ?? null, window?.to ?? null]);
   return new Map(rows.map((r) => [r.ref, toState<RefState>(r)]));
+}
+
+/**
+ * กันกลับรายการด้วย his เก่า: before = สมุดที่อ่านก่อนอ่าน his ยืนยันตาม AN ; AN ที่ไม่อยู่ใน rows และยอดใต้ lock ไม่เท่า before (รวม AN ที่เพิ่งมีหนี้)
+ * คืออีกรอบเพิ่งลงไว้ จึงตัดออกจาก states รอบนี้ไม่กลับรายการ รอบถัดไปตรวจใหม่ (ไม่ใช่รายที่พัก) ; คืนจำนวนที่ตัดออก
+ * ทุกงานเข้าคิว ar_sync แล้ว แต่ยังกันแอปรุ่นเก่าที่ไม่รู้จักคิวซึ่งอาจยังทำงานอยู่ตอน deploy
+ */
+function dropChanged(states: Map<string, RefState>, before: Map<string, RefState>, rows: HisIpd[]) {
+  const found = new Set(rows.map((r) => r.an));
+  const changed = (ref: string) => states.get(ref)?.balance !== before.get(ref)?.balance || states.get(ref)?.diff !== before.get(ref)?.diff;
+  let n = 0;
+  for (const an of states.keys()) if (!isSubRef(an) && !found.has(an) && [an, ...subRefs("IP", an)].some(changed)) {
+    states.delete(an);
+    n++;
+  }
+  return n;
 }
 
 /** คืนจำนวนแถวที่ลงจริง (ไม่นับที่ชน ON CONFLICT) */
@@ -135,77 +187,182 @@ const ADMITTED_SQL = (n: number) => `SELECT vn FROM ovst WHERE ${inList("vn", n)
 
 /**
  * ยอด HC + INST (สตางค์) ต่อ vn ของผู้ป่วยนอก = กองทุนย่อยที่ account_op เป็นบัญชี CR (กติกาเดียวกับ /admin/ar-funds ผ่าน loadSubfunds)
- * อ่านทีละเดือนของวันรับบริการ (ช่วง min..max ของเดือน): เกิน 1,000 VN อ่าน opitemrece ตามวัน (ix_vstdate) ไม่งั้นตาม VN (ix_vn)
+ * อ่านตาม VN เสมอ (ไม่ส่ง range: loadSubfunds อ่าน opitemrece/ovstdiag ทีละ 1,000 VN ด้วย ix_vn) เพราะรายการ paidst 02 และ ovstdiag
+ *   บางแถวลงวันต่างจาก visit (พบ −4 ถึง +316 วัน) การอ่านตามช่วงวันจึงไม่เห็น และรายวัน ย้อนหลัง รายราย recompute ได้ CR ไม่เท่ากัน
+ * CR ที่เปลี่ยนหลังใบพ้นช่วงรายวัน 14 วันยังต้องดึงย้อนหลังหรือรายรายเหมือนเดิม
  * visit ที่ admit แล้ว (ovst.an) ไม่แยก เหมือนโปรแกรม Claim ; อ่าน his ก่อนถือ lock ; error = ทั้งรอบล้ม (ไม่ลงยอดผิดว่า CR เป็น 0)
  */
-async function loadCr(visits: { vn: string | null; date: string | null }[]): Promise<Map<string, number>> {
+async function loadCr(vns: (string | null)[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
-  const months = new Map<string, { vns: Set<string>; start: string; end: string }>();
-  for (const v of visits) {
-    if (!v.vn || !v.date) continue;
-    const d = v.date.slice(0, 10);
-    const m = months.get(d.slice(0, 7)) ?? { vns: new Set<string>(), start: d, end: d };
-    m.vns.add(v.vn);
-    if (d < m.start) m.start = d;
-    if (d > m.end) m.end = d;
-    months.set(d.slice(0, 7), m);
-  }
-  if (!months.size) return out;
+  const keys = [...new Set(vns.filter((vn) => vn !== null))];
+  if (!keys.length) return out;
   const codes = (await loadFundRules()).filter((r) => r.account_op === CR_SPLIT.to).map((r) => r.code);
   if (!codes.length) return out;
-  const lk = await loadLookups();
-  for (const m of months.values())
-    for (const [vn, funds] of await loadSubfunds("OP", [...m.vns], lk, { range: { start: m.start, end: m.end }, codes }))
-      out.set(vn, funds.reduce((sum, f) => sum + toCents(f.amount), 0));
+  for (const [vn, funds] of await loadSubfunds("OP", keys, await loadLookups(), { codes }))
+    out.set(vn, funds.reduce((sum, f) => sum + toCents(f.amount), 0));
   for (const r of await byChunks<{ vn: string }>([...out.keys()], ADMITTED_SQL)) out.delete(r.vn);
   return out;
 }
-const debtVisits = (debts: HisDebt[]) => debts.map((d) => ({ vn: d.vn, date: d.vstdate ?? d.debt_date }));
 
-/** ค่าพาหนะส่งต่อ (สตางค์) ต่อ AN = กองทุนย่อย IP_CR_SPLIT.codes ของ loadSubfunds (opitemrece ตาม AN ด้วย ix_an) ; อ่าน his ก่อนถือ lock ; error = ทั้งรอบล้ม */
+/** ยอด (สตางค์) ต่อ ref ย่อยของ AN ("<an>:CR" ค่าพาหนะส่งต่อ, "<an>:LENS" เลนส์) = กองทุนย่อยใน IP_CR_SPLIT.parts ของ loadSubfunds (opitemrece ตาม AN ด้วย ix_an) ; อ่าน his ก่อนถือ lock ; error = ทั้งรอบล้ม */
 async function loadIpCr(ans: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (!ans.length) return out;
-  for (const [an, funds] of await loadSubfunds("IP", [...new Set(ans)], await loadLookups(), { codes: [...IP_CR_SPLIT.codes] }))
-    out.set(an, funds.reduce((sum, f) => sum + toCents(f.amount), 0));
+  const suffix = new Map(IP_CR_SPLIT.parts.map((p) => [p.code, p.suffix]));
+  for (const [an, funds] of await loadSubfunds("IP", [...new Set(ans)], await loadLookups(), { codes: [...suffix.keys()] }))
+    for (const f of funds) out.set(`${an}${suffix.get(f.code)}`, toCents(f.amount));
   return out;
 }
-const lockedAns = (rows: HisIpd[]) => rows.filter((r) => toCents(r.uc_money) > 0).map((r) => r.an);
-/** ถือ advisory lock ของ ar_ledger ตลอด transaction (ar-sync และตัดลูกหนี้ /fund/ar-settle) */
+const debtAns = (rows: HisIpd[]) => rows.filter((r) => toCents(r.uc_money) > 0).map((r) => r.an);
+/** ถือ advisory lock ของ ar_ledger ตลอด transaction (ตัดลูกหนี้ /fund/ar-settle และงานอื่นที่ไม่อยู่ในคิว ar_sync) */
 export const locked = <T>(fn: (tx: InsightTx) => Promise<T>) => insightTransaction(async (tx) => (await tx(LOCK_SQL), fn(tx)));
 
-async function syncOpd(w: { from: string; to: string }, rules: AccountRules, today: string, syncId: string, counts: SyncCounts) {
-  const debts = await hisQuery<HisDebt>(OPD_DEBT_SQL(BY_RANGE.opd), [w.from, w.to]);
-  bump(counts, "opd_rows", debts.length);
-  const cr = await loadCr(debtVisits(debts));
-  await locked(async (tx) => {
-    const states = await loadStates(tx, "rcpt_debt", debts.map((d) => String(d.debt_id)));
-    await insert(tx, planOpd(debts, states, rules, today, cr, counts), syncId, counts);
-  });
+/** ที่อ่านและเขียนสมุดของงานหนึ่งงาน: งานในคิวใช้ connection เดียวที่ถือคิวทั้งคู่ */
+type Ledger = { query: InsightTx; locked: typeof locked };
+/** hisQuery ไม่มี timeout: HOSxP ค้างแล้วงานต้องจบเอง ไม่งั้นคิวค้างจน restart */
+const JOB_MS = 10 * 60_000;
+/**
+ * คิวเดียวของทุกงานที่อ่าน HOSxP แล้วเขียนสมุด (รายวัน ย้อนหลัง ดึงรายราย ยืนยันปรับสมุด) ถือตั้งแต่ก่อนอ่านครั้งแรกจนเขียนเสร็จ ไม่รอคิว (InsightBusyError)
+ * ลำดับ lock: ar_sync แล้ว ar_ledger เสมอ ; ทุกคำสั่งที่เขียน (รวม ar_sync_log) และการอ่านสมุดผ่าน connection นี้ ห้ามใช้ insightQuery/locked ใน fn
+ * (ยกเว้นอ่านกติกาใน loadRules/loadFundRules ซึ่งไม่เขียน) ; ห้ามเรียกซ้อนกัน งานในจะชนคิวของตัวเอง
+ */
+const queued = <T>(fn: (db: Ledger) => Promise<T>) =>
+  insightExclusive("ar_sync", JOB_MS, (s) => fn({ query: s.query, locked: (run) => s.transaction(async (tx) => (await tx(LOCK_SQL), run(tx))) }));
+
+/** คำตอบของ route เมื่องานไม่ได้เริ่มหรือหยุดกลางทางเพราะคิว (null = error อื่น) ; code "busy" = ยังไม่ได้ทำอะไร ลองใหม่ได้ (scripts/ar-sync-daily.mjs ลองใหม่เฉพาะ code นี้) */
+export function queueError(e: unknown): Response | null {
+  if (e instanceof InsightBusyError) return Response.json({ error: "มีการดึงยอดหรือปรับสมุดลูกหนี้ทำอยู่ รอให้เสร็จแล้วลองใหม่", code: "busy" }, { status: 409 });
+  if (!(e instanceof InsightJobError)) return null;
+  const why = e.reason === "timeout" ? `ใช้เวลาเกิน ${JOB_MS / 60_000} นาที` : "การเชื่อมต่อฐานข้อมูลหลุด";
+  const saved = e.commitUnknown ? "ไม่ทราบว่ารายการชุดสุดท้ายบันทึกแล้วหรือไม่ และชุดก่อนหน้าอาจบันทึกแล้ว" : "ชุดที่ยังไม่เสร็จไม่ถูกบันทึก แต่ชุดก่อนหน้าอาจบันทึกแล้ว";
+  return Response.json({ error: `${why} งานนี้หยุดแล้ว ${saved} ตรวจสมุดลูกหนี้ก่อนลองใหม่` }, { status: 503 });
 }
 
-async function syncCancels(w: { from: string; to: string }, syncId: string, counts: SyncCounts) {
+/** held = รายที่พักของชุดที่ COMMIT แล้วเท่านั้น */
+type Job = { db: Ledger; syncId: string; today: string; counts: SyncCounts; held: HeldMap };
+const addHeld = (held: HeldMap, found: HeldMap) => found.forEach((h, k) => held.set(k, h));
+
+/** query A ของทุกใบของ VN (เหมือนดึงรายราย) ทีละ HIS_CHUNK */
+async function slipsOf(vns: string[]): Promise<HisDebt[]> {
+  const out: HisDebt[] = [];
+  for (let i = 0; i < vns.length; i += HIS_CHUNK) {
+    const part = vns.slice(i, i + HIS_CHUNK);
+    out.push(...(await hisQuery<HisDebt>(OPD_DEBT_SQL(`d.vn IN (${Array(part.length).fill("?").join(", ")}) AND d.debt_date >= ?`), [...part, LEDGER_START])));
+  }
+  return out;
+}
+
+type VnRef = { ref: string; vn: string };
+/** known = ผล VN_REFS_SQL ของ VN ใน whole ที่อ่านก่อนอ่านใบจาก HOSxP */
+type OpdPlan = { debts: HisDebt[]; whole: string[]; known: VnRef[]; cr: Map<string, number>; cancels: HisCancel[] };
+/**
+ * วางแผนและลงหนี้ OPD ใต้ lock ; whole = VN ที่ debts มีทุกใบจาก HOSxP และ cr โหลดแล้ว จึงนับหนี้ในสมุดที่ HOSxP ไม่คืนใบด้วย (ledgerSlips)
+ * - VN ที่ไม่มีใบใน debts หรือ admit แล้วไม่นับเป็น whole (cr ไม่ได้โหลด ห้ามอ่านว่า CR เป็น 0)
+ * - VN ที่ใต้ lock มีหนี้นอกเหนือจาก known (แอปรุ่นเก่าที่ไม่อยู่ในคิวเพิ่งตั้ง) ข้ามทั้ง VN รอบถัดไปตรวจใหม่ ; การตัดหนี้ระหว่างนั้นเห็นจาก states ใต้ lock
+ * - ใบที่ย้ายไป VN อื่น (หนี้หลักในสมุดอยู่คนละ VN กับ HOSxP) ไม่วางแผนตามยอดหรือ VN ใหม่ แต่ยังกันส่วนแบ่ง CR ใน VN เดิมถ้า VN เดิมอยู่ใน whole
+ * คืน n = แถวที่ลง, set = เลขที่ลูกหนี้ที่ตั้งใหม่, missing = หนี้ที่ยังมียอดแต่ HOSxP ไม่คืนใบ (ไม่ใช่ใบที่กำลังยกเลิกหรือย้าย VN), changed = VN ที่ข้าม
+ *   moved = ใบจาก HOSxP ที่ ref ใดของหนี้อยู่คนละ VN
+ */
+async function postOpd(tx: InsightTx, p: OpdPlan, rules: AccountRules, today: string, syncId: string, counts: SyncCounts, held: HeldMap) {
+  const live = new Set(p.debts.flatMap((d) => (d.an ? [] : [d.vn])));
+  const whole = p.whole.filter((vn) => live.has(vn));
+  const known = new Set(p.known.map((r) => r.ref));
+  const cancelling = new Set(p.cancels.map((c) => String(c.debt_id)));
+  const refs = whole.length ? (await tx<VnRef>(VN_REFS_SQL, [whole])).filter((r) => !isSubRef(r.ref)) : [];
+  const changed = new Set(refs.flatMap((r) => (known.has(r.ref) ? [] : [r.vn])));
+  const rows = p.debts.filter((d) => !changed.has(d.vn));
+  const inLedger = new Set(refs.flatMap((r) => (changed.has(r.vn) || cancelling.has(r.ref) ? [] : [r.ref])));
+  const states = await loadStates(tx, "rcpt_debt", [...new Set([...rows.map((d) => String(d.debt_id)), ...inLedger])]);
+  const debts = rows.filter((d) => !otherVn(states.get(String(d.debt_id)), d.vn));
+  const moved = new Set(rows.map((d) => [String(d.debt_id), d.vn]).filter(([ref, vn]) => [ref, ...subRefs("OP", ref)].some((r) => otherVn(states.get(r), vn))).map(([ref]) => ref));
+  const gone = ledgerSlips(states, debts).filter((d) => inLedger.has(String(d.debt_id))); // เฉพาะ VN ใน whole: VN อื่นไม่ได้โหลด cr
+  const entries = planOpd([...debts, ...gone], states, rules, today, p.cr, counts, held, cancelling);
+  return {
+    n: await insert(tx, entries, syncId, counts),
+    set: entries.flatMap((e) => (e.kind === "set" && !isSubRef(e.ref) ? [e.ref] : [])),
+    missing: gone.filter((d) => toCents(d.amount) !== 0 && !moved.has(String(d.debt_id))).length,
+    changed: changed.size,
+    moved: moved.size,
+  };
+}
+
+/**
+ * ใบในช่วง debt_date + ทุกใบของ VN ที่ต้องแบ่ง CR เพราะ CR เป็นยอดของทั้ง visit: VN ในช่วงที่ HOSxP มี CR หรือสมุดมีหนี้ :CR (CR อาจลดเป็น 0)
+ * และ VN นอกช่วงที่ใบซึ่งถือ CR กำลังถูกยกเลิกแต่ยังมีใบอื่น (กรณีเดียวที่อ่าน opitemrece เพิ่ม ตาม VN เหมือน loadCr ทุกครั้ง) ; VN ที่ admit ไม่อ่านเพิ่ม
+ * ใบนอกช่วงใช้กติกาเดียวกับใบในช่วงและรายราย (วันตั้งหนี้ = วันรับบริการ ไม่ใช่เดือนที่รัน) แต่การแยกหลัก/CR ขึ้นกับลำดับรอบได้ตามเงื่อนไขใน allowedSplit เท่านั้น
+ * shortcut: VN เดิมของใบที่ย้ายออกซึ่ง HOSxP ไม่มีใบเหลือ ไม่อ่าน opitemrece เพิ่ม CR ที่คืนจากใบยกเลิกจึงขาดจน recompute (ไม่เกิน HOSxP แล้วนิ่ง)
+ *   ใบที่ย้ายห้ามตัดหนี้ทั้งสอง VN อยู่แล้ว ; แก้เมื่อต้องปล่อยให้ตัดใบที่ย้ายได้
+ */
+async function syncOpd({ db, syncId, today, counts, held }: Job, w: { from: string; to: string }, rules: AccountRules, cancels: HisCancel[]) {
+  const ranged = await hisQuery<HisDebt>(OPD_DEBT_SQL(BY_RANGE.opd), [w.from, w.to]);
+  bump(counts, "opd_rows", ranged.length);
+  const cr = await loadCr(ranged.map((d) => d.vn));
+  const inRange = new Set(ranged.map((d) => d.vn));
+  const admitted = new Set(ranged.flatMap((d) => (d.an ? [d.vn] : [])));
+  const inLedger = await db.query<VnRef>(VN_REFS_SQL, [[...inRange]]);
+  const shared = new Set([...[...cr].flatMap(([vn, n]) => (n > 0 ? [vn] : [])), ...inLedger.flatMap((r) => (isSubRef(r.ref) ? [r.vn] : []))].filter((vn) => !admitted.has(vn)));
+  const freed = new Set<string>();
+  for (const s of (await loadStates(db.query, "rcpt_debt", cancels.map((c) => String(c.debt_id)))).values())
+    if (isSubRef(s.ref) && s.vn && !s.cancelled && s.balance > 0 && !inRange.has(s.vn)) freed.add(s.vn);
+  const known = [...inLedger, ...(freed.size ? await db.query<VnRef>(VN_REFS_SQL, [[...freed]]) : [])];
+  const slips = (await slipsOf([...shared, ...freed])).filter((d) => !(freed.has(d.vn) && d.an));
+  const freedSlips = slips.filter((d) => freed.has(d.vn));
+  const freedVns = [...new Set(freedSlips.map((d) => d.vn))];
+  for (const [vn, n] of await loadCr(freedVns)) cr.set(vn, n);
+  const seen = new Set(ranged.map((d) => String(d.debt_id)));
+  const newer = new Set(slips.map((d) => String(d.debt_id))); // อ่านทีหลัง VN อาจเปลี่ยนแล้ว
+  const outside = new Set([...newer].filter((ref) => !seen.has(ref)));
+  const plan: OpdPlan = { debts: [...ranged.filter((d) => !shared.has(d.vn) && !newer.has(String(d.debt_id))), ...slips], whole: [...shared, ...freed], known, cr, cancels };
+  const found: HeldMap = new Map();
+  const { set, missing, changed, moved } = await db.locked((tx) => postOpd(tx, plan, rules, today, syncId, counts, found));
+  addHeld(held, found);
+  // นับหลัง COMMIT จำนวนล้วน: ใบนอกช่วงที่อ่านเพิ่ม, ที่ตั้งใหม่, VN ที่อ่าน opitemrece เพิ่ม, ใบที่ HOSxP ไม่คืนแล้ว, VN ที่ข้ามเพราะสมุดเปลี่ยน, ใบที่อยู่คนละ VN กับสมุด
+  const extra = { opd_extra_rows: outside.size, opd_outside_set: set.filter((ref) => outside.has(ref)).length, opd_cr_reads: freedVns.length, opd_missing: missing, opd_changed: changed, opd_moved: moved };
+  for (const [k, n] of Object.entries(extra)) if (n) bump(counts, k, n);
+}
+
+/** อ่านก่อน syncOpd (ใบที่กำลังจะยกเลิกไม่รับ CR) แต่ลงหลัง syncOpd ; ทีละชุด ≤31 วัน */
+async function readCancels({ counts }: Job, w: { from: string; to: string }) {
+  const out: HisCancel[][] = [];
   for (const c of chunkRange(w.from, w.to)) {
     const cancels = await hisQuery<HisCancel>(OPD_CANCEL_SQL(BY_RANGE.cancel), [c.from, addDays(c.to, 1)]);
     bump(counts, "cancel_rows", cancels.length);
-    if (!cancels.length) continue;
-    await locked(async (tx) => {
-      const { entries, skipped } = planCancels(cancels, await loadStates(tx, "rcpt_debt", cancels.map((x) => String(x.debt_id))));
-      bump(counts, "cancel_skipped", skipped);
-      await insert(tx, entries, syncId, counts);
+    if (cancels.length) out.push(cancels);
+  }
+  return out;
+}
+
+async function syncCancels({ db, syncId, counts, held }: Job, chunks: HisCancel[][]) {
+  for (const cancels of chunks) {
+    const { entries, touched } = await db.locked(async (tx) => {
+      const plan = planCancels(cancels, await loadStates(tx, "rcpt_debt", cancels.map((x) => String(x.debt_id))));
+      bump(counts, "cancel_skipped", plan.skipped);
+      await insert(tx, plan.entries, syncId, counts);
+      return plan;
     });
+    if (touched) bump(counts, "opd_cancel_touched", touched); // นับหลัง COMMIT เหมือนรายที่พัก
+    for (const e of entries) held.delete(familyKey(e)); // ยกเลิกในรอบเดียวกันแล้ว ไม่ใช่รายที่พัก (ยังนับใน opd_cancel_touched)
   }
 }
 
-async function syncIpd(w: { from: string; to: string }, rules: AccountRules, today: string, syncId: string, counts: SyncCounts) {
+async function syncIpd({ db, syncId, today, counts, held }: Job, w: { from: string; to: string }, rules: AccountRules) {
   for (const c of chunkRange(w.from, w.to)) {
     const rows = await hisQuery<HisIpd>(IPD_SQL(BY_RANGE.ipd), [c.from, c.to]);
     bump(counts, "ipd_rows", rows.length);
-    const cr = await loadIpCr(lockedAns(rows));
-    await locked(async (tx) => {
-      const states = await loadStates(tx, "ipt", rows.map((r) => r.an), c);
-      await insert(tx, planIpd(rows, states, rules, c, today, cr), syncId, counts);
+    // หนี้ในช่วงนี้ที่วันจำหน่ายใน HOSxP ย้ายไปช่วงอื่นและยังเข้าเงื่อนไขตั้งหนี้ ต้องคงไว้ ไม่งั้น planIpd กลับรายการ
+    const found = new Set(rows.map((r) => r.an));
+    const missing = [...(await loadStates(db.query, "ipt", [], c)).keys()].filter((ref) => !isSubRef(ref) && !found.has(ref));
+    // โหลดตาม AN ให้ครบทุก ref ของครอบครัวทั้งก่อนอ่าน his และใต้ lock แม้ ref_date ของหนี้ย่อยอยู่นอกช่วง (ปกติเท่าหนี้หลักเสมอ)
+    const before = await loadStates(db.query, "ipt", missing);
+    rows.push(...(await ipdByAn(missing)).filter((r) => r.dchdate >= LEDGER_START));
+    const cr = await loadIpCr(debtAns(rows));
+    const holds: HeldMap = new Map();
+    await db.locked(async (tx) => {
+      const states = await loadStates(tx, "ipt", [...rows.map((r) => r.an), ...missing], c);
+      dropChanged(states, before, rows);
+      await insert(tx, planIpd(rows, states, rules, c, today, cr, holds, counts), syncId, counts);
     });
+    addHeld(held, holds);
   }
 }
 
@@ -217,46 +374,62 @@ async function syncIpd(w: { from: string; to: string }, rules: AccountRules, tod
  * error กลางทาง: ชุดที่ commit แล้วคงอยู่ (กดใหม่ได้เพราะ idempotent) และบันทึก error ลง log
  * daily รันอัตโนมัติทุก 01:00 ผ่าน scripts/ar-sync-daily.mjs (systemd timer ใน deploy/)
  * ไม่ตัดหนี้ด้วย STM (ผู้ใช้เลือก 20 พ.ย. 2569 ให้ตัดเองที่ /fund/ar-settle) แถว stm ที่ตัดอัตโนมัติไปแล้วคงไว้
+ * อยู่ในคิว ar_sync (queued) ; connection ที่ถือคิวหลุดหรือหมดเวลา = throw ไม่บันทึกผลด้วย connection อื่น แถว log จึงไม่มี finished_at
  */
 export async function runSync(
   input: { mode: "daily" } | { mode: "backfill"; month: string },
   requestedBy: string | null,
 ): Promise<SyncLog> {
   const today = todayIso();
-  let windows;
-  if (input.mode === "daily") {
-    const [last] = await insightQuery<{ day: string | null }>(
-      "SELECT max(started_at)::date AS day FROM ar_sync_log WHERE mode = 'daily' AND finished_at IS NOT NULL AND error IS NULL",
+  const m = input.mode === "backfill" ? monthRange(input.month, today) : null;
+  if (input.mode === "backfill" && !m) throw new RangeError("month ต้องเป็น YYYY-MM ตั้งแต่ 2025-10 ถึงเดือนปัจจุบัน");
+  return queued(async (db) => {
+    let windows;
+    if (m) windows = { opd: m, cancel: m, ipd: m };
+    else {
+      const [last] = await db.query<{ day: string | null }>(
+        "SELECT max(started_at)::date AS day FROM ar_sync_log WHERE mode = 'daily' AND finished_at IS NOT NULL AND error IS NULL",
+      );
+      windows = dailyWindows(today, last?.day ?? null);
+    }
+    const start = [windows.opd.from, windows.cancel.from, windows.ipd.from].sort()[0];
+    const [{ id }] = await db.query<{ id: string }>(
+      "INSERT INTO ar_sync_log (mode, range_start, range_end, requested_by) VALUES ($1, $2, $3, $4) RETURNING id",
+      [input.mode, start, windows.opd.to, requestedBy],
     );
-    windows = dailyWindows(today, last?.day ?? null);
-  } else {
-    const m = monthRange(input.month, today);
-    if (!m) throw new RangeError("month ต้องเป็น YYYY-MM ตั้งแต่ 2025-10 ถึงเดือนปัจจุบัน");
-    windows = { opd: m, cancel: m, ipd: m };
-  }
-  const start = [windows.opd.from, windows.cancel.from, windows.ipd.from].sort()[0];
-  const [{ id }] = await insightQuery<{ id: string }>(
-    "INSERT INTO ar_sync_log (mode, range_start, range_end, requested_by) VALUES ($1, $2, $3, $4) RETURNING id",
-    [input.mode, start, windows.opd.to, requestedBy],
-  );
-  const counts: SyncCounts = {};
-  let error: string | null = null;
-  try {
-    const rules = await loadRules();
-    // ตั้งก่อนยกเลิก ให้หนี้ที่ตั้งและยกเลิกในรอบเดียวกันลดได้ทันที
-    await syncOpd(windows.opd, rules, today, id, counts);
-    await syncCancels(windows.cancel, id, counts);
-    await syncIpd(windows.ipd, rules, today, id, counts);
-  } catch (e) {
-    console.error("ar-sync", id, (e as Error).message);
-    error = (e as Error).message.slice(0, 500);
-  }
-  const [log] = await insightQuery<SyncLog>(
-    `UPDATE ar_sync_log SET counts = $2, finished_at = now(), error = $3 WHERE id = $1
+    const job: Job = { db, syncId: id, today, counts: {}, held: new Map() };
+    const errors: string[] = [];
+    // ผู้ป่วยในไม่ใช้ผลของผู้ป่วยนอก จึงทำต่อเมื่อผู้ป่วยนอกล้ม (ทั้งรอบยังไม่สำเร็จ) ; หลุด/หมดเวลา (InsightJobError) หยุดทั้งหมด
+    const step = async (label: string, fn: () => Promise<void>) => {
+      try {
+        await fn();
+      } catch (e) {
+        if (e instanceof InsightJobError) throw e;
+        console.error("ar-sync", id, label, (e as Error).message);
+        errors.push(`${label}: ${(e as Error).message}`);
+      }
+    };
+    try {
+      const rules = await loadRules();
+      await step("ผู้ป่วยนอก", async () => {
+        const cancels = await readCancels(job, windows.cancel);
+        // ตั้งก่อนยกเลิก ให้หนี้ที่ตั้งและยกเลิกในรอบเดียวกันลดได้ทันที ; คนละ transaction ล้มระหว่างสองขั้นดู failedRunRule
+        await syncOpd(job, windows.opd, rules, cancels.flat());
+        await syncCancels(job, cancels);
+      });
+      await step("ผู้ป่วยใน", () => syncIpd(job, windows.ipd, rules));
+    } catch (e) {
+      console.error("ar-sync", id, (e as Error).message);
+      errors.push((e as Error).message);
+    }
+    const error = errors.length ? errors.join(" · ").slice(0, 500) : null;
+    const [log] = await db.query<SyncLog>(
+      `UPDATE ar_sync_log SET counts = $2, finished_at = now(), error = $3 WHERE id = $1
 RETURNING ${LOG_COLS}`,
-    [id, JSON.stringify(counts), error],
-  );
-  return log;
+      [id, JSON.stringify({ ...job.counts, held: heldLog(job.held, error !== null) }), error],
+    );
+    return log;
+  });
 }
 
 // หนี้ทั้งหมดของ VN/AN ใน ledger ($1 = source จากโค้ด, $2 = vn หรือ an): settled = มีแถวรับชำระ/ส่วนต่างแล้ว (STM, เงินรับล่วงหน้า fwf, เหมาจ่าย capitation, รับเงิน manual ; รวมรับบางส่วน)
@@ -273,50 +446,75 @@ type CaseState = { settled: boolean; debts: number; booked: string; balance: str
 
 /** ตัดหนี้แล้ว (STM/fwf/รับเงิน) ดึงใหม่ไม่ได้ (route ตอบ 409) */
 export class CaseSettledError extends Error {}
-/** ผลของ POST /api/fund/ar-sync/case (บาท) */
-export type CaseSyncResult = { sync_id: string; counts: SyncCounts; entries: number; booked: number; balance: number };
+/** ผลของ POST /api/fund/ar-sync/case (บาท) held = เหตุที่พัก (VN หนึ่งมีได้หลายหนี้), changed = สมุดเปลี่ยนระหว่างอ่าน จึงยังไม่ลงรายการที่เปลี่ยน, ที่เหลือจาก checkCase */
+export type CaseSyncResult = CaseCheck & { sync_id: string; counts: SyncCounts; entries: number; booked: number; balance: number; held: HoldReason[] };
 
 /**
- * ดึงใหม่รายราย: อ่าน HOSxP ของ VN/AN เดียว แล้วลงส่วนต่างด้วย plan* เดียวกับรายวัน ใน transaction เดียวที่ถือ lock เดียวกัน กดซ้ำไม่ลงซ้ำ
+ * ดึงใหม่รายราย (อยู่ในคิว ar_sync): อ่าน HOSxP ของ VN/AN เดียว แล้วลงส่วนต่างด้วย plan* เดียวกับรายวัน ใน transaction เดียวที่ถือ lock เดียวกัน กดซ้ำไม่ลงซ้ำ
  * ไม่พบทั้งใน HOSxP และ ledger = null ; ไม่ตัดหนี้ด้วย STM (ตัดเองที่ /fund/ar-settle)
  */
-export async function runCaseSync(c: SyncCase, requestedBy: string | null): Promise<CaseSyncResult | null> {
+export const runCaseSync = (c: SyncCase, requestedBy: string | null) => queued((db) => caseSync(db, c, requestedBy));
+
+async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Promise<CaseSyncResult | null> {
   const today = todayIso();
   const opd = "vn" in c;
   const id = opd ? c.vn : c.an;
   const source: Source = opd ? "rcpt_debt" : "ipt";
   const rules = await loadRules();
+  const prior = opd ? new Map<string, RefState>() : await loadStates(db.query, source, [id]); // ต้องอ่านก่อน his (dropChanged)
+  const known = opd ? await db.query<VnRef>(VN_REFS_SQL, [[id]]) : []; // ต้องอ่านก่อน his (postOpd)
   // อ่าน his ก่อนถือ lock เหมือนรายวัน
   const [debts, cancels, ipd] = await Promise.all([
     opd ? hisQuery<HisDebt>(OPD_DEBT_SQL(BY_CASE.opd), [id, LEDGER_START]) : [],
     opd ? hisQuery<HisCancel>(OPD_CANCEL_SQL(BY_CASE.cancel), [id]) : [],
     opd ? [] : hisQuery<HisIpd>(IPD_SQL(BY_CASE.ipd), [id, LEDGER_START]),
   ]);
-  const [cr, ipCr] = await Promise.all([loadCr(debtVisits(debts)), loadIpCr(lockedAns(ipd))]);
-  return locked(async (tx) => {
+  const [cr, ipCr] = await Promise.all([loadCr(debts.map((d) => d.vn)), loadIpCr(debtAns(ipd))]);
+  return db.locked(async (tx) => {
     const [before] = await tx<CaseState>(CASE_SQL, [source, id]);
-    if (before.settled) throw new CaseSettledError("รายนี้ตัดหนี้แล้ว (STM, เงินรับล่วงหน้า, เหมาจ่าย หรือรับเงิน) ดึงใหม่ไม่ได้ ถ้ายอดต้องแก้ให้ขอปรับปรุงลูกหนี้");
+    if (before.settled) throw new CaseSettledError(`รายนี้ตัดหนี้แล้ว (STM, เงินรับล่วงหน้า, เหมาจ่าย หรือรับเงิน) ${SETTLED_SYNC} ${ADJUST_ADVICE}`);
     if (!before.debts && !debts.length && !cancels.length && !ipd.length) return null;
     const [{ id: syncId }] = await tx<{ id: string }>(
       "INSERT INTO ar_sync_log (mode, range_start, range_end, requested_by, case_ref) VALUES ('case', $1, $1, $2, $3) RETURNING id",
       [today, requestedBy, `${opd ? "OP" : "IP"}:${id}`],
     );
     const counts: SyncCounts = { [`${opd ? "opd" : "ipd"}_rows`]: debts.length + ipd.length };
+    const held: HeldMap = new Map();
     let entries = 0;
+    let changed = false;
     if (opd) {
       if (cancels.length) counts.cancel_rows = cancels.length;
-      entries += await insert(tx, planOpd(debts, await loadStates(tx, source, debts.map((d) => String(d.debt_id))), rules, today, cr, counts), syncId, counts);
+      const posted = await postOpd(tx, { debts, whole: [id], known, cr, cancels }, rules, today, syncId, counts, held);
+      entries += posted.n;
+      changed = posted.changed > 0;
       // โหลด states ใหม่ ให้หนี้ที่เพิ่งตั้งในรอบนี้ยกเลิกได้ทันที (ลำดับเดียวกับรายวัน)
-      const { entries: cancelEntries } = planCancels(cancels, await loadStates(tx, source, cancels.map((x) => String(x.debt_id))));
+      // ใบยกเลิกของหนี้ที่อยู่ VN อื่นในสมุดให้รายวัน/backfill ลง เพราะ CASE_SQL ข้างบนตรวจว่าตัดแล้วเฉพาะหนี้ของ VN นี้
+      const states = await loadStates(tx, source, cancels.map((x) => String(x.debt_id)));
+      const { entries: cancelEntries, touched } = planCancels(cancels.filter((x) => !otherVn(states.get(String(x.debt_id)), id)), states);
+      if (touched) counts.opd_cancel_touched = touched;
       entries += await insert(tx, cancelEntries, syncId, counts);
+      for (const e of cancelEntries) held.delete(familyKey(e));
     } else {
-      // states จาก [an] ตรงๆ: AN ที่ finance_lock ไม่ใช่ Y แล้ว (his ไม่คืนแถว) จึงกลับรายการได้
+      // states จาก [an] ตรงๆ: AN ที่ไม่เข้าเงื่อนไขตั้งหนี้แล้ว (his ไม่คืนแถว) จึงกลับรายการได้
       const states = await loadStates(tx, source, [id]);
-      entries += await insert(tx, planIpd(ipd, states, rules, { from: LEDGER_START, to: today }, today, ipCr), syncId, counts);
+      changed = dropChanged(states, prior, ipd) > 0;
+      entries += await insert(tx, planIpd(ipd, states, rules, { from: LEDGER_START, to: today }, today, ipCr, held, counts), syncId, counts);
     }
+    const rows: CaseRow[] = opd
+      ? debts.map((d) => ({ ref: String(d.debt_id), amount: toCents(d.amount), admit: !!d.an, coverage: opdCoverage(d) }))
+      : ipd.map((r) => ({ ref: r.an, amount: toCents(r.uc_money), admit: false, coverage: ipdCoverage(r) }));
+    const cancelled = new Set(cancels.map((x) => String(x.debt_id)));
+    const refs = opd ? (await tx<VnRef>(VN_REFS_SQL, [[id]])).map((r) => r.ref.split(":")[0]) : [id];
+    const states = await loadStates(tx, source, [...new Set([...refs, ...rows.map((r) => r.ref), ...cancelled])]);
+    const check = checkCase(
+      { patient_type: opd ? "OP" : "IP", id, rows, cancelled, known: new Set(known.map((r) => r.ref)), held, changed }, [...states.values()], rules, counts,
+    );
     const [after] = await tx<CaseState>(CASE_SQL, [source, id]);
-    await tx("UPDATE ar_sync_log SET counts = $2, finished_at = now() WHERE id = $1", [syncId, JSON.stringify(counts)]);
-    return { sync_id: syncId, counts, entries, booked: Number(after.booked), balance: Number(after.balance) };
+    await tx("UPDATE ar_sync_log SET counts = $2, finished_at = now() WHERE id = $1", [syncId, JSON.stringify({ ...counts, held: heldLog(held) })]);
+    return {
+      sync_id: syncId, counts, entries, booked: Number(after.booked), balance: Number(after.balance),
+      held: [...new Set([...held.values()].map((h) => h.reason))], ...check,
+    };
   });
 }
 
@@ -339,6 +537,8 @@ FROM jsonb_to_recordset($1::jsonb) AS x(patient_type text, ref text, account_cod
 WHERE l.patient_type = x.patient_type AND l.ref = x.ref AND l.account_code IS DISTINCT FROM x.account_code
 RETURNING l.id`;
 
+/** มีการตัดหนี้ระหว่าง recompute อ่านข้อมูลกับได้ lock แผนจึงใช้ไม่ได้ (route ตอบ 409 ยังไม่ได้เขียนอะไร) */
+export class RecomputeChangedError extends Error {}
 /** ผลคำนวณบัญชีใหม่ (บาท) month = เดือนของวันตั้งหนี้ YYYY-MM */
 export type RecomputeResult = {
   applied: boolean;
@@ -352,9 +552,16 @@ export type RecomputeResult = {
   admit_reversed: { refs: number; amount: number };
   /** ไม่มีกติกา คงบัญชีเดิม */
   no_rule: { refs: number; amount: number };
-  /** หนี้ที่ตัดแล้ว ไม่ลง diff/ไม่แยก CR เพิ่ม */
+  /**
+   * จำนวนครอบครัว (นับครั้งเดียว ไม่รวม held และ settled_no_account): ตัดแล้ว = บัญชี ข้อมูลสิทธิ ส่วนต่าง หรือการแยกต่างจากกติกา/HOSxP แต่คงเดิม
+   * ปรับด้วยมืออย่างเดียว = คงการแยกเดิม (บัญชียังย้ายตามกติกา)
+   */
   settled_skipped: number;
-  /** หนี้ที่แยก/ปรับยอดไปหนี้ CR (OP .201 HC + INST -> .216, IP .202 ค่าพาหนะส่งต่อ -> .217) amount = ยอดที่ย้ายเข้า CR (ลบ = ย้ายกลับ) */
+  /** ครอบครัวที่ตัดแล้วและมี ref ไม่มีบัญชี: ไม่เติมให้ รอการเงิน (ข้อ 21) ; แถวเหล่านี้ยังกันการปิดงวด ; อาจอยู่ใน held ด้วย */
+  settled_no_account: number;
+  /** หนี้ที่พักทั้งครอบครัว (holdFamily) ไม่มีรอบ sync จึงอยู่ในผลนี้เท่านั้น */
+  held: HeldLog | null;
+  /** หนี้ที่แยก/ปรับยอดไปหนี้ย่อย (OP .201 HC + INST -> .216, IP .202 ค่าพาหนะส่งต่อ / เลนส์ -> .217) refs = เลขที่ลูกหนี้ OP หรือ AN, amount = ยอดที่ย้ายเข้า (ลบ = ย้ายกลับ) */
   cr_split: { refs: number; amount: number };
   /** หนี้ที่ข้อมูลสิทธิ (สิทธิ IPD, ที่ตั้งหน่วยบริการประจำ) เปลี่ยนตาม HOSxP */
   coverage_updated: number;
@@ -367,41 +574,52 @@ const coverageKey = (s: RecomputeState) => [s.pttype, s.hipdata_code, s.hospmain
 const str = (v: unknown) => (v == null || String(v).trim() === "" ? null : String(v).trim());
 const round = (n: number) => Math.round(n * 100) / 100;
 
+/** query C ตาม AN ; AN ที่ไม่เข้าเงื่อนไขตั้งหนี้ไม่มีในผล */
+async function ipdByAn(ans: string[]): Promise<HisIpd[]> {
+  const out: HisIpd[] = [];
+  for (let i = 0; i < ans.length; i += HIS_CHUNK) {
+    const part = ans.slice(i, i + HIS_CHUNK);
+    out.push(...(await hisQuery<HisIpd>(IPD_SQL(`i.an IN (${Array(part.length).fill("?").join(", ")})`), part)));
+  }
+  return out;
+}
+
 /** ข้อมูลสิทธิจาก HOSxP: OPD = ที่ตั้งของหน่วยบริการประจำ (hospcode) ; IPD = สิทธิ an_stat + hospmain ของ ipt_pttype (query C) */
 async function hisCoverage(states: RecomputeState[]) {
   const hospmains = [...new Set(states.flatMap((s) => (s.patient_type === "OP" && s.hospmain ? [s.hospmain] : [])))];
-  const ans = states.flatMap((s) => (s.patient_type === "IP" && !isCrRef(s.ref) ? [s.ref] : []));
+  const ans = states.flatMap((s) => (s.patient_type === "IP" && !isSubRef(s.ref) ? [s.ref] : []));
   const hosp = new Map<string, { chwpart: string | null; type: string | null }>();
   for (let i = 0; i < hospmains.length; i += HIS_CHUNK) {
     const part = hospmains.slice(i, i + HIS_CHUNK);
     for (const h of await hisQuery<{ hospcode: string; chwpart: string | null; hospital_type_id: string | number | null }>(HOSPCODE_SQL(part.length), part))
       hosp.set(h.hospcode, { chwpart: str(h.chwpart), type: str(h.hospital_type_id) });
   }
-  const ipd = new Map<string, HisIpd>();
-  for (let i = 0; i < ans.length; i += HIS_CHUNK) {
-    const part = ans.slice(i, i + HIS_CHUNK);
-    for (const r of await hisQuery<HisIpd>(IPD_SQL(`i.an IN (${Array(part.length).fill("?").join(", ")})`), part)) ipd.set(r.an, r);
-  }
+  const ipd = new Map((await ipdByAn(ans)).map((r) => [r.an, r]));
   return (s: RecomputeState): RecomputeState => {
     if (s.patient_type === "OP") {
       const h = s.hospmain ? hosp.get(s.hospmain) : undefined;
       return { ...s, hospmain_chwpart: h?.chwpart ?? null, hospmain_type: h?.type ?? null };
     }
-    const r = ipd.get(s.an ?? s.ref); // หนี้ CR ใช้ข้อมูลของ AN เดียวกัน ; finance_lock ไม่ใช่ Y แล้ว = คงข้อมูลเดิม
+    const r = ipd.get(s.an ?? s.ref); // หนี้ย่อยใช้ข้อมูลของ AN เดียวกัน ; ไม่เข้าเงื่อนไขตั้งหนี้แล้ว = คงข้อมูลเดิม
     return r
       ? { ...s, pttype: str(r.pttype), hipdata_code: str(r.hipdata_code), hospmain: str(r.hospmain), hospmain_chwpart: str(r.hospmain_chwpart), hospmain_type: str(r.hospmain_type) }
       : s;
   };
 }
 
-/** สรุปแผนเป็นยอดต่อเดือน/บัญชี */
-function summarize(plan: Recomputed[], apply: boolean, coverageUpdated: number): RecomputeResult {
+/** สรุปแผนเป็นยอดต่อเดือน/บัญชี ; frozenRights = ครอบครัวที่ตัดแล้วซึ่งข้อมูลสิทธิใน HOSxP ต่างไป (ไม่แก้) */
+function summarize(plan: Recomputed[], apply: boolean, coverageUpdated: number, held: HeldMap, frozenRights: string[]): RecomputeResult {
   const out: RecomputeResult = {
     applied: apply, moves: [], diffs: [], reversed: { refs: 0, amount: 0 }, admit_reversed: { refs: 0, amount: 0 }, no_rule: { refs: 0, amount: 0 },
-    settled_skipped: 0, cr_split: { refs: 0, amount: 0 }, coverage_updated: coverageUpdated, rows_moved: 0, rows_inserted: 0,
+    settled_skipped: 0, settled_no_account: plan.filter((p) => p.noAccount).length, held: heldLog(held) ?? null, cr_split: { refs: 0, amount: 0 }, coverage_updated: coverageUpdated, rows_moved: 0, rows_inserted: 0,
   };
   const moves = new Map<string, RecomputeResult["moves"][number]>();
   const diffs = new Map<string, RecomputeResult["diffs"][number]>();
+  const split = new Set<string>(); // AN เดียวมีหนี้ย่อยได้หลายตัว นับครั้งเดียว
+  const skipped = new Set([...frozenRights, ...plan.flatMap((p) => (p.settledSkip ? [familyKey(p.state)] : []))]);
+  for (const p of plan) if (p.noAccount) skipped.delete(familyKey(p.state));
+  for (const k of held.keys()) skipped.delete(k);
+  out.settled_skipped = skipped.size;
   for (const p of plan) {
     const month = p.state.set_date.slice(0, 7);
     const baht = p.state.balance / 100;
@@ -409,9 +627,12 @@ function summarize(plan: Recomputed[], apply: boolean, coverageUpdated: number):
     const m = moves.get(mk) ?? { month, from: p.state.account_code, to: p.to, refs: 0, amount: 0 };
     moves.set(mk, { ...m, refs: m.refs + 1, amount: m.amount + baht });
     if (p.noRule) out.no_rule = { refs: out.no_rule.refs + 1, amount: out.no_rule.amount + baht };
-    if (p.settledSkip) out.settled_skipped++;
-    const crs = p.entries.filter((e) => isCrRef(e.ref) && (e.kind === "set" || e.kind === "adjust"));
-    if (crs.length) out.cr_split = { refs: out.cr_split.refs + 1, amount: out.cr_split.amount + crs.reduce((sum, e) => sum + Number(e.amount), 0) };
+
+    const subs = p.entries.filter((e) => isSubRef(e.ref) && (e.kind === "set" || e.kind === "adjust"));
+    if (subs.length) {
+      split.add(`${p.state.patient_type}:${p.state.an ?? p.state.ref}`);
+      out.cr_split = { refs: split.size, amount: out.cr_split.amount + subs.reduce((sum, e) => sum + Number(e.amount), 0) };
+    }
     const rev = p.entries.filter((e) => e.kind === "reverse");
     if (rev.length) {
       const k = rev[0].note === ADMIT_NOTE ? "admit_reversed" : "reversed";
@@ -434,29 +655,42 @@ function summarize(plan: Recomputed[], apply: boolean, coverageUpdated: number):
 
 /**
  * คำนวณบัญชีของทุกหนี้ใน ledger ใหม่ตามกติกาปัจจุบัน (ar_right/ar_account_rule) ; apply = false คือดูผลอย่างเดียว ไม่เขียน
- * apply: เติมข้อมูลสิทธิจาก HOSxP, ย้ายบัญชีทุกแถวของหนี้ (รวม stm/manual/fwf), ลง diff ตามเพดาน/สัดส่วนที่ขาด, แยก HC + INST ของ .201 และค่าพาหนะส่งต่อของ .202 เป็นหนี้ CR
+ * apply: เติมข้อมูลสิทธิจาก HOSxP, ย้ายบัญชีทุกแถวของหนี้ (รวม stm/manual/fwf), ลง diff ตามเพดาน/สัดส่วนที่ขาด, แยก HC + INST ของ .201 และค่าพาหนะส่งต่อ / เลนส์ของ .202 เป็นหนี้ย่อย
  * และกลับรายการหนี้ของสิทธิที่ไม่ตั้งลูกหนี้และหนี้ OPD ของ visit ที่ admit แล้ว ลงวันเดียวกับแถว set ใน transaction เดียวที่ถือ lock ของ ar_ledger กดซ้ำได้
  * งวดที่ปิดแล้ว: trigger ar_ledger_period_guard ห้าม UPDATE แถวในงวดปิด ทั้งชุดจึง ROLLBACK
+ * apply อยู่ในคิว ar_sync (ไม่มี dropChanged ของตัวเอง จึงพึ่งคิวกันงานอื่นเขียนระหว่างอ่าน HOSxP) ; ดูผลอย่างเดียวไม่เข้าคิว
+ * ครอบครัวที่ตัดแล้ว (settledFamilies) คงบัญชี ข้อมูลสิทธิ ส่วนต่าง และหนี้ย่อยทุก ref ; การตัดหนี้ไม่อยู่ในคิว จึงตรวจซ้ำใต้ lock:
+ *   ครอบครัวที่ตัดแล้วไม่เท่าตอนอ่าน = RecomputeChangedError ทั้งดูผลและยืนยัน ไม่ใช้ข้อมูลที่อ่านก่อนการตัด (ไม่อ่านใหม่เอง เพราะต้องถือ lock ระหว่างอ่าน his)
  */
-export async function recomputeLedger(apply: boolean): Promise<RecomputeResult> {
+export const recomputeLedger = (apply: boolean) =>
+  apply ? queued((db) => recompute(db, true)) : recompute({ query: insightQuery, locked }, false);
+
+async function recompute(db: Ledger, apply: boolean): Promise<RecomputeResult> {
   const rules = await loadRules();
   // อ่าน his ก่อนถือ lock (เหมือน sync) จากหนี้ที่มีตอนนี้ ; หนี้ที่ตั้งระหว่างนี้ไม่มีใน map จึงคงข้อมูลเดิม (OPD = ไม่พบที่ตั้ง)
-  const current = (await insightQuery<RawState<RecomputeState>>(RECOMPUTE_SQL)).map((r) => toState<RecomputeState>(r));
+  const current = (await db.query<RawState<RecomputeState>>(RECOMPUTE_SQL)).map((r) => toState<RecomputeState>(r));
   const fresh = await hisCoverage(current);
+  const settledRead = settledFamilies(current);
   const opVns = [...new Set(current.flatMap((s) => (s.patient_type === "OP" && s.vn ? [s.vn] : [])))];
   const admitted = new Set((await byChunks<{ vn: string }>(opVns, ADMITTED_SQL)).map((r) => r.vn));
-  // ยอด HC + INST ของหนี้ OPD ที่ลง .201 ตามกติกาปัจจุบัน (ตามเดือนของวันรับบริการ = ref_date)
-  const cr = await loadCr(current.map(fresh).filter((s) => s.patient_type === "OP" && !isCrRef(s.ref) && !s.cancelled && !admitted.has(s.vn ?? "") && resolve(s, rules).account_code === CR_SPLIT.from)
-    .map((s) => ({ vn: s.vn, date: s.ref_date })));
-  // ค่าพาหนะส่งต่อของหนี้ IP ที่ลง .202 ตามกติกาปัจจุบัน
-  const ipCr = await loadIpCr(current.map(fresh).filter((s) => s.patient_type === "IP" && !isCrRef(s.ref) && !s.cancelled && resolve(s, rules).account_code === IP_CR_SPLIT.from)
+  // ยอด HC + INST ของหนี้ OPD ที่ลง .201 ตามกติกาปัจจุบัน (ตาม VN)
+  const cr = await loadCr(current.map(fresh).filter((s) => s.patient_type === "OP" && !isSubRef(s.ref) && !s.cancelled && !admitted.has(s.vn ?? "") && resolve(s, rules).account_code === CR_SPLIT.from)
+    .map((s) => s.vn));
+  // ค่าพาหนะส่งต่อ / เลนส์ของหนี้ IP ที่ลง .202 ตามกติกาปัจจุบัน
+  const ipCr = await loadIpCr(current.map(fresh).filter((s) => s.patient_type === "IP" && !isSubRef(s.ref) && !s.cancelled && resolve(s, rules).account_code === IP_CR_SPLIT.from)
     .map((s) => s.ref));
-  return locked(async (tx) => {
+  return db.locked(async (tx) => {
     const before = (await tx<RawState<RecomputeState>>(RECOMPUTE_SQL)).map((r) => toState<RecomputeState>(r));
+    const settled = settledFamilies(before);
+    if (settled.size !== settledRead.size || [...settled].some((k) => !settledRead.has(k)))
+      throw new RecomputeChangedError('มีการตัดหนี้ระหว่างคำนวณ ระบบหยุดแล้วและยังไม่ได้บันทึกอะไร กด "ดูผลก่อนปรับ" ใหม่');
     const states = before.map(fresh);
-    const changedCoverage = states.filter((s, i) => coverageKey(s) !== coverageKey(before[i]));
-    const plan = planRecompute(states, rules, cr, admitted, ipCr);
-    const out = summarize(plan, apply, changedCoverage.length);
+    const held: HeldMap = new Map();
+    const plan = planRecompute(states, rules, cr, admitted, ipCr, held);
+    const changed = states.filter((s, i) => coverageKey(s) !== coverageKey(before[i]));
+    // รายที่ตัดแล้วและรายที่พักไม่เปลี่ยนข้อมูลสิทธิ (admit ที่ยังไม่ตัดยังย้ายบัญชีได้ ข้อมูลสิทธิจึงต้องตามบัญชี)
+    const changedCoverage = changed.filter((s) => !settled.has(familyKey(s)) && (held.get(familyKey(s))?.reason ?? "admit") === "admit");
+    const out = summarize(plan, apply, changedCoverage.length, held, changed.map(familyKey).filter((k) => settled.has(k)));
     if (!apply) return out;
     if (changedCoverage.length)
       await tx(COVERAGE_UPDATE_SQL, [JSON.stringify(changedCoverage.map(({ patient_type, ref, pttype, hipdata_code, hospmain, hospmain_chwpart, hospmain_type }) =>

@@ -14,7 +14,7 @@ registerHooks({
     }
   },
 });
-const { fiscalStart, snapshotChanges, trialBalance, RETAINED_NAME } = await import("./trial-balance.ts");
+const { fiscalStart, loadTrialBalance, snapshotChanges, trialBalance, RETAINED_NAME } = await import("./trial-balance.ts");
 
 const AR = "1102050101.202", REV = "4301020105.202", UNDER = "4301020105.231", OVER = "4301020105.232";
 const g = (bucket, kind, amount, o = {}) => ({
@@ -142,5 +142,55 @@ test("ส่วนต่างหนี้ปีงบก่อน (prior_year) 
   assert.equal(row(tb, "diff_under", UNDER).dr, 20);
   assert.equal(tb.rows.filter((r) => r.type === "retained").length, 1); // แค่รายได้ตั้งหนี้ปีก่อน
   assert.equal(tb.totals.opening_dr, tb.totals.opening_cr);
+  assert.equal(tb.totals.closing_dr, tb.totals.closing_cr);
+});
+
+const deduction = (bucket, amount) =>
+  g(bucket, "deduction", amount, { account_code: null, account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "stm" });
+
+test("ส่วนปรับลดค่าแรง (4301020105.265): เงินฝากเหลือยอดโอนสุทธิ ลูกหนี้ไม่เปลี่ยน ; ปิดเข้าผลสะสมปีงบก่อนทุก 1 ต.ค. ; Dr = Cr", () => {
+  const D = "4301020105.265";
+  const base = [g("month", "set", "8000000"), g("month", "settle", "-6121061.38", { source: "stm" })];
+  const tb = trialBalance([...base, deduction("month", "1118527.00")]);
+  assert.equal(row(tb, "cash", null).closing_dr, 5002534.38);
+  assert.equal(row(tb, "diff_under", D).closing_dr, 1118527);
+  assert.deepEqual(row(tb, "ar", AR), row(trialBalance(base), "ar", AR));
+  assert.equal(tb.totals.dr, tb.totals.cr);
+  assert.equal(tb.totals.closing_dr, tb.totals.closing_cr);
+  assert.equal(tb.missing, 0);
+
+  const next = trialBalance([deduction("prior", "100"), deduction("ytd", "30"), deduction("month", "5")]);
+  const { opening_dr, dr, closing_dr } = row(next, "diff_under", D);
+  assert.deepEqual([opening_dr, dr, closing_dr], [30, 5, 35]);
+  assert.equal(row(next, "retained", null).closing_dr, 100);
+  assert.equal(row(next, "cash", null).closing_cr, 135);
+  assert.equal(next.totals.opening_dr, next.totals.opening_cr);
+  assert.equal(next.totals.closing_dr, next.totals.closing_cr);
+});
+
+test("loadTrialBalance รวมยอด deduction (ใช้ทั้งหน้างบทดลองและ snapshot ตอนปิดงวด) ; error 42703 ของ query ใดก็ไม่ถูกกลืน", async () => {
+  const calls = [];
+  const query = async (sql, params) => {
+    calls.push(params);
+    return sql.includes("ar_settle_batch") ? [deduction("month", "10")] : [];
+  };
+  const tb = await loadTrialBalance(query, "2026-11", "2026-11-30");
+  assert.equal(row(tb, "diff_under", "4301020105.265").dr, 10);
+  assert.deepEqual(calls, Array(3).fill(["2026-10-01", "2026-11-01", "2026-11-30"]));
+  for (const table of ["ar_settle_batch", "FROM ar_ledger l", "FROM ar_transfer"]) {
+    const broken = async (sql) => {
+      if (sql.includes(table)) throw Object.assign(new Error(table), { code: "42703" });
+      return [];
+    };
+    await assert.rejects(loadTrialBalance(broken, "2026-11", "2026-11-30"), { code: "42703" });
+  }
+});
+
+test("เงินเรียกคืน UC IP (.231) รวมแถวเดียวกับส่วนต่างของ .202 และปิดเข้าผลสะสมปีงบก่อนเหมือนกัน", () => {
+  const recall = (bucket, amount) => g(bucket, "transfer", amount, { account_code: UNDER, account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "transfer" });
+  const tb = trialBalance([recall("prior", "7"), g("month", "diff", "-50", { source: "stm" }), recall("month", "20529.31")]);
+  assert.deepEqual(tb.rows.filter((r) => r.code === UNDER).map((r) => [r.type, r.name, r.opening_dr, r.dr, r.closing_dr]), [["diff_under", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", null, 20579.31, 20579.31]]);
+  assert.equal(row(tb, "retained", null).closing_dr, 7);
+  assert.equal(row(tb, "cash", null).closing_cr, 20536.31);
   assert.equal(tb.totals.closing_dr, tb.totals.closing_cr);
 });

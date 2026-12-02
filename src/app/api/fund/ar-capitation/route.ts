@@ -6,16 +6,16 @@ import { closedThrough } from "../ar-trial-balance/trial-balance";
 import { fail, sessionUser } from "../fwf-card/data";
 import { capBlock, fyStartOf, type CapTotals } from "./capitation";
 import {
-  BATCHES_SQL, BATCH_COUNTS_SQL, BATCH_INSERT_SQL, ENTRY_INSERT_SQL, MONTH_ERROR, loadAccounts, notMigrated, parseMonth, planAccount,
-  type AccountPlan, type CapBatch,
+  BATCHES_SQL, BATCH_COUNTS_SQL, BATCH_INSERT_SQL, ENTRY_INSERT_SQL, MONTH_ERROR, loadAccounts, loadPending, notMigrated, parseMonth, planAccount, waitingFor,
+  type AccountPlan, type CapBatch, type CapWaiting,
 } from "./data";
 
 /** ต่อบัญชีลูกหนี้: pool_before = pool ที่ใช้ตัดได้ (รับโอน − ใช้แล้วในปีงบ) ; blocked = เหตุที่ยืนยันบัญชีนี้ไม่ได้ */
 export type CapAccountPreview = {
   code: string; name: string; clear_code: string; clear_short_code: string | null;
   pool_received: number; pool_used: number; pool_before: number; pool_after: number; totals: CapTotals; blocked: string | null; can_confirm: boolean;
-  /** เงินโอนเข้า clear_code ที่โอนถึงสิ้นเดือนแต่ยังรอออกใบเสร็จ (ยังไม่นับใน pool) มี = ยืนยันไม่ได้ */
-  pending: number; pending_n: number;
+  /** เงินโอนถึงสิ้นเดือนที่รอออกใบเสร็จ (ยังไม่นับใน pool) และจะเข้า clear_code หรือยังไม่แน่ชัด มี = ยืนยันไม่ได้ */
+  waiting: CapWaiting[];
 };
 /** response ของ GET ?month= : แผนตัดหนี้ ณ สิ้นเดือน (เดือนนี้ = ถึงวันนี้) และชุดที่ตัดแล้วล่าสุด */
 export type CapPreview = {
@@ -29,23 +29,28 @@ class CapError extends Error {
   }
 }
 
-const blockOf = (p: AccountPlan, ended: boolean, month: string, through: string | null) =>
-  capBlock({ ended, month, through, ...p.account, pending_n: p.pending_n, entries: p.plan.entries.length });
+const blockOf = (p: AccountPlan, waiting: CapWaiting[], ended: boolean, month: string, through: string | null) => {
+  const unknown_n = waiting.filter((w) => w.unknown).length;
+  return capBlock({ ended, month, through, ...p.account, pending_n: waiting.length - unknown_n, unknown_n, entries: p.plan.entries.length });
+};
 
 export async function GET(request: NextRequest) {
   if (!(await sessionUser())) return fail("unauthorized", 401);
   const m = parseMonth(request.nextUrl.searchParams.get("month") ?? "", todayIso());
   if (!m) return fail(MONTH_ERROR);
   try {
-    const [accounts, batches, through] = await Promise.all([loadAccounts(insightQuery), insightQuery<CapBatch>(BATCHES_SQL), closedThrough(insightQuery)]);
+    const [accounts, batches, through, pending] = await Promise.all([
+      loadAccounts(insightQuery), insightQuery<CapBatch>(BATCHES_SQL), closedThrough(insightQuery), loadPending(insightQuery, m.end),
+    ]);
     const plans = await Promise.all(accounts.map((a) => planAccount(insightQuery, a, m.month, m.end)));
     const body: CapPreview = {
       month: m.month, month_end: m.end, fy_start: fyStartOf(m.month), ended: m.ended, closed_through: through, batches,
       accounts: plans.map((p) => {
-        const blocked = blockOf(p, m.ended, m.month, through);
+        const waiting = waitingFor(pending, p.account.clear_code, m.month);
+        const blocked = blockOf(p, waiting, m.ended, m.month, through);
         return {
           ...p.account, pool_received: p.received, pool_used: p.used, pool_before: p.plan.pool_before, pool_after: p.plan.pool_after,
-          totals: p.plan.totals, blocked, can_confirm: !blocked, pending: p.pending, pending_n: p.pending_n,
+          totals: p.plan.totals, blocked, can_confirm: !blocked, waiting,
         };
       }),
     };
@@ -70,7 +75,8 @@ export async function POST(request: Request) {
       const account = (await loadAccounts(tx)).find((a) => a.code === b.account);
       if (!account) throw new CapError("บัญชีนี้ไม่ได้ตัดด้วยเงินเหมาจ่าย", 400);
       const p = await planAccount(tx, account, m.month, m.end);
-      const blocked = blockOf(p, m.ended, m.month, await closedThrough(tx));
+      const waiting = waitingFor(await loadPending(tx, m.end), account.clear_code, m.month);
+      const blocked = blockOf(p, waiting, m.ended, m.month, await closedThrough(tx));
       if (blocked) throw new CapError(blocked, 409);
       const { plan } = p;
       const counts = { n: plan.totals.n, settle_n: plan.totals.settle_n, diff_n: plan.totals.diff_n, settle_amount: plan.totals.settle, diff_amount: plan.totals.diff };

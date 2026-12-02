@@ -1,30 +1,50 @@
 import "server-only";
 import type { InsightTx } from "@/lib/db";
+import { formatBaht } from "@/lib/number-format";
 import type { PatientType } from "../ar-sync/ledger";
-import { REP_ACCOUNTS, repDebts, repGate, type DebtRow, type RepGate, type RepTransferAgg, type MissingRow, type SettleBatch, type SettleSummary, type StmLine } from "./settle";
+import { stmKey } from "../smt-reconcile/reconcile";
+import {
+  REP_ACCOUNTS, keyTotals, noReceiptReason, receiptParts, repDebts, repGate, withPp,
+  type DebtRow, type MissingRow, type ReceiptPart, type RepGate, type RepTransferAgg, type SettleBatch, type SettleSummary, type StmLine, type TransferRow,
+} from "./settle";
 
 // SQL ฝั่ง insight ของการตัดลูกหนี้ผ่าน prove-query แล้ว (20 พ.ย. 2569) ห้ามเปลี่ยน logic ถ้าไม่ได้ prove ใหม่
 
 // S7 ข้อมูลไฟล์ ($1 = stm_file_id)
 export const FILE_SQL = `SELECT id::text AS id, scheme, patient_type, doc_no, period_month::text AS period_month, run_no,
-  transfer_date::text AS transfer_date, net_total
+  transfer_date::text AS transfer_date, net_total, deduction
 FROM stm_file WHERE id = $1`;
 // S2 บรรทัด STM ของไฟล์ ($1 = stm_file_id): vn/an จาก stm_row หรือ rep_row ของ scheme เดียวกัน (tran_id ชนข้าม scheme ได้, OFC ไม่มี tran_id)
 //   cr_paid = ค่าพาหนะส่งต่อที่ STM UC IP จ่าย (กองทุน AE) ให้หนี้ CR .217 ก่อน
+//   section ถึง inst_rep ใช้ตัด UC ผู้ป่วยในทีละใบเสร็จ (cutPlan) ; done_keys = กองทุนที่ตัดแล้ว ("" = แถวแบบเดิมที่ตัดทั้งบรรทัด)
+//   settled = ยอดที่ตัดด้วยบรรทัดนี้ไปแล้ว (แยกบรรทัด UC OP ที่ตัดรวม PP ไปก่อน)
 export const LINES_SQL = `SELECT r.id::text AS id, f.patient_type, r.rep_no, r.tran_id, r.hn,
   COALESCE(NULLIF(r.seq_no, ''), rr.seq_no) AS vn, COALESCE(NULLIF(r.an, ''), rr.an) AS an,
   r.paid_total, EXISTS (SELECT 1 FROM ar_ledger l WHERE l.stm_row_id = r.id) AS done,
-  CASE WHEN f.scheme = 'UCS' AND f.patient_type = 'IP' THEN (r.fund_amounts->>'AE')::numeric END AS cr_paid
+  CASE WHEN f.scheme = 'UCS' AND f.patient_type = 'IP' THEN (r.fund_amounts->>'AE')::numeric END AS cr_paid,
+  r.section, r.fund_amounts,
+  ARRAY(SELECT DISTINCT COALESCE(l.settle_key, '') FROM ar_ledger l WHERE l.stm_row_id = r.id AND l.kind = 'settle') AS done_keys,
+  (SELECT -SUM(l.amount) FROM ar_ledger l WHERE l.stm_row_id = r.id AND l.kind = 'settle') AS settled,
+  (rr.tran_id IS NOT NULL) AS has_rep,
+  (rr.fund_amounts->>'โรคเฉพาะ (DMIS) / CATARACT')::numeric AS cataract,
+  (rr.fund_amounts->>'โรคเฉพาะ (DMIS) / CATARACT / ค่าภาระงาน(รพ.)')::numeric AS workload,
+  (rr.fund_amounts->>'โรคเฉพาะ (DMIS) / CATINST')::numeric AS catinst,
+  (rr.fund_amounts->>'อวัยวะเทียม/อุปกรณ์บำบัดรักษา (INST) / INST')::numeric AS inst_rep
 FROM stm_row r JOIN stm_file f ON f.id = r.stm_file_id
 LEFT JOIN rep_row rr ON rr.tran_id = r.tran_id AND rr.scheme = f.scheme
 WHERE r.stm_file_id = $1
 ORDER BY r.id`;
-// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้
+// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้ ; touched = มีแถวจาก source อื่นแล้ว (ar-sync ไม่แยกหนี้ย่อยเพิ่ม)
+//   settled = กติกาเดียวกับ REF_AGG ของ ar-sync ; owed = ยอดที่ควรได้ (แถว HOSxP รวม diff ตามเพดาน + ปรับด้วยมือ) ไม่นับแถวที่ settled นับ : balance = owed + แถวเหล่านั้น ; manual = ผลรวมเฉพาะแถวปรับด้วยมือที่ลดหนี้ (< 0 = เคยปรับลด แม้เพิ่มกลับแล้ว ; ไม่นับการบันทึกรับเงินเอง)
 const DEBTS_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart,
-  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, b.balance
+  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, b.balance, b.touched, b.settled, b.owed, b.manual
 FROM ar_ledger s
 LEFT JOIN ar_account a ON a.code = s.account_code
-CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
+CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance, bool_or(x.source <> s.source) AS touched,
+    COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled,
+    COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source OR x.kind NOT IN ('settle', 'diff')), 0) AS owed,
+    COALESCE(SUM(x.amount) FILTER (WHERE x.source = 'manual' AND x.kind NOT IN ('settle', 'diff') AND x.amount < 0), 0) AS manual
+  FROM ar_ledger x
   WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt')
   AND ((s.patient_type = 'OP' AND s.vn = ANY($1::text[])) OR (s.patient_type = 'IP' AND s.an = ANY($2::text[])))`;
@@ -52,34 +72,112 @@ ORDER BY rr.rep_no, rr.tran_id`;
 };
 // identifier ทั้งหมดในโค้ดเป็นค่าคงที่ตาม patient_type (ไม่ได้รับจากผู้ใช้)
 export const MISSING_SQL = { OP: missingSql("OP"), IP: missingSql("IP") } as const;
+/**
+ * แถวยกเลิก t (alias) ที่ admin ยืนยันว่าถูกแทน และแถวที่มาแทนยังไม่ยกเลิก ; แถวที่มาแทนถูกแทนต่อได้ (A→B→C) จึงไล่จนเจอแถวที่ยังใช้อยู่ ; แถวสุดท้ายยกเลิก = false ทุกแถว
+ * shortcut: อ่าน replacement_id ผ่าน to_jsonb ให้ใช้ได้ก่อนรัน migration 202612011600, รันครบทุกฐานแล้วเปลี่ยนเป็นชื่อคอลัมน์
+ */
+export const replacedSql = (t: string) => `EXISTS (WITH RECURSIVE chain AS (
+  SELECT x.cancelled_at, (to_jsonb(x)->>'replacement_id')::bigint AS next FROM ar_transfer x WHERE x.id = (to_jsonb(${t})->>'replacement_id')::bigint
+  UNION
+  SELECT x.cancelled_at, (to_jsonb(x)->>'replacement_id')::bigint FROM chain JOIN ar_transfer x ON x.id = chain.next WHERE chain.cancelled_at IS NOT NULL)
+ SELECT 1 FROM chain WHERE chain.cancelled_at IS NULL)`;
+// เงินโอน SMT ของงวด STM UC ผู้ป่วยใน ($1 = งวดตรงตัว เช่น "6908_IP_02" ; "_อุทธรณ์" เป็นคนละไฟล์) รวมต่อชุดโอน/กองทุน/บัญชี/ใบเสร็จ
+const TRANSFERS_SQL = `SELECT t.transfer_date::text AS transfer_date, split_part(t.smt_key,'|',3) AS batch_no, split_part(t.smt_key,'|',6) AS moph_id,
+  right(split_part(t.smt_key,'|',5),6) AS fund, t.account_code, t.receipt_date::text AS receipt_date, t.receipt_no, SUM(t.amount) AS amount, count(*)::int AS n
+FROM ar_transfer t WHERE t.source = 'smt' AND t.cancelled_at IS NULL AND split_part(t.smt_key,'|',1) = 'UC' AND t.ref_doc_no = $1
+GROUP BY 1,2,3,4,5,6,7 ORDER BY 1,2,3,4`;
+// เงินโอนของงวดเดียวกันที่ไม่นำมาลงบัญชี ทุกชุดโอน ($1 = งวดตรงตัว) ; แถวเพิ่มเองไม่มี smt_key จึงไม่นับ และแถวที่ถูกแทนแล้วไม่นับ (เงินอยู่ในแถวที่มาแทน)
+const CANCELLED_SQL = `SELECT count(*)::int AS n FROM ar_transfer t
+WHERE t.source = 'smt' AND t.cancelled_at IS NOT NULL AND split_part(t.smt_key,'|',1) = 'UC' AND t.ref_doc_no = $1 AND NOT ${replacedSql("t")}`;
+// ไฟล์ STM ของงวด UC ผู้ป่วยใน ($1 = เดือนบริการ YYYY-MM-01, $2 = run_no) ; งวดเดียวมีได้หลายไฟล์ (ไฟล์ปกติ/ไฟล์อุทธรณ์)
+const PERIOD_FILES_SQL = `SELECT id::text AS id, deduction FROM stm_file
+WHERE scheme = 'UCS' AND patient_type = 'IP' AND period_month = $1::date AND run_no = $2 ORDER BY id`;
+/**
+ * REP มี tran_id ที่ชุดของ REP อื่น (หรือไม่มีชุด) ลงสมุดไปแล้ว เพราะ REP อุทธรณ์ upsert tran_id เดิมมาเป็นของตัวเอง ; บรรทัดนั้นเป็น done จึงไม่มีแถว settle ของเงินใหม่
+ * นับทุก kind ให้ตรงกับ done: แถว diff ตอนปิดส่วนต่างอ้างบรรทัดสุดท้ายของ VN/AN ซึ่งอาจจ่าย 0 และไม่มีแถว settle ถ้าต่อมา REP อื่นจ่ายบรรทัดนั้น เงินก็ตัดไม่ได้เหมือนกัน
+ * ชุดของ REP ตัวเองไม่นับ ตัดต่อหรือปิดส่วนต่างตามปกติได้ ; rep/scheme เป็น SQL expression ในโค้ด
+ */
+const movedSql = (rep: string, scheme: string) => `EXISTS (SELECT 1 FROM rep_row mr JOIN ar_ledger ml ON ml.rep_tran_id = mr.tran_id
+    LEFT JOIN ar_settle_batch mb ON mb.id = ml.settle_batch_id
+    WHERE mr.rep_no = ${rep} AND mr.scheme = ${scheme} AND (mb.rep_no, mb.rep_scheme) IS DISTINCT FROM (mr.rep_no, mr.scheme))`;
+// สถานะของ REP ก่อนรับเงิน หนึ่งแถวต่อ REP ที่ส่ง ($1/$2 = scheme/เลขที่ REP จับคู่ตามตำแหน่ง)
+//   used = เงินใช้ตัดหนี้แล้ว (ชุดของ REP เองดูแถว settle เพราะชุดที่ปิดส่วนต่างอย่างเดียวไม่ได้ใช้เงิน) หรือมีบรรทัดที่ย้ายมาหลังลงสมุด (movedSql)
+//   found = มีบรรทัดของ REP ; false = ยังไม่นำเข้า หรือ REP ฉบับเก่าที่นำเข้าทีหลังดึงบรรทัดกลับไปหมด จึงตัดด้วย REP นี้ไม่ได้
+const REP_STATES_SQL = `SELECT x.scheme AS rep_scheme, x.rep_no,
+  (EXISTS (SELECT 1 FROM ar_settle_batch b JOIN ar_ledger l ON l.settle_batch_id = b.id AND l.kind = 'settle'
+      WHERE b.rep_no = x.rep_no AND b.rep_scheme = x.scheme)
+    OR ${movedSql("x.rep_no", "x.scheme")}) AS used,
+  EXISTS (SELECT 1 FROM rep_row r WHERE r.rep_no = x.rep_no AND r.scheme = x.scheme) AS found
+FROM unnest($1::text[], $2::text[]) AS x(scheme, rep_no)`;
+const DIRECT_SQL = "SELECT code FROM ar_account WHERE settles_by_stm";
 export const OPEN_FROM_SQL = "SELECT ar_open_from()::text AS open_from";
 export const BATCHES_SQL = `SELECT id::text AS id, receipt_date::text AS receipt_date, receipt_no, settled_by,
-  to_char(settled_at, 'YYYY-MM-DD HH24:MI') AS settled_at, counts
+  to_char(settled_at, 'YYYY-MM-DD HH24:MI') AS settled_at, counts, settle_keys, deduction
 FROM ar_settle_batch WHERE stm_file_id = $1 ORDER BY id DESC`;
 // S6 ชุดตัดหนี้ ($1 file, $2 receipt_date, $3 receipt_no, $4 ชื่อผู้ตัด, $5 users.id หรือ null)
 export const BATCH_INSERT_SQL = `INSERT INTO ar_settle_batch (stm_file_id, receipt_date, receipt_no, settled_by, settled_user_id)
 VALUES ($1, $2, $3, $4, $5) RETURNING id::text AS id`;
+// ชุดของใบเสร็จ UC ผู้ป่วยใน ($1 file, $2 receipt_date, $3 receipt_no, $4 ชื่อผู้ตัด, $5 users.id หรือ null, $6 smt_batch, $7 กองทุนที่ตัดจริง)
+//   ส่วนปรับลดค่าแรงของไฟล์ลงที่ชุดแรกที่ตัดกองทุน IP เท่านั้น (อยู่ภายใต้ lock ของ ar_ledger และมี unique กันซ้ำ)
+export const CUT_BATCH_INSERT_SQL = `INSERT INTO ar_settle_batch (stm_file_id, receipt_date, receipt_no, settled_by, settled_user_id, smt_batch, settle_keys, deduction)
+SELECT f.id, $2::date, $3::text, $4::text, $5::bigint, $6::text, $7::text[],
+  CASE WHEN 'IP' = ANY($7::text[]) AND NOT EXISTS (SELECT 1 FROM ar_settle_batch b WHERE b.stm_file_id = f.id AND 'IP' = ANY(b.settle_keys)) THEN f.deduction ELSE 0 END
+FROM stm_file f WHERE f.id = $1
+RETURNING id::text AS id`;
 export const BATCH_COUNTS_SQL = "UPDATE ar_settle_batch SET counts = $2 WHERE id = $1";
-// S5 ลงแถว settle/diff ($1 = entries jsonb, $2 = settle_batch_id) unique (stm_row_id, ref, kind) กันลงซ้ำ ; trigger เลื่อนวันก่อน RETURNING
-const COLS = "source, kind, ref, vn, an, patient_type, ref_date, entry_date, pttype, hipdata_code, hospmain, hospmain_chwpart, account_code, amount, note, stm_row_id";
+// S5 ลงแถว settle/diff ($1 = entries jsonb, $2 = settle_batch_id) unique (stm_row_id, ref, kind, settle_key) กันลงซ้ำ ; trigger เลื่อนวันก่อน RETURNING
+const COLS = "source, kind, ref, vn, an, patient_type, ref_date, entry_date, pttype, hipdata_code, hospmain, hospmain_chwpart, account_code, amount, note, stm_row_id, settle_key";
 export const SETTLE_INSERT_SQL = `INSERT INTO ar_ledger (${COLS}, settle_batch_id)
 SELECT ${COLS}, $2 FROM jsonb_to_recordset($1::jsonb) AS x(source text, kind text, ref text, vn varchar, an varchar, patient_type text,
-  ref_date date, entry_date date, pttype text, hipdata_code text, hospmain text, hospmain_chwpart text, account_code text, amount numeric, note text, stm_row_id bigint)
-ON CONFLICT (stm_row_id, ref, kind) WHERE stm_row_id IS NOT NULL DO NOTHING
+  ref_date date, entry_date date, pttype text, hipdata_code text, hospmain text, hospmain_chwpart text, account_code text, amount numeric, note text, stm_row_id bigint, settle_key text)
+ON CONFLICT (stm_row_id, ref, kind, (COALESCE(settle_key, ''))) WHERE stm_row_id IS NOT NULL DO NOTHING
 RETURNING kind, amount, orig_entry_date IS NOT NULL AS shifted`;
 
 type Query = InsightTx;
 export type FileInfo = SettleSummary["file"];
 
-/** บรรทัด STM + หนี้ของทุก VN/AN ในไฟล์ (ใช้ทั้งตัวอย่างและตอนตัด) */
-export async function loadFile(q: Query, id: string): Promise<{ file: FileInfo; lines: StmLine[]; debts: DebtRow[] } | null> {
+/** บรรทัด STM + หนี้ของทุก VN/AN ในไฟล์ (ใช้ทั้งตัวอย่างและตอนตัด) ; receipts = ใบเสร็จของไฟล์ เฉพาะ UC ผู้ป่วยใน (ตัดทีละใบ) เอกสารอื่นไม่มี */
+export async function loadFile(q: Query, id: string): Promise<{ file: FileInfo; lines: StmLine[]; debts: DebtRow[]; receipts?: ReceiptPart[] } | null> {
   const [file] = await q<FileInfo>(FILE_SQL, [id]);
   if (!file) return null;
-  const lines = await q<StmLine>(LINES_SQL, [id]);
+  const lines = withPp(file, await q<StmLine>(LINES_SQL, [id]));
   const ids = (k: "vn" | "an") => [...new Set(lines.map((l) => l[k]).filter((v): v is string => !!v))];
   const [vns, ans] = file.patient_type === "OP" ? [ids("vn"), []] : [[], ids("an")];
   const debts = vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans]) : [];
-  return { file, lines, debts };
+  if (file.scheme !== "UCS" || file.patient_type !== "IP") return { file, lines, debts };
+  const transfers = await q<TransferRow>(TRANSFERS_SQL, [stmKey(file)]);
+  const [cancelled] = await q<{ n: number }>(CANCELLED_SQL, [stmKey(file)]);
+  const accounts = await q<{ code: string }>(DIRECT_SQL, []);
+  const { totals, done } = keyTotals(lines);
+  return { file, lines, debts, receipts: receiptParts(totals, file.deduction ?? 0, transfers, accounts.map((a) => a.code), done, cancelled.n) };
+}
+
+/**
+ * ข้อมูลของงวด UC ผู้ป่วยในสำหรับ lateFund ; period = งวดตรงตัว เช่น "6908_IP_02"
+ * ฐานไม่ห้ามหลายไฟล์ต่องวด: กองทุนที่ตัดในไฟล์ใดก็ได้นับว่าตัดแล้ว แต่ถ้าส่วนปกติอยู่หลายไฟล์ ไม่ส่ง rows เพื่อไม่แยกกองทุนร่วมด้วยยอดรวมที่อาจตรงโดยบังเอิญ
+ */
+export async function loadPeriod(q: Query, period: string, month: string, run: number) {
+  const files = await q<{ id: string; deduction: string }>(PERIOD_FILES_SQL, [month, run]);
+  const lines: StmLine[] = [];
+  let normal = 0, deduction = 0;
+  for (const f of files) {
+    const mine = await q<StmLine>(LINES_SQL, [f.id]);
+    lines.push(...mine);
+    if (!mine.some((l) => l.section === "normal")) continue;
+    normal++;
+    deduction += Number(f.deduction);
+  }
+  return { lines, deduction, rows: normal === 1 ? await q<TransferRow>(TRANSFERS_SQL, [period]) : [] };
+}
+/** สถานะของ REP ก่อนรับเงิน (REP_STATES_SQL) key = "scheme|เลขที่ REP" */
+export const loadRepStates = async (q: Query, reps: { scheme: string; rep_no: string }[]) =>
+  new Map((await q<{ rep_scheme: string; rep_no: string; used: boolean; found: boolean }>(REP_STATES_SQL, [reps.map((r) => r.scheme), reps.map((r) => r.rep_no)]))
+    .map((r) => [`${r.rep_scheme}|${r.rep_no}`, r]));
+
+/** preview/detail ที่ระบุ batch ซึ่งไม่ใช่ใบเสร็จของไฟล์ ; ไฟล์ไม่มีใบให้เลือกเลย = 409 พร้อมเหตุผล */
+export function receiptNotFound(receipts: ReceiptPart[] | undefined) {
+  const none = receipts && noReceiptReason(receipts, formatBaht);
+  return Response.json({ error: none ?? "ไม่พบใบเสร็จนี้ในเงินโอนของไฟล์" }, { status: none ? 409 : 404 });
 }
 
 export const loadMissing = (q: Query, file: FileInfo) => q<MissingRow>(MISSING_SQL[file.patient_type], [file.id]);
@@ -116,6 +214,7 @@ export const REP_SCHEMES = Object.keys(REP_ACCOUNTS);
 
 /**
  * เงินโอน SMT ของ REP เป็นก้อน (RepTransferAgg) ; budgetSource ของ SMT = scheme ของ REP (LGO) อยู่ช่องแรกของ smt_key
+ * moved = REP มีบรรทัดที่ลงสมุดด้วย REP อื่นแล้ว (movedSql) ; cancelled_n = แถวของ REP เดียวกันที่ไม่นำมาลงบัญชีและยังไม่ถูกแทน (replacedSql) นับแยกเพราะช่องอื่นต้องไม่รวมแถวเหล่านั้น
  * rep/scheme/accounts เป็น SQL expression ที่กำหนดในโค้ด (bind parameter หรือคอลัมน์ของ query นอก) ไม่ได้มาจากผู้ใช้
  */
 export const transferAggSql = (rep: string, scheme: string, accounts: string) => `SELECT count(*)::int AS n,
@@ -123,7 +222,10 @@ export const transferAggSql = (rep: string, scheme: string, accounts: string) =>
   count(*) FILTER (WHERE NOT (t.account_code = ANY(${accounts})))::int AS other_n, SUM(t.amount) AS total,
   (array_agg(t.receipt_no ORDER BY t.receipt_date DESC, t.id DESC) FILTER (WHERE t.receipt_date IS NOT NULL))[1] AS receipt_no,
   max(t.receipt_date)::text AS receipt_date,
-  count(DISTINCT (t.receipt_no, t.receipt_date)) FILTER (WHERE t.receipt_date IS NOT NULL)::int AS receipts
+  count(DISTINCT (t.receipt_no, t.receipt_date)) FILTER (WHERE t.receipt_date IS NOT NULL)::int AS receipts,
+  (SELECT count(*)::int FROM ar_transfer c
+   WHERE c.source = 'smt' AND c.cancelled_at IS NOT NULL AND c.ref_doc_no = ${rep} AND split_part(c.smt_key, '|', 1) = ${scheme} AND NOT ${replacedSql("c")}) AS cancelled_n,
+  ${movedSql(rep, scheme)} AS moved
 FROM ar_transfer t WHERE t.source = 'smt' AND t.cancelled_at IS NULL AND t.ref_doc_no = ${rep} AND split_part(t.smt_key, '|', 1) = ${scheme}`;
 const REP_TRANSFER_SQL = transferAggSql("$1", "$2", "$3::text[]");
 
@@ -141,8 +243,12 @@ export async function loadRep(q: Query, repNo: string): Promise<{ file: FileInfo
   return { file, lines, debts: repDebts(file.scheme, debts), gate: repGate(file.net_total, agg) };
 }
 
-/** ก่อนรัน migration 202611271620_ar_settle_rep.sql (ไม่มีคอลัมน์ rep_tran_id/rep_no) ตอบ 503 แทน 500 */
-export function repNotMigrated(e: unknown) {
-  if ((e as { code?: string }).code !== "42703") throw e;
-  return Response.json({ error: "ยังไม่ได้รัน migration ตัดหนี้ด้วย REP (202611271620_ar_settle_rep.sql)" }, { status: 503 });
+/** ก่อนรัน migration (42703 ไม่มีคอลัมน์) ตอบ 503 พร้อมชื่อไฟล์ migration ของคอลัมน์นั้นแทน 500 */
+export function notMigrated(e: unknown) {
+  const { code, message } = e as { code?: string; message?: string };
+  if (code !== "42703") throw e;
+  const error = /settle_key|smt_batch|deduction/.test(message ?? "")
+    ? "ยังไม่ได้รัน migration ตัดหนี้ตามใบเสร็จ (202612011510_ar_settle_receipt.sql)"
+    : "ยังไม่ได้รัน migration ตัดหนี้ด้วย REP (202611271620_ar_settle_rep.sql)";
+  return Response.json({ error }, { status: 503 });
 }

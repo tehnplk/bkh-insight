@@ -18,7 +18,9 @@ export const baht = (c: number) => (c / 100).toFixed(2);
 /* ---------- วันที่ (ISO YYYY-MM-DD, UTC) ---------- */
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-export const isIsoDate = (v: unknown): v is string => typeof v === "string" && DATE_RE.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
+// เดือน 13 = Invalid Date ซึ่ง toISOString จะ throw จึงตรวจ Date.parse ก่อน
+export const isIsoDate = (v: unknown): v is string =>
+  typeof v === "string" && DATE_RE.test(v) && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v;
 export const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 /** บวกเดือนแบบปัดเป็นวันสุดท้ายของเดือนเมื่อวันเกิน (31 ม.ค. + 1 เดือน = 28/29 ก.พ.) */
 export function addMonths(d: string, n: number) {

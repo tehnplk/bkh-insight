@@ -113,3 +113,26 @@ test("diff ตอนรับเงินของบริการปีงบ
     ["diff_under", "4301020105.231", "ar", "1102050101.202", 30],
   ]);
 });
+
+test("deduction (ar_settle_batch): Dr 4301020105.265 / Cr เงินฝาก ; เงินฝากสุทธิ = ยอดโอนหลังหัก ; เงินโอนต้อกระจกที่ลง .202 ไม่ลงซ้ำ ; ยอด 0 ไม่เกิดบรรทัด", () => {
+  const none = { account_code: null, account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null };
+  const settle = g("settle", "-6121061.38", { source: "stm" });
+  const transfer = g("transfer", "-837000", { ...none, account_code: "1102050101.202", source: "transfer", settles_by_stm: true });
+  const lines = journalLines([settle, transfer, g("deduction", "1118527.00", { ...none, source: "stm" })]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.cr_code, l.amount]), [
+    ["รับชำระ", "cash", null, "เงินฝากธนาคาร", "ar", "1102050101.202", 6121061.38],
+    ["ปรับลดค่าแรง", "diff_under", "4301020105.265", "ส่วนปรับลดค่าแรง IP", "cash", null, 1118527],
+  ]);
+  const cash = lines.reduce((s, l) => s + (l.dr_type === "cash" ? 1 : l.cr_type === "cash" ? -1 : 0) * Math.round(l.amount * 100), 0);
+  assert.equal(cash / 100, 5002534.38);
+  assert.deepEqual(journalLines([settle, g("deduction", "0.00", none)]), journalLines([settle]));
+});
+
+test("เงินเรียกคืน UC IP (transfer ถูกหักคืน): .231 เป็นส่วนต่าง ไม่ใช่รายได้ Dr ครั้งเดียว / Cr เงินฝาก ; ข้ามปีงบลง 3102010102.201", () => {
+  const o = { account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "transfer", settles_by_stm: false };
+  const lines = journalLines([g("transfer", "20529.31", { ...o, account_code: "4301020105.231" }), g("transfer", "100", { ...o, account_code: "3102010102.201" })]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.cr_code, l.amount]), [
+    ["รับเงินโอน", "equity", "3102010102.201", "กำไร/ขาดทุนสะสมจากข้อผิดพลาดเงินกองทุน UC ปีก่อน", "cash", null, 100],
+    ["รับเงินโอน", "diff_under", "4301020105.231", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", "cash", null, 20529.31],
+  ]);
+});

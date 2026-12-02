@@ -4,11 +4,11 @@ import { escapeLike, insightQuery } from "@/lib/db";
 import { parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { xlsxResponse } from "@/lib/xlsx";
 import { REP_ACCOUNTS, REP_DISABLED_MSG, REP_GATE_LABEL, REP_SETTLE_ENABLED, repGate, type RepTransferAgg, type SettleRepRow } from "../settle";
-import { REP_SCHEMES, repNotMigrated, transferAggSql } from "../sql";
+import { REP_SCHEMES, notMigrated, transferAggSql } from "../sql";
 
 // รายการเลขที่ REP ที่ใช้ตัดหนี้รายตัวได้ (scheme ที่ไม่มี STM เช่น LGO) สัญญา DataGrid ; หนึ่งแถวต่อ (rep_no, scheme)
 // settled_rows = บรรทัดที่ลง ar_ledger แล้ว (rep_tran_id) ; settled_amount = รับชำระที่ตัดแล้วของบรรทัดใน REP นี้ ; $1 = scheme, $2 = คำค้น (null หรือ LIKE pattern)
-// $3 = บัญชีที่ตัดได้ ; transfer_status จาก repGate (เงินโอน SMT ของ REP) หรือ done เมื่อตัดครบทุกบรรทัดที่จ่าย
+// $3 = บัญชีที่ตัดได้ ; transfer_status จาก repGate (เงินโอน SMT ของ REP) หรือ done เมื่อตัดครบทุกบรรทัดที่จ่าย (ยกเว้น moved)
 // shortcut: $3 รวมบัญชีของทุก scheme (ตอนนี้มีแค่ LGO) ถ้าเพิ่ม scheme ให้ตรวจบัญชีต่อ scheme
 
 const SORTABLE = ["rep_no", "patient_type", "printed_on", "row_count", "net_total", "settled_rows", "settled_amount"] as const;
@@ -39,9 +39,9 @@ export async function GET(request: NextRequest) {
 LEFT JOIN LATERAL (${transferAggSql("g.rep_no", "g.scheme", "$3::text[]")}) tr ON true
 ORDER BY ${sort ?? "rep_no"} ${dir === "desc" || !sort ? "DESC" : "ASC"} NULLS LAST, rep_no DESC`;
   const withStatus = (rows: DbRow[]): SettleRepRow[] =>
-    rows.map(({ n, pending_n, other_n, total, receipt_no, receipt_date, receipts, ...r }) => {
-      const g = repGate(r.net_total, { n, pending_n, other_n, total, receipt_no, receipt_date, receipts });
-      const done = r.paid_rows > 0 && r.settled_rows >= r.paid_rows;
+    rows.map(({ n, pending_n, other_n, total, receipt_no, receipt_date, receipts, cancelled_n, moved, ...r }) => {
+      const g = repGate(r.net_total, { n, pending_n, other_n, total, receipt_no, receipt_date, receipts, cancelled_n, moved });
+      const done = !moved && r.paid_rows > 0 && r.settled_rows >= r.paid_rows; // moved นับเป็นตัดแล้วแต่เงินของ REP นี้ยังไม่ได้ลง
       return { ...r, transfer_status: done ? "done" : g.status, transfer_total: n ? g.transfer_total : null };
     });
   try {
@@ -72,6 +72,6 @@ LIMIT $4 OFFSET $5`, [...args, pageSize, (page - 1) * pageSize]),
     const body: GridPage<SettleRepRow> = { rows: withStatus(rows), total };
     return Response.json(body);
   } catch (e) {
-    return repNotMigrated(e);
+    return notMigrated(e);
   }
 }

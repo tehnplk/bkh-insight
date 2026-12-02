@@ -24,16 +24,20 @@ export const poolAvailable = (received: Num, used: Num) => Math.max(0, cents(rec
 
 /**
  * เหตุที่ยืนยันตัดหนี้ของ (เดือน, บัญชี) ไม่ได้ (null = ได้) ; เดือนที่ปิดงวดแล้วไม่ตัด เพราะรายได้/ส่วนต่างของงวดที่ปิดต้องไม่เปลี่ยน
- * มีเงินโอนเข้า clear_code ที่รอออกใบเสร็จ (โอนถึงสิ้นเดือน) = pool ยังไม่ครบ ตัดตอนนี้หนี้จะลงส่วนต่างทั้งที่มีเงินแล้ว
+ * มีเงินโอนที่จะเข้า clear_code เมื่อลงรับ (โอนถึงสิ้นเดือน) = pool ยังไม่ครบ ตัดตอนนี้หนี้จะลงส่วนต่างทั้งที่มีเงินแล้ว ; unknown_n = บัญชียังไม่แน่ชัดแต่อาจเป็น clear_code
  */
 export function capBlock(x: {
   ended: boolean; month: string; through: string | null; code: string; clear_code: string; clear_short_code: string | null;
-  pending_n: number; entries: number;
+  pending_n: number; unknown_n: number; entries: number;
 }): string | null {
   if (!x.ended) return "ยืนยันได้เมื่อจบเดือนแล้ว";
   if (x.through && x.month <= x.through) return `งวดถึงเดือน ${x.through} ปิดแล้ว ตัดหนี้ของเดือนที่ปิดไม่ได้`;
   // นับรายการ ไม่ใช่ยอด: ยอดรอรับติดลบ (ถูกหัก) ก็ทำให้ pool ไม่ตรง
-  if (x.pending_n > 0) return `มีเงินโอนเข้า ${x.clear_code} รอออกใบเสร็จ ${x.pending_n} รายการ ลงรับที่หน้าเงินโอนที่ได้รับก่อนตัดหนี้`;
+  const waiting = [
+    ...(x.pending_n > 0 ? [`มีเงินโอนที่จะเข้า ${x.clear_code} รอออกใบเสร็จ ${x.pending_n} รายการ ลงรับที่หน้าเงินโอนที่ได้รับก่อนตัดหนี้`] : []),
+    ...(x.unknown_n > 0 ? [`บัญชีของรายการยังไม่แน่ชัด ${x.unknown_n} รายการ อาจเข้า ${x.clear_code} ให้ผู้ดูแลจับคู่กองทุนแล้วตรวจอีกครั้ง`] : []),
+  ];
+  if (waiting.length) return waiting.join(" · ");
   if (!x.clear_short_code) return `ยังไม่กำหนดบัญชีส่วนต่างของ ${x.code}`;
   if (!x.entries) return "ไม่มีหนี้คงเหลือที่ต้องตัด";
   return null;

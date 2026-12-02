@@ -56,9 +56,11 @@ test("ปีงบและ pool คงเหลือ", () => {
 });
 
 test("capBlock: มีเงินโอนรอออกใบเสร็จ = ยืนยันไม่ได้ (ก่อนเหตุอื่นของบัญชี) ; ไม่มีเหตุ = null", () => {
-  const ok = { ended: true, month: "2026-10", through: "2026-09", code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020104.229", pending_n: 0, entries: 5 };
+  const ok = { ended: true, month: "2026-10", through: "2026-09", code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020104.229", pending_n: 0, unknown_n: 0, entries: 5 };
   assert.equal(capBlock(ok), null);
   assert.match(capBlock({ ...ok, pending_n: 3 }), /4301020105\.214 รอออกใบเสร็จ 3 รายการ/);
+  assert.equal(capBlock({ ...ok, unknown_n: 2 }), "บัญชีของรายการยังไม่แน่ชัด 2 รายการ อาจเข้า 4301020105.214 ให้ผู้ดูแลจับคู่กองทุนแล้วตรวจอีกครั้ง");
+  assert.match(capBlock({ ...ok, pending_n: 3, unknown_n: 1 }), /รอออกใบเสร็จ 3 รายการ .* · บัญชีของรายการยังไม่แน่ชัด 1 รายการ/);
   assert.match(capBlock({ ...ok, pending_n: 1, clear_short_code: null, entries: 0 }), /รอออกใบเสร็จ/);
   assert.equal(capBlock({ ...ok, ended: false, pending_n: 1 }), "ยืนยันได้เมื่อจบเดือนแล้ว");
   assert.match(capBlock({ ...ok, through: "2026-10", pending_n: 1 }), /ปิดแล้ว/);

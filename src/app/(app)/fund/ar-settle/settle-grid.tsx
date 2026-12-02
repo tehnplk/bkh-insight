@@ -15,7 +15,7 @@ const nowrap = "whitespace-nowrap tabular-nums";
 const dash = <span className="text-muted">–</span>;
 
 const settled = (n: number, paid: number, unit: string) => (
-  <span title={`ตัดแล้ว / รายการที่ ${unit} จ่าย`}>
+  <span title={`ตัดแล้ว / รายการที่ ${unit} จ่าย (UC ผู้ป่วยนอกไม่นับรายการที่มีแต่เงิน PP)`}>
     {formatCount(n)} <span className="text-muted">/ {formatCount(paid)}</span>
   </span>
 );
@@ -66,6 +66,8 @@ const TRANSFER_TONE: Record<SettleRepRow["transfer_status"], string> = {
   mismatch: "border-danger-line bg-danger-soft text-danger",
   other_account: "border-danger-line bg-danger-soft text-danger",
   none: "border-line bg-surface-sunken text-muted",
+  cancelled: "border-danger-line bg-danger-soft text-danger",
+  moved: "border-danger-line bg-danger-soft text-danger",
 };
 const TRANSFER_LABEL: Record<SettleRepRow["transfer_status"], string> = { ...REP_GATE_LABEL, done: "ตัดแล้ว" };
 
@@ -122,7 +124,7 @@ export function SettleGrid() {
           params={v}
           columns={REP_COLUMNS}
           getRowId={(r) => `${r.scheme}:${r.rep_no}`}
-          renderDetail={(r) => <SettleFile doc="rep" id={r.rep_no} patientType={r.patient_type} onChanged={onChanged} />}
+          renderDetail={(r) => <SettleFile doc="rep" id={r.rep_no} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ REP ${r.rep_no}`}
           detailSize="wide"
           searchSize="compact"
@@ -134,7 +136,7 @@ export function SettleGrid() {
           params={v}
           columns={COLUMNS}
           getRowId={(r) => r.id}
-          renderDetail={(r) => <SettleFile doc="stm" id={r.id} patientType={r.patient_type} onChanged={onChanged} />}
+          renderDetail={(r) => <SettleFile doc="stm" id={r.id} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ ${r.doc_no}`}
           detailSize="wide"
           searchSize="compact"

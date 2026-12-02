@@ -12,9 +12,10 @@ import { Money, Notice, Skeleton, btn, focusRing, num, useJson, useUrlParams } f
 import { DebtorItems, Fact, Facts } from "../uc-debtor/uc-debtor-detail";
 import { DataFreshness } from "../_components/freshness";
 import { CaseResync } from "../_components/case-resync";
+import { HeldCases } from "../_components/held-cases";
 import { AdjustRequestForm, AdjustRequests, CashReceiptForm, Journal, TrialBalance } from "./ar-ledger-extras";
 import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
-import { KIND_LABEL } from "@/app/api/fund/ar-sync/ledger";
+import { KIND_LABEL, MISSING_RULE, failedRunRule, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
 import { REP_ACCOUNTS } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
@@ -48,7 +49,7 @@ function groupByFiscalYear(months: string[]) {
 function syncResult(log: SyncLog) {
   const c = log.counts;
   const n = (k: string) => formatCount(c[k] ?? 0);
-  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}`;
+  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกช่วงที่ดึง ${n("opd_outside_set")} ใบ (รวมในตั้งหนี้ใหม่ OPD แล้ว)` : ""}${log.held ? ` · พักไว้ ${formatCount(log.held.total)} ราย` : ""}`;
 }
 
 function SyncButton({ onDone }: { onDone: (log: SyncLog | null, error?: string) => void }) {
@@ -61,8 +62,10 @@ function SyncButton({ onDone }: { onDone: (log: SyncLog | null, error?: string) 
         body: JSON.stringify({ mode: "daily" }),
       }).catch(() => null);
       const body = await res?.json().catch(() => null);
-      if (!res?.ok) onDone(body?.id ? body : null, body?.error ?? `ดึงยอดไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`);
-      else onDone(body);
+      if (!res?.ok || !body) {
+        const error = body?.error ?? (res?.ok ? "อ่านผลจากระบบไม่ได้" : `ดึงยอดไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`);
+        onDone(body?.id ? body : null, `${error}${mayHaveSaved(res?.status ?? null, body) ? ` · ${failedRunRule("daily")}` : ""}`);
+      } else onDone(body);
     });
   }
   return (
@@ -147,7 +150,7 @@ const columns = col.columns([
   col.accessor("kind", { header: "ประเภท", cell: (c) => KIND_LABEL[c.getValue()], meta: filterable }),
   col.accessor("patient_type", { header: "OP/IP", meta: filterable }),
   col.accessor("vn", { header: "VN/AN", cell: (c) => c.getValue() ?? c.row.original.an, meta: { className: "whitespace-nowrap tabular-nums", filter: true } }),
-  col.accessor("ref", { header: "เลขที่ลูกหนี้", cell: (c) => (c.row.original.patient_type === "OP" ? c.getValue() : dash), meta: { className: "whitespace-nowrap tabular-nums", filter: true } }),
+  col.accessor("ref", { header: "เลขที่ลูกหนี้", cell: (c) => (c.getValue() === c.row.original.an ? dash : c.getValue()), meta: { className: "whitespace-nowrap tabular-nums", filter: true } }),
   col.accessor("ref_date", { header: "วันรับบริการ/จำหน่าย", cell: (c) => formatThaiDate(c.getValue()) || dash, meta: dateFilter }),
   col.accessor("pttype", { header: "สิทธิ", cell: (c) => c.getValue() ?? dash, meta: filterable }),
   col.accessor("hipdata_code", { header: "กองทุน", cell: (c) => c.getValue() ?? dash, meta: filterable }),
@@ -178,7 +181,7 @@ function LedgerDetail({ row, account, canReceive, repSettle, onResync }: { row: 
           {row.orig_entry_date && <span className="block text-xs text-muted">เลื่อนจาก {formatThaiDate(row.orig_entry_date)} เพราะงวดนั้นปิดแล้ว</span>}
         </Fact>
         <Fact label="ประเภท">{KIND_LABEL[row.kind]}</Fact>
-        {row.patient_type === "OP" && <Fact label="เลขที่ลูกหนี้">{row.ref}</Fact>}
+        {row.ref !== row.an && <Fact label="เลขที่ลูกหนี้">{row.ref}</Fact>}
         <Fact label="วันรับบริการ/จำหน่าย">{formatThaiDate(row.ref_date)}</Fact>
         <Fact label="สิทธิ">{row.pttype}</Fact>
         <Fact label="กองทุน">{row.hipdata_code}</Fact>
@@ -216,6 +219,7 @@ export function ArLedger() {
   const d = shown;
   const selected = d?.rows.find((r) => accountKey(r) === account);
   const lastFailed = d?.lastSync?.error && !result ? d.lastSync : null;
+  const unfinished = d?.lastSync && !d.lastSync.finished_at ? d.lastSync : null;
   const accountCode = selected?.code ?? (account === NONE ? "ไม่ระบุบัญชี" : account);
   const accountLabel = (
     <>
@@ -263,14 +267,52 @@ export function ArLedger() {
       <DataFreshness />
       {result && (
         <p role={result.error ? "alert" : "status"} className={`text-sm ${result.error ? "text-danger" : "text-muted"}`}>
-          {result.error ? `ดึงยอดไม่สำเร็จ: ${result.error} · กดดึงยอดล่าสุดอีกครั้งได้ รายการที่ลงแล้วจะไม่ลงซ้ำ` : result.log && syncResult(result.log)}
+          {result.error
+            ? `ดึงยอดไม่สำเร็จ: ${result.error}${result.log ? " · กดดึงยอดล่าสุดอีกครั้งได้ รายการที่ลงแล้วจะไม่ลงซ้ำ" : ""}`
+            : result.log && syncResult(result.log)}
         </p>
       )}
       {lastFailed && (
         <p role="alert" className="text-sm text-danger">
-          ดึงยอดเมื่อ {thaiDateTime(lastFailed.started_at)} ไม่สำเร็จ: {lastFailed.error}
+          ดึงยอดเมื่อ {thaiDateTime(lastFailed.started_at)} ไม่สำเร็จ: {lastFailed.error} · {failedRunRule(lastFailed.mode)}
         </p>
       )}
+      {unfinished && (
+        <p role="status" className="text-sm text-warning">
+          รอบดึงยอดที่เริ่ม {thaiDateTime(unfinished.started_at)} ยังไม่มีผล ถ้าเกิน 10 นาทีแล้ว รอบนั้นหยุดกลางทาง ให้ตรวจสมุดลูกหนี้ก่อนดึงยอดใหม่ · {failedRunRule(unfinished.mode)}
+        </p>
+      )}
+      {d?.lastSync && (d.lastSync.counts.opd_split_kept || d.lastSync.counts.ipd_split_kept) ? (
+        <p className="text-sm text-muted tabular-nums">
+          รอบดึงยอด {thaiDateTime(d.lastSync.started_at)} คงการแยกหนี้ย่อยเดิมที่ไม่ตรงกับ HOSxP เพราะหนี้ตัดหรือปรับด้วยมือแล้ว: ผู้ป่วยนอก {formatCount(d.lastSync.counts.opd_split_kept ?? 0)} ราย
+          ผู้ป่วยใน {formatCount(d.lastSync.counts.ipd_split_kept ?? 0)} ราย ตรวจหนี้หลักและหนี้ย่อยก่อนตัดหนี้ รวมถึงตัดเหมาจ่าย
+        </p>
+      ) : null}
+      {d?.lastSync && (d.lastSync.counts.opd_outside_set || d.lastSync.counts.opd_missing || d.lastSync.counts.opd_changed) ? (
+        <p className="text-sm text-muted tabular-nums">
+          รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: ตั้งหนี้ใหม่จากใบนอกช่วงที่ดึงของ visit ที่มี CR {formatCount(d.lastSync.counts.opd_outside_set ?? 0)} ใบ ·
+          ใบในสมุดที่ HOSxP ไม่ส่งมาแล้ว {formatCount(d.lastSync.counts.opd_missing ?? 0)} ใบ (ยอดรวมคงเดิม {MISSING_RULE}) · visit ที่ข้ามเพราะสมุดเปลี่ยนระหว่างอ่าน{" "}
+          {formatCount(d.lastSync.counts.opd_changed ?? 0)} ราย
+        </p>
+      ) : null}
+      {d?.lastSync?.counts.opd_moved ? (
+        <p role="status" className="text-sm text-warning tabular-nums">
+          รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: {movedText(formatCount(d.lastSync.counts.opd_moved))} (นับเฉพาะใบที่อ่านในรอบนั้น)
+        </p>
+      ) : null}
+      {d && !d.cancelTouched && (
+        <p role="alert" className="text-sm text-warning">
+          โหลดจำนวนครั้งที่ใบลูกหนี้ซึ่งยกเลิกใน HOSxP ลดหนี้ที่ตัดหรือปรับด้วยมือแล้วไม่สำเร็จ จึงยังไม่ทราบว่ามีหรือไม่ ตรวจคงเหลือที่ติดลบของผู้ป่วยนอกก่อนตัดหนี้ใดๆ
+        </p>
+      )}
+      {d?.cancelTouched && d.cancelTouched.n > 0 && (
+        <p role="status" className="text-sm text-warning tabular-nums">
+          รอบดึงยอดใน 31 วันล่าสุด: ใบลูกหนี้ที่ยกเลิกใน HOSxP ลดหนี้ผู้ป่วยนอกที่ตัดหรือปรับด้วยมือแล้ว {formatCount(d.cancelTouched.n)} ครั้ง
+          {d.cancelTouched.found_at && ` (รอบล่าสุดที่พบ ${thaiDateTime(d.cancelTouched.found_at)})`} ตรวจคงเหลือที่ติดลบของผู้ป่วยนอกก่อนตัดหนี้ใดๆ{" "}
+          ตัวเลขนับใบละหนึ่งครั้งต่อรอบที่ลด ใบเดียวจึงอาจนับซ้ำได้ ไม่รวมรอบที่ไม่มีผล และไม่ใช่รายชื่อหรือจำนวนที่ยังไม่ได้แก้
+        </p>
+      )}
+      {d && <HeldCases held={d.held} />}
 
       {error ? (
         <Notice

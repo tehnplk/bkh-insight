@@ -1,10 +1,38 @@
 import "server-only";
 import { insightQuery, type InsightTx } from "@/lib/db";
-import { todayIso } from "@/lib/thai-date";
+import { formatBaht } from "@/lib/number-format";
+import { formatThaiDate, todayIso } from "@/lib/thai-date";
+import { lockHistory, receiptError } from "../ar-gl/receipt/sql";
 import { fyStartOf } from "../ar-capitation/capitation";
+import { keyLabels, lateFund } from "../ar-settle/settle";
+import { loadPeriod, loadRepStates, replacedSql } from "../ar-settle/sql";
+import { LEDGER_START } from "../ar-sync/ledger";
 import { fiscalYearOf, parseFiscalYear } from "../uc-dashboard/dashboard";
-import { PRIOR_YEAR_ACCOUNT, keyBudgetYear, type FundSide, type PendingLine } from "./transfer";
+import { PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch, fundOfKey, ipPeriod, keyBudgetYear, mapKey, receiptBatches, settleRef, type DebtorRule, type FundMapEntry, type FundSide, type PendingLine, type ReceiptBatch, type UsedReceipt } from "./transfer";
 
+/** การยกเลิกรายการที่นำกลับแล้ว (cancel_history) ; receipt_* = ใบเสร็จที่มีอยู่ตอนยกเลิก เวลาเป็น ISO เวลาไทย */
+export type CancelRecord = {
+  cancelled_by: string; cancelled_at: string; cancel_reason: string;
+  receipt_no: string | null; receipt_date: string | null; received_by: string | null; received_at: string | null;
+  restored_by: string; restored_at: string; restore_reason: string;
+  /** ยอดก่อนและหลังนำกลับ (บาท) ; รายการเก่าในประวัติไม่มีช่องเหล่านี้ ; smt = null คือเพิ่มเอง */
+  amount?: number; smt_amount?: number | null; new_amount?: number; new_smt_amount?: number | null;
+};
+/** การยกเลิกการรับหนึ่งครั้ง (unreceive_history) ; ไม่มี receipt_date = ยกเลิกก่อนมีประวัติ (migration 202612011550) ไม่รู้ใบเสร็จ */
+export type UnreceiveRecord = {
+  receipt_no?: string | null; receipt_date?: string; received_by?: string; received_at?: string;
+  unreceived_by: string; unreceived_at: string; unreceive_reason: string;
+};
+/** การยืนยันว่าแถวถูกแทนที่ล้างหรือเปลี่ยนแล้ว (replace_history) */
+export type ReplaceRecord = {
+  replacement_id: string | number; replaced_by: string; replaced_at: string; replace_reason: string;
+  cleared_by: string; cleared_at: string; clear_reason: string;
+};
+/** การยืนยันปัจจุบัน ; active = แถวที่มาแทน (หรือแถวที่แทนต่อกันไป) ยังไม่ยกเลิก จึงไม่กันการตัดหนี้ */
+export type Replacement = {
+  id: string; transfer_date: string; batch: string; amount: number; active: boolean;
+  replaced_by: string; replaced_at: string; replace_reason: string;
+};
 /** pending = รอออกใบเสร็จ, received = รับแล้ว (receipt_date ไม่ NULL) */
 export type TransferStatus = "pending" | "received" | "cancelled";
 export type TransferRow = {
@@ -33,9 +61,12 @@ export type TransferRow = {
   receipt_date: string | null;
   received_by: string | null;
   received_at: string | null;
+  /** ใบเสร็จของชุดโอนที่แถวนี้อยู่ พร้อมจำนวนและยอดทุกแถว ; null = ไม่ใช่แถว SMT ที่รับแล้ว */
+  receipt_batch: ReceiptBatch | null;
   unreceived_by: string | null;
   unreceived_at: string | null;
   unreceive_reason: string | null;
+  unreceive_history: UnreceiveRecord[];
   created_by: string | null;
   created_at: string;
   updated_by: string | null;
@@ -43,17 +74,28 @@ export type TransferRow = {
   cancelled_by: string | null;
   cancelled_at: string | null;
   cancel_reason: string | null;
+  cancel_history: CancelRecord[];
+  /** แถวยกเลิกที่ admin ยืนยันว่าถูกแทนแล้ว ; null = ยังไม่ยืนยัน */
+  replacement: Replacement | null;
+  replace_history: ReplaceRecord[];
 };
 export type FundMapRow = { fund_key: string; side: FundSide; fund_name: string | null; smt_account_name: string | null; account_code: string | null; ignore: boolean; updated_by: string | null };
 /** stm = ar_account.settles_by_stm (ไม่ลงสมุดรายวัน) */
 export type AccountOption = { code: string; name: string; stm?: boolean };
 
+// shortcut: อ่าน cancel_history/unreceive_history และคอลัมน์ replace* ผ่าน to_jsonb ให้หน้าใช้ได้ก่อนรัน migration 202612011540/1550/1600, รันครบทุกฐานแล้วเปลี่ยนเป็นชื่อคอลัมน์
 const ROWS_SQL = `SELECT id::text AS id, source, smt_key, transfer_date, ref_doc_no, fund_key, fund_name, account_code, amount, smt_amount, note,
   created_by, to_char(created_at, 'YYYY-MM-DD HH24:MI') AS created_at, updated_by, to_char(updated_at, 'YYYY-MM-DD HH24:MI') AS updated_at,
   cancelled_by, to_char(cancelled_at, 'YYYY-MM-DD HH24:MI') AS cancelled_at, cancel_reason,
   NULLIF(split_part(smt_key, '|', 3), '') AS batch, receipt_no, receipt_date, received_by, to_char(received_at, 'YYYY-MM-DD HH24:MI') AS received_at,
-  unreceived_by, to_char(unreceived_at, 'YYYY-MM-DD HH24:MI') AS unreceived_at, unreceive_reason
-FROM ar_transfer WHERE transfer_date BETWEEN $1 AND $2`;
+  unreceived_by, to_char(unreceived_at, 'YYYY-MM-DD HH24:MI') AS unreceived_at, unreceive_reason,
+  COALESCE(to_jsonb(t)->'cancel_history', '[]'::jsonb) AS cancel_history,
+  COALESCE(to_jsonb(t)->'unreceive_history', '[]'::jsonb) AS unreceive_history,
+  COALESCE(to_jsonb(t)->'replace_history', '[]'::jsonb) AS replace_history,
+  (SELECT jsonb_build_object('id', r.id::text, 'transfer_date', r.transfer_date, 'batch', split_part(r.smt_key, '|', 3), 'amount', r.amount,
+     'replaced_by', to_jsonb(t)->>'replaced_by', 'replaced_at', to_jsonb(t)->>'replaced_at', 'replace_reason', to_jsonb(t)->>'replace_reason', 'active', ${replacedSql("t")})
+   FROM ar_transfer r WHERE r.id = (to_jsonb(t)->>'replacement_id')::bigint) AS replacement
+FROM ar_transfer t WHERE transfer_date BETWEEN $1 AND $2`;
 // ยอดรับต่อบัญชี: รับแล้วตามวันที่ใบเสร็จในปีงบ $1..$2 + รอออกใบเสร็จทุกปีงบ (ไม่ยกเลิก)
 const SUMMARY_SQL = `SELECT account_code, receipt_date, amount FROM ar_transfer
 WHERE cancelled_at IS NULL AND (receipt_date BETWEEN $1 AND $2 OR receipt_date IS NULL)`;
@@ -67,7 +109,7 @@ ORDER BY t.transfer_date, t.id`;
 const FUNDS_SQL = `SELECT m.fund_key, m.side, m.fund_name, m.smt_account_name, m.account_code, m.ignore, m.updated_by
 FROM ar_transfer_fund_map m JOIN ar_transfer_fund_map a ON a.fund_key = m.fund_key AND a.side = 'ALL'
 ORDER BY (a.account_code IS NULL AND NOT a.ignore) DESC, a.ignore, m.fund_key, m.side <> 'ALL', m.side = 'IP'`;
-type DbRow = Omit<TransferRow, "amount" | "smt_amount" | "edited" | "status" | "account_name" | "stm" | "budget_year"> & { smt_key: string | null; amount: string; smt_amount: string | null };
+type DbRow = Omit<TransferRow, "amount" | "smt_amount" | "edited" | "status" | "account_name" | "stm" | "budget_year" | "receipt_batch"> & { smt_key: string | null; amount: string; smt_amount: string | null };
 
 const fyRange = (fy: number) => [`${fy - 544}-10-01`, `${fy - 543}-09-30`];
 export const loadSummaryRows = (fy: number) => insightQuery<{ account_code: string; receipt_date: string | null; amount: string }>(SUMMARY_SQL, fyRange(fy));
@@ -82,40 +124,211 @@ export function parseFy(params: URLSearchParams): number | null {
 
 export const loadFunds = () => insightQuery<FundMapRow>(FUNDS_SQL);
 
-/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน + บัญชีที่ SMT แนะนำ/ที่จับคู่ใน mapping (ชื่อจาก SMT) */
+/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน/เงินเรียกคืน + บัญชีที่ SMT แนะนำ (ชื่อจาก SMT) + บัญชีที่จับคู่ใน mapping */
 export async function loadAccounts(funds: FundMapRow[]): Promise<AccountOption[]> {
-  const out = new Map([PRIOR_YEAR_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
-  for (const f of funds) {
-    for (const code of [f.fund_key.split("|")[1], f.account_code]) {
-      if (code && /^\d{10}\.(\d{3}|\d{5})$/.test(code) && !out.has(code)) out.set(code, { code, name: f.smt_account_name ?? "" });
-    }
+  const out = new Map([PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
+  // ชื่อจาก SMT เป็นชื่อของบัญชีใน fund_key เท่านั้น ใช้กับบัญชีที่จับคู่ต่างจากนั้นไม่ได้
+  const named = [...funds.map((f) => [f.fund_key.split("|")[1], f.smt_account_name]), ...funds.map((f) => [f.account_code, null])];
+  for (const [code, name] of named) {
+    if (code && /^\d{10}\.(\d{3}|\d{5})$/.test(code) && !out.has(code)) out.set(code, { code, name: name ?? "" });
   }
   return [...out.values()].sort((a, b) => a.code.localeCompare(b.code));
 }
+
+/** mapping ทุกกองทุน คีย์ด้วย mapKey (planImport, receiveAccount) อ่านใน transaction ของผู้เรียก */
+export async function loadFundMap(tx: InsightTx): Promise<Map<string, FundMapEntry>> {
+  const rows = await tx<FundMapEntry & { fund_key: string; side: FundSide }>("SELECT fund_key, side, account_code, ignore FROM ar_transfer_fund_map");
+  return new Map(rows.map((m) => [mapKey(m.fund_key, m.side), m]));
+}
+
+/** กติกาบัญชีลูกหนี้ที่ตัดรายตัวของ planImport/receiptAccount/fundDetail ; ส่ง tx เมื่อต้องอ่านใน lock */
+export const loadDebtorRule = async (q: InsightTx = insightQuery): Promise<DebtorRule> => ({
+  accounts: new Set((await q<{ code: string }>("SELECT code FROM ar_account WHERE settles_by_stm")).map((a) => a.code)),
+  ledgerStart: LEDGER_START,
+});
 
 /** ทุกแถวของปีงบ fy ตามวันที่โอน (รวมที่ยกเลิก) */
 export async function loadRows(fy: number, accounts: AccountOption[]): Promise<TransferRow[]> {
   const byCode = new Map(accounts.map((a) => [a.code, a]));
   const rows = await insightQuery<DbRow>(ROWS_SQL, fyRange(fy));
-  return rows.map(({ smt_key, ...r }) => {
+  const batches = receiptBatches(rows); // ชุดโอนมีวันที่โอนเดียว ทุกแถวของชุดจึงอยู่ในปีงบนี้ครบ
+  return rows.map((row) => {
+    const { smt_key, ...r } = row;
     const amount = Number(r.amount), smt = r.smt_amount === null ? null : Number(r.smt_amount);
     const acc = byCode.get(r.account_code);
-    return { ...r, budget_year: keyBudgetYear(smt_key), amount, smt_amount: smt, edited: smt !== null && smt !== amount, status: r.cancelled_at ? "cancelled" : r.receipt_date ? "received" : "pending", account_name: acc?.name || null, stm: !!acc?.stm };
+    return { ...r, budget_year: keyBudgetYear(smt_key), amount, smt_amount: smt, edited: smt !== null && smt !== amount, status: r.cancelled_at ? "cancelled" : r.receipt_date ? "received" : "pending", account_name: acc?.name || null, stm: !!acc?.stm, receipt_batch: batches.get(row) ?? null };
   });
 }
 
 export const closedMsg = (through: string) => `งวดถึงเดือน ${through} ปิดแล้ว ลงรับหรือแก้ยอดรับที่วันที่ใบเสร็จอยู่ในงวดที่ปิดไม่ได้`;
 
-// มีชุดตัดหนี้เหมาจ่ายของบัญชี $1 ตั้งแต่เดือนของวันที่ใบเสร็จ $2 ถึงสิ้นปีงบ ($3 = ต้นปีงบ) = pool ของชุดนั้นนับยอดรับนี้แล้ว
-const CAPITATION_USED_SQL = `SELECT to_char(min(month), 'YYYY-MM') AS month FROM ar_capitation_batch
-WHERE clear_code = $1 AND month >= date_trunc('month', $2::date) AND month < $3::date + interval '1 year'`;
+// ต่อบัญชีใน $1 และเดือนที่มีชุดตัดหนี้เหมาจ่าย ตั้งแต่เดือนของใบเสร็จ $2 ถึงสิ้นปีงบ ($3 = ต้นปีงบ):
+//   received = รับสะสมถึงสิ้นเดือนนั้น, used = ยอดที่ทุกชุด (รวมตัดซ้ำเดือนเดิม) ถึงเดือนนั้นใช้ตัด ; เงื่อนไขยอดรับ ปีงบ และ settle ต้องตรงกับ POOL_SQL ของ ar-capitation
+const CAPITATION_USED_SQL = `SELECT m.clear_code AS account_code, to_char(m.month, 'YYYY-MM') AS month,
+  (SELECT COALESCE(SUM(t.amount), 0) FROM ar_transfer t WHERE t.cancelled_at IS NULL AND t.account_code = m.clear_code
+    AND t.receipt_date >= $3::date AND t.receipt_date < m.month + interval '1 month') AS received,
+  (SELECT COALESCE(-SUM(l.amount), 0) FROM ar_capitation_batch b JOIN ar_ledger l ON l.capitation_batch_id = b.id
+    WHERE l.kind = 'settle' AND b.clear_code = m.clear_code AND b.month >= $3::date AND b.month <= m.month) AS used
+FROM (SELECT DISTINCT clear_code, month FROM ar_capitation_batch
+  WHERE clear_code = ANY($1::text[]) AND month >= date_trunc('month', $2::date) AND month < $3::date + interval '1 year') m
+ORDER BY m.clear_code, m.month`;
+
+// ชุดตัดหนี้รายตัวที่ใช้เงินโอนนี้ ($1 ชุดโอน UC, $2 เลขที่ REP, $3 scheme จาก settleRef)
+// shortcut: อ่าน smt_batch ผ่าน to_jsonb ให้ก่อนรัน migration 202612011510 ได้ NULL โดยไม่ต้องดัก error ใน transaction, รันครบทุกฐานแล้วเปลี่ยนเป็น b.smt_batch
+const USED_SQL = `SELECT DISTINCT b.receipt_no, b.receipt_date FROM ar_settle_batch b
+WHERE to_jsonb(b)->>'smt_batch' = $1::text OR (b.rep_no = $2::text AND b.rep_scheme = $3::text)
+ORDER BY b.receipt_date, b.receipt_no`;
+export type SettleKeys = Parameters<typeof settleRef>[0];
+
+/** ใบเสร็จของชุดตัดหนี้ที่ใช้เงินโอนแถวนี้แล้ว (ว่าง = ยังไม่ใช้) ; เรียกภายใต้ lock ของ ar_ledger (locked) เดียวกับการตัดหนี้ */
+export function usedReceipts(tx: InsightTx, r: SettleKeys): Promise<UsedReceipt[]> {
+  const k = settleRef(r);
+  return tx<UsedReceipt>(USED_SQL, [k.smt_batch, k.rep_no, k.rep_scheme]);
+}
+export const receiptText = (used: UsedReceipt[]) =>
+  used.map((u) => `ใบเสร็จ${u.receipt_no ? ` ${u.receipt_no}` : ""} วันที่ ${formatThaiDate(u.receipt_date)}`).join(", ");
+
+/** เหตุที่แก้แถวนี้ไม่ได้เพราะชุดโอน (UC) หรือ REP (อปท.) ของแถวใช้ตัดหนี้แล้ว ; null = ยังไม่ใช้ */
+export async function settledLock(tx: InsightTx, r: SettleKeys): Promise<string | null> {
+  const used = await usedReceipts(tx, r);
+  return used.length ? `${settleRef(r).smt_batch ? `ชุดโอนวันที่ ${formatThaiDate(r.transfer_date)}` : `เงินโอนของ REP ${r.ref_doc_no}`} ใช้ตัดลูกหนี้ไปแล้ว (${receiptText(used)}) ยกเลิกหรือแก้ไม่ได้` : null;
+}
+
+const cents = (v: string | number) => Math.round(Number(v) * 100);
 
 /**
- * เหตุที่ถอน/ลดยอดรับที่ลงรับแล้วไม่ได้ (null = ได้): วันที่ใบเสร็จอยู่ในงวดที่ปิด หรือมีชุดตัดหนี้เหมาจ่ายของบัญชีนี้ที่เดือน ≥ เดือนของใบเสร็จในปีงบเดียวกัน
- * (pool ของชุดนั้นรวมยอดนี้ไปแล้ว ถอนออกจะทำให้ตัดหนี้เกินเงินที่รับ) ; เรียกภายใต้ lock ของ ar_ledger (locked) ให้ไม่ชนกับการยืนยันตัดหนี้
+ * เหตุที่ถอนหรือแก้ยอดรับของใบเสร็จวันที่ date ไม่ได้ (null = ได้) ; removed = แถวของใบเสร็จเดียวกัน amount = ยอดที่ถอนออกจากบัญชีของแถว (ติดลบ = เพิ่มเงิน)
+ * ไม่ได้เมื่อวันที่ใบเสร็จอยู่ในงวดที่ปิด, ใช้ตัดหนี้รายตัวแล้ว (settledLock) หรือถอนแล้วเงินไม่พอชุดตัดหนี้เหมาจ่าย:
+ *   รวมยอดที่ถอนต่อบัญชีก่อน (แต่ละแถวพอแต่รวมกันอาจไม่พอ) แล้วทุกเดือนที่มีชุดตั้งแต่เดือนของใบเสร็จต้องเหลือ รับสะสม − ที่ถอน ≥ ใช้ตัดสะสม ; ถอนสุทธิ ≤ 0 ไม่ต้องตรวจ
+ * เรียกภายใต้ lock ของ ar_ledger (locked) ให้ไม่ชนกับการยืนยันตัดหนี้
  */
-export async function receiptLock(tx: InsightTx, r: { account_code: string; receipt_date: string }, through: string | null): Promise<string | null> {
-  if (through && r.receipt_date.slice(0, 7) <= through) return closedMsg(through);
-  const [used] = await tx<{ month: string | null }>(CAPITATION_USED_SQL, [r.account_code, r.receipt_date, fyStartOf(r.receipt_date.slice(0, 7))]);
-  return used?.month ? `ยอดรับนี้ใช้ตัดหนี้เหมาจ่ายของบัญชี ${r.account_code} เดือน ${used.month} ไปแล้ว ถอนหรือลดยอดไม่ได้` : null;
+export async function receiptLock(tx: InsightTx, removed: (SettleKeys & { account_code: string; amount: string | number })[], date: string, through: string | null): Promise<string | null> {
+  if (through && date.slice(0, 7) <= through) return closedMsg(through);
+  const out = new Map<string, number>();
+  for (const r of removed) {
+    const settled = await settledLock(tx, r);
+    if (settled) return settled;
+    out.set(r.account_code, (out.get(r.account_code) ?? 0) + cents(r.amount));
+  }
+  const accounts = [...out.keys()].filter((code) => out.get(code)! > 0);
+  if (!accounts.length) return null;
+  const months = await tx<{ account_code: string; month: string; received: string; used: string }>(CAPITATION_USED_SQL, [accounts, date, fyStartOf(date.slice(0, 7))]);
+  // เดือนที่เงินเหลือน้อยที่สุดของบัญชีเป็นตัวจำกัด
+  const tight = months.map((m) => ({ ...m, left: cents(m.received) - cents(m.used) })).sort((a, b) => a.left - b.left).find((m) => out.get(m.account_code)! > m.left);
+  return tight
+    ? `เงินของบัญชี ${tight.account_code} ใช้ตัดหนี้เหมาจ่ายถึงเดือน ${formatThaiDate(`${tight.month}-01`).slice(2)} ไปแล้ว ครั้งนี้จะลดยอดรับ ${formatBaht(out.get(tight.account_code)! / 100)} บาท แต่ลดได้อีกไม่เกิน ${formatBaht(Math.max(0, tight.left) / 100)} บาท `
+      + "ถ้ามีเงินจริงของบัญชีนี้ที่รอลงรับ และใบเสร็จอยู่ในปีงบเดียวกันไม่เกินเดือนนั้น ให้ลงรับก่อนแล้วลองใหม่ ถ้าไม่มี ให้ถามหัวหน้าการเงิน ห้ามเพิ่มรายการหรือเปลี่ยนวันที่เพื่อให้ทำได้"
+    : null;
+}
+
+/* ---------- เงินเข้าบัญชีที่ตัดรายตัวซึ่งยังลงรับไม่ได้ ---------- */
+
+/** การเงินยังไม่ตอบคำถามข้อ 16 (วิธีลงบัญชีเงินที่มาหลังตัดหนี้) */
+const LATE_NOTE = "การเงินยังไม่กำหนดวิธีลงบัญชีเงินที่มาหลังตัดหนี้ (คำถามข้อ 16)";
+export const KEEP_PENDING = "ให้คงรายการไว้ที่รอออกใบเสร็จ ห้ามเปลี่ยนบัญชีหรือวันที่ เพิ่มรายการเอง หรือเลือกไม่นำมาลงบัญชีเพื่อให้รับได้";
+
+/**
+ * แถว SMT ที่ยังลงรับไม่ได้ เพราะเงินมาหลังตัดหนี้รายตัว หรือ อปท. ไม่พบบรรทัดของ REP จึงตัดไม่ได้ (ตรวจ "ใช้ตัดแล้ว" ก่อน): id -> เหตุผล ; ผู้เรียกส่งเฉพาะแถวที่บัญชีตอนลงรับตัดรายตัว (settles_by_stm) และเรียกใต้ lock ของ ar_ledger เดียวกับการตัดหนี้
+ * รับไปแล้วเงินจะหายจากสมุด: สมุดรายวันข้ามเงินโอนของบัญชีเหล่านี้ และไม่มีการตัดหนี้ที่จะลงเงินนี้
+ * UC = งวดผู้ป่วยในเปล่าๆ ที่กองทุนนั้นตัดแล้ว (lateFund), อปท. = REP ที่มีแถว settle แล้ว ; มีคำต่อท้าย (_อุทธรณ์) และเอกสารอื่นไม่เข้าเงื่อนไข
+ * shortcut: UC ผู้ป่วยนอกตรวจไม่ได้ เพราะการตัด STM OP ไม่บันทึกชุดโอน, ตรวจเมื่อ ar_settle_batch ของ OP เก็บชุดโอน
+ */
+export async function lateReasons(tx: InsightTx, rows: (SettleKeys & { id: string; amount: string | number })[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const reps = rows.flatMap((r) => {
+    const k = settleRef(r);
+    return k.rep_no && k.rep_scheme ? [{ id: r.id, scheme: k.rep_scheme, rep_no: k.rep_no }] : [];
+  });
+  const states = reps.length ? await loadRepStates(tx, reps) : new Map<string, { used: boolean; found: boolean }>();
+  for (const r of reps) {
+    const s = states.get(`${r.scheme}|${r.rep_no}`);
+    if (s?.used) out.set(r.id, `REP ${r.rep_no} มีรายการที่ใช้ตัดหนี้ไปแล้ว จึงพักเงินทั้ง REP แม้บางรายการยังไม่เคยตัด ${LATE_NOTE}`);
+    else if (!s?.found) out.set(r.id, `ไม่พบรายการของ REP ${r.rep_no} ในระบบ จึงยังตัดหนี้ด้วยเงินนี้ไม่ได้ ให้นำเข้า REP นี้ก่อน ถ้าเคยนำเข้าแล้ว รายการอาจย้ายไปอยู่ REP อื่น ให้หยุดและแจ้งทีมพัฒนา`);
+  }
+
+  const periods = new Map<string, Awaited<ReturnType<typeof loadPeriod>>>();
+  for (const r of rows) {
+    const p = settleRef(r).smt_batch && r.ref_doc_no ? ipPeriod(r.ref_doc_no) : null;
+    if (!p || !r.smt_key) continue;
+    const period = r.ref_doc_no!.trim();
+    const data = periods.get(period) ?? (await loadPeriod(tx, period, p.month, p.run));
+    periods.set(period, data);
+    const late = lateFund({ ...fundOfKey(r.smt_key), transfer_date: r.transfer_date, amount: r.amount }, data.lines, data.deduction, data.rows);
+    if (!late) continue;
+    const funds = keyLabels(late.keys) || "กองทุนที่ระบบไม่รู้จัก";
+    out.set(r.id, late.status === "late" ? `${funds} ของงวด ${period} ใช้ตัดหนี้ไปแล้ว ${LATE_NOTE}`
+      : `แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด (${funds}) และงวด ${period} ตัดหนี้ไปแล้วบางกองทุน ต้องให้การเงินตรวจ ${LATE_NOTE}`);
+  }
+  return out;
+}
+
+/* ---------- ประวัติส่งออก GL (สมุดเงินรับ) ---------- */
+
+// smt_key ไม่เปลี่ยน จึงอ่านก่อนล็อกแถวได้ ($1 = id)
+const KEY_SQL = "SELECT smt_key FROM ar_transfer WHERE id = $1";
+// record ใบเสร็จที่ยังไม่ยกเลิกของชุดโอน ($1) ; ต้องอ่านหลัง lockHistory (READ COMMITTED แต่ละคำสั่งเห็นข้อมูลที่ commit แล้ว จึงเห็นการส่งออกที่เพิ่งเสร็จ)
+const EXPORTED_SQL = `SELECT id::text AS id, key, smt_batch, doc_date::text AS doc_date, confirmed_at IS NOT NULL AS confirmed
+FROM gl_receipt_export WHERE kind = 'receipt' AND void_at IS NULL AND smt_batch = ANY($1::text[]) ORDER BY id`;
+
+/**
+ * ถือ lock ประวัติส่งออก GL ก่อนล็อกแถวเงินโอน (ลำดับทั้งระบบ: ar_ledger -> ประวัติ GL -> ar_transfer ; route ของ GL ถือแค่ประวัติ ไม่ขอ lock อื่นต่อ)
+ * id = แถวเดียว (แถวเพิ่มเองไม่มีในประวัติตามชุดโอน จึงไม่ต้องถือ) ; ไม่ส่ง = ทั้งชุดโอน SMT
+ * lockHistory รอได้ถึง 15 วินาทีขณะถือ ar_ledger และ lock_timeout มีผลกับคำสั่งที่เหลือของ transaction จึงเรียกเฉพาะที่ต้องใช้
+ */
+export async function lockExports(tx: InsightTx, id?: string) {
+  if (id !== undefined && !(await tx<{ smt_key: string | null }>(KEY_SQL, [id]))[0]?.smt_key) return;
+  await lockHistory(tx);
+}
+
+/**
+ * เหตุที่ยกเลิกการรับหรือแก้วันที่โอน/บัญชี/ยอดไม่ได้ เพราะใบเสร็จของชุดโอนส่งออกเข้า GL แล้ว (null = ได้) ; เรียกหลัง lockExports
+ * ชุดโอนมาจาก smt_key ที่แก้ไม่ได้ ไม่ใช่ transfer_date ; ประวัติไม่เก็บแหล่งเงิน แถว UC และ อปท. ที่วันที่และเลขชุดตรงกันจึงติดด้วยกัน (กันไว้ก่อน)
+ */
+export async function exportLock(tx: InsightTx, keys: (string | null)[]): Promise<string | null> {
+  const batches = [...new Set(keys.flatMap((k) => (k ? [exportBatch(k)] : [])))];
+  if (!batches.length) return null;
+  const [r] = await tx<{ id: string; key: string; smt_batch: string; doc_date: string; confirmed: boolean }>(EXPORTED_SQL, [batches]);
+  if (!r) return null;
+  const [date, batch] = r.smt_batch.split("|");
+  return `ชุดโอน ${batch} วันที่ ${formatThaiDate(date)} ส่งออกเข้า GL แล้ว: ประวัติ #${r.id} ใบเสร็จ ${r.key} วันที่ ${formatThaiDate(r.doc_date)} `
+    + (r.confirmed
+      ? "(ยืนยันนำเข้าแล้ว) ให้ลบหรือกลับใบใน GL ก่อน แล้วให้ผู้ดูแลระบบยกเลิกรายการนี้ในประวัติส่งออก GL"
+      : "(ยังไม่ยืนยันนำเข้า) ให้ค้นใบนี้ใน GL ก่อน ถ้าพบให้ลบหรือกลับใบใน GL เมื่อแน่ใจว่าไม่มีใบนี้แล้ว จึงยกเลิกรายการนี้ในประวัติส่งออก GL")
+    + " แล้วลองใหม่ ระบบจะตรวจเงื่อนไขอื่นอีกครั้ง ระบบมองไม่เห็นข้อมูลใน GL จึงอาศัยผลที่คุณตรวจและยืนยัน";
+}
+
+/** รอ lock ประวัติ GL นานเกิน = 409, ยังไม่รัน migration 202612011530 = 503 ; error อื่น = null */
+export function exportError(e: unknown): Response | null {
+  const { code, message } = e as { code?: string; message?: string };
+  return code === "55P03" || (code === "42P01" && message?.includes("gl_receipt_export")) ? receiptError(e) : null;
+}
+
+/* ---------- admin ยืนยันว่าแถวที่ยกเลิกถูกแทน ---------- */
+
+// แถวที่ยกเลิกและพบคีย์ใน SMT อีกครั้ง ($1 = smt_key) ; ก่อนรัน migration 202612011600 ไม่มีคอลัมน์ smt_seen_at จึงได้ 0 แถวโดยไม่ error
+const SEEN_SQL = `SELECT t.id::text AS id, t.ref_doc_no, t.fund_name, to_jsonb(t)->>'replacement_id' AS replacement_id FROM ar_transfer t
+WHERE t.smt_key = ANY($1::text[]) AND t.cancelled_at IS NOT NULL AND to_jsonb(t) ? 'smt_seen_at' ORDER BY t.id FOR UPDATE`;
+/** การยืนยันปัจจุบันต่อท้าย replace_history (by/reason = SQL ของ bind parameter) */
+export const addReplaceHistory = (by: string, reason: string) => `CASE WHEN replacement_id IS NULL THEN replace_history ELSE replace_history || jsonb_build_array(jsonb_build_object(
+    'replacement_id', replacement_id, 'replaced_by', replaced_by, 'replaced_at', replaced_at, 'replace_reason', replace_reason,
+    'cleared_by', ${by}, 'cleared_at', now(), 'clear_reason', ${reason})) END`;
+// ($1 = id, $2 = ผู้ล้าง, $3 = เหตุผล, $4 = พบคีย์ใน SMT) ; smt_seen_at ใช้ clock_timestamp() เพราะ now() คือเวลาเริ่ม transaction ก่อนรอ lock
+const CLEAR_REPLACE_SQL = `UPDATE ar_transfer SET
+  smt_seen_at = CASE WHEN $4::boolean THEN clock_timestamp() ELSE smt_seen_at END,
+  replace_history = ${addReplaceHistory("$2::text", "$3::text")},
+  replacement_id = NULL, replaced_by = NULL, replaced_at = NULL, replace_reason = NULL, replace_settle_mark = NULL
+WHERE id = ANY($1::bigint[]) AND cancelled_at IS NOT NULL`;
+export const clearReplacement = (tx: InsightTx, ids: string[], by: string, reason: string, seen: boolean) => tx(CLEAR_REPLACE_SQL, [ids, by, reason, seen]);
+
+/** แถวที่การยืนยันถูกล้างเพราะพบคีย์เดิมใน SMT */
+export type ClearedRow = { id: string; ref_doc_no: string | null; fund_name: string | null };
+/**
+ * พบคีย์เหล่านี้ใน SMT สด (สถานะใดก็ได้): แถวที่ยกเลิกอยู่บันทึกเวลาที่พบ (การยืนยันที่รอผล SMT ชุดเก่าจึงถูกปฏิเสธ) และล้างการยืนยันว่าถูกแทน
+ * เงื่อนไขตัดหนี้กลับมานับแถวนั้น แม้ตัดหนี้หลังยืนยันไปแล้ว ; เรียกใต้ lock ของ ar_ledger
+ */
+export async function markSeen(tx: InsightTx, keys: string[], by: string, reason: string): Promise<ClearedRow[]> {
+  if (!keys.length) return [];
+  const rows = await tx<ClearedRow & { replacement_id: string | null }>(SEEN_SQL, [keys]);
+  if (rows.length) await clearReplacement(tx, rows.map((r) => r.id), by, reason, true);
+  return rows.filter((r) => r.replacement_id).map(({ id, ref_doc_no, fund_name }) => ({ id, ref_doc_no, fund_name }));
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, type ReactNode } from "react";
+import { useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { Download, Plus } from "lucide-react";
 import { AccountPicker } from "@/components/account-picker/account-picker";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
@@ -11,13 +11,16 @@ import { usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { FY_BACK, fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
 import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
-import type { AccountOption, TransferRow, TransferStatus, FundMapRow } from "@/app/api/fund/ar-transfer/data";
+import type { AccountOption, CancelRecord, ReplaceRecord, Replacement, TransferRow, TransferStatus, FundMapRow, UnreceiveRecord } from "@/app/api/fund/ar-transfer/data";
 import type { ArTransferSummary } from "@/app/api/fund/ar-transfer/summary/route";
 import type { ImportResult } from "@/app/api/fund/ar-transfer/import/route";
 import type { FundDetailResult } from "@/app/api/fund/ar-transfer/fund-detail/route";
-import type { ReceiptResult } from "@/app/api/fund/ar-transfer/receipt/route";
-import { ACCOUNT_RE, MAX_NOTE, MAX_RECEIPT_NO, PRIOR_YEAR_ACCOUNT, SOURCE_LABEL, STATUS_LABEL, type ImportCounts, type PendingBatch } from "@/app/api/fund/ar-transfer/transfer";
+import type { LateReceipt, ReceiptLine, ReceiptResult } from "@/app/api/fund/ar-transfer/receipt/route";
+import type { ReplaceCandidate } from "@/app/api/fund/ar-transfer/replace/route";
+import type { RestoreResult } from "@/app/api/fund/ar-transfer/route";
+import { ACCOUNT_RE, MAX_NOTE, MAX_RECEIPT_NO, PRIOR_YEAR_ACCOUNT, SOURCE_LABEL, STATUS_LABEL, unsettledIp, type EditOriginal, type ImportCounts, type PendingBatch, type ReceiptBatch, type Seen } from "@/app/api/fund/ar-transfer/transfer";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
+import { ReceiptNote, receiptMissing } from "../_components/receipt-note";
 import { Fact, Facts } from "../uc-debtor/uc-debtor-detail";
 
 const TITLE = "เงินโอนที่ได้รับ";
@@ -31,10 +34,10 @@ const dash = <span className="text-muted">–</span>;
 const monthLabel = (m: string) => `${THAI_MONTHS_SHORT[+m.slice(5, 7) - 1]} ${String(+m.slice(0, 4) + 543).slice(2)}`;
 const amountOk = (s: string) => /^-?\d+(\.\d{1,2})?$/.test(s.trim()) && Number(s) !== 0;
 
-async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; body: T } | { ok: false; error: string }> {
+async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; body: T } | { ok: false; error: string; stale?: boolean; late?: LateReceipt }> {
   const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...init }).catch(() => null);
   const body = await res?.json().catch(() => null);
-  return res?.ok ? { ok: true, body } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` };
+  return res?.ok ? { ok: true, body } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`, stale: body?.stale === true, late: body?.late ? body : undefined };
 }
 
 const STATUS_CHIP: Record<TransferStatus, string> = {
@@ -60,12 +63,16 @@ function Amount({ row }: { row: TransferRow }) {
   );
 }
 
-/** stm = บัญชีลูกหนี้ที่ตัดรายตัว (STM หรือ REP ของ อปท.): เงินโอนใช้กระทบยอดเท่านั้น ไม่ลงสมุดรายวัน (ลงตอนตัดรายตัว) */
-const Account = ({ code, name, stm }: { code: string | null; name?: string | null; stm?: boolean }) =>
+/** stm = บัญชีลูกหนี้ที่ตัดรายตัว (STM หรือ REP ของ อปท.): เงินโอนใช้กระทบยอดเท่านั้น ไม่ลงสมุดรายวัน (ลงตอนตัดรายตัว) ; refNo = เลขที่เอกสารของแถวโอน ใช้แยกแถวที่ตัดรายตัวไม่ได้ */
+const Account = ({ code, name, stm, refNo = null }: { code: string | null; name?: string | null; stm?: boolean; refNo?: string | null }) =>
   code ? (
     <>
       <span className="whitespace-nowrap tabular-nums">{code}</span>
-      {stm && (
+      {stm && unsettledIp(refNo, LEDGER_START) ? (
+        <span title="ตัดลูกหนี้รายตัวกับรายการนี้ไม่ได้ เงินจึงยังไม่เข้าสมุดรายวัน รอการเงินกำหนดวิธีลงบัญชี" className="ml-1.5 rounded border border-warning-line bg-warning-soft px-1 text-xs whitespace-nowrap text-warning">
+          ยังไม่ลงสมุด รอวิธีลงบัญชี
+        </span>
+      ) : stm && (
         <span title="เงินโอนนี้ลงบัญชีตอนตัดลูกหนี้รายตัวด้วย STM หรือ REP ที่หน้าตัดลูกหนี้" className="ml-1.5 rounded border border-line bg-surface-sunken px-1 text-xs whitespace-nowrap text-muted">
           ไม่ลงสมุดรายวัน · ตัดรายตัว (STM/REP)
         </span>
@@ -82,11 +89,18 @@ const COLUMNS = col.columns([
   col.accessor("ref_doc_no", { header: "เลขที่เอกสาร", cell: (c) => c.getValue() || dash }),
   col.accessor("fund_name", { header: "กองทุน", cell: (c) => c.getValue() || dash, meta: { filter: true } }),
   col.accessor("budget_year", { header: "งบปี", cell: (c) => c.getValue() ?? dash, enableSorting: false, meta: { className: "tabular-nums" } }),
-  col.accessor("account_code", { header: "บัญชี", cell: (c) => <Account code={c.getValue()} name={c.row.original.account_name} stm={c.row.original.stm} />, meta: { filter: true } }),
+  col.accessor("account_code", { header: "บัญชี", cell: (c) => <Account code={c.getValue()} name={c.row.original.account_name} stm={c.row.original.stm} refNo={c.row.original.ref_doc_no} />, meta: { filter: true } }),
   col.accessor("amount", { header: "จำนวนเงิน (บาท)", cell: (c) => <Amount row={c.row.original} />, meta: { className: num } }),
   col.accessor("source", { header: "ที่มา", cell: (c) => SOURCE_LABEL[c.getValue()], meta: { filter: { format: (v) => SOURCE_LABEL[v as TransferRow["source"]] ?? v } } }),
   col.accessor("note", { header: "หมายเหตุ", cell: (c) => c.getValue() || dash, enableSorting: false }),
-  col.accessor("status", { header: "สถานะ", cell: (c) => <Status status={c.getValue()} />, meta: { filter: { format: (v) => STATUS_LABEL[v as TransferStatus] ?? v } } }),
+  col.accessor("status", { header: "สถานะ", cell: (c) => (
+    <>
+      <Status status={c.getValue()} />
+      {c.row.original.replacement && (
+        <span className={`block text-grid-sub ${c.row.original.replacement.active ? "text-muted" : "text-warning"}`}>{c.row.original.replacement.active ? "ยืนยันว่าถูกแทนแล้ว" : "รายการที่มาแทนไม่ได้ใช้แล้ว"}</span>
+      )}
+    </>
+  ), meta: { filter: { format: (v) => STATUS_LABEL[v as TransferStatus] ?? v } } }),
   col.accessor("receipt_no", { header: "เลขที่ใบเสร็จ", cell: (c) => c.getValue() || dash, meta: { className: "whitespace-nowrap tabular-nums" } }),
   col.accessor("receipt_date", { header: "วันที่ใบเสร็จ", cell: (c) => (c.getValue() ? formatThaiDate(c.getValue()) : dash), meta: { className: "whitespace-nowrap tabular-nums" } }),
 ]);
@@ -98,7 +112,7 @@ const closedIn = (date: string, through: string | null) => !!through && date.sli
 
 type Draft = { transfer_date: string; ref_doc_no: string; account_code: string; amount: string; note: string; receipt_no: string; receipt_date: string };
 
-/** withRef = ฟอร์มเพิ่มเอง: มีเลขที่เอกสาร และใบเสร็จ (ไม่กรอกเลขที่ใบเสร็จ = รอออกใบเสร็จ) */
+/** withRef = ฟอร์มเพิ่มเอง: มีเลขที่เอกสาร และใบเสร็จ (ไม่กรอกเลขที่ใบเสร็จ = รอออกใบเสร็จ) ; เลือกวันที่โอนก่อน เพราะเป็นวันแรกที่เลือกเป็นวันที่ใบเสร็จได้ */
 function TransferForm({ id, initial, accounts, withRef, submitText, onSubmit }: {
   id: string; initial: Draft; accounts: AccountOption[]; withRef: boolean; submitText: string;
   onSubmit: (d: Draft) => Promise<string | null>;
@@ -107,6 +121,8 @@ function TransferForm({ id, initial, accounts, withRef, submitText, onSubmit }: 
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string>();
   const badAccount = d.account_code !== "" && !ACCOUNT_RE.test(d.account_code.trim());
+  const withReceipt = withRef && !!d.receipt_no.trim();
+  const missing = !d.transfer_date ? "เลือกวันที่โอนก่อน" : withReceipt ? receiptMissing(d.receipt_no, d.receipt_date) : null;
   return (
     <form
       onSubmit={(e) => {
@@ -119,7 +135,15 @@ function TransferForm({ id, initial, accounts, withRef, submitText, onSubmit }: 
       className="flex flex-col gap-2 text-sm"
     >
       <div className="flex flex-wrap items-end gap-3">
-        <ThaiDatePicker label="วันที่โอน" value={d.transfer_date} onChange={(transfer_date) => setD({ ...d, transfer_date })} min={LEDGER_START} max={todayIso()} stepper={false} />
+        <ThaiDatePicker
+          label="วันที่โอน"
+          value={d.transfer_date}
+          // วันที่ใบเสร็จที่เลือกไว้ก่อนวันโอนใหม่ใช้ไม่ได้แล้ว ต้องเลือกใหม่
+          onChange={(transfer_date) => setD({ ...d, transfer_date, receipt_date: d.receipt_date < transfer_date ? "" : d.receipt_date })}
+          min={LEDGER_START}
+          max={todayIso()}
+          stepper={false}
+        />
         {withRef && (
           <label className="flex flex-col gap-1">
             <span className="text-muted">เลขที่เอกสาร</span>
@@ -144,13 +168,21 @@ function TransferForm({ id, initial, accounts, withRef, submitText, onSubmit }: 
               <span className="text-muted">เลขที่ใบเสร็จ</span>
               <input maxLength={MAX_RECEIPT_NO} value={d.receipt_no} onChange={(e) => setD({ ...d, receipt_no: e.target.value })} className={`${FIELD} w-36 tabular-nums`} />
             </label>
-            {d.receipt_no.trim() && (
+            {withReceipt && d.transfer_date && (
               <ThaiDatePicker label="วันที่ใบเสร็จ" value={d.receipt_date} onChange={(receipt_date) => setD({ ...d, receipt_date })} min={d.transfer_date} max={todayIso()} stepper={false} />
             )}
           </>
         )}
-        <button type="submit" disabled={pending} className={primary}>{pending ? "กำลังบันทึก…" : submitText}</button>
+        <button type="submit" disabled={pending || !!missing} aria-describedby={missing || withReceipt ? `${id}-receipt` : undefined} className={primary}>
+          {pending ? "กำลังบันทึก…" : submitText}
+        </button>
+        {(missing || withReceipt) && <ReceiptNote id={`${id}-receipt`} no={d.receipt_no} date={d.receipt_date} missing={missing} />}
       </div>
+      {withRef && (
+        <p className="text-muted">
+          เลือกวันที่โอนก่อน ถ้ามีใบเสร็จแล้วให้กรอกเลขที่ใบเสร็จ แล้วเลือกวันที่ใบเสร็จซึ่งต้องไม่ก่อนวันที่โอน ถ้ายังไม่มีใบเสร็จ ให้เว้นเลขที่ไว้ รายการจะเป็น “{STATUS_LABEL.pending}”
+        </p>
+      )}
       {error && <p role="alert" className="text-danger">{error}</p>}
     </form>
   );
@@ -158,8 +190,8 @@ function TransferForm({ id, initial, accounts, withRef, submitText, onSubmit }: 
 
 const payload = (d: Draft) => ({ transfer_date: d.transfer_date, account_code: d.account_code.trim(), amount: Number(d.amount), note: d.note });
 
-/** ฟอร์มเหตุผล + ปุ่มสีอันตราย (ยกเลิกรายการ / ยกเลิกการรับ) ; onSubmit คืนข้อความ error หรือ null */
-function ReasonForm({ label, submitText, onSubmit }: { label: string; submitText: string; onSubmit: (reason: string) => Promise<string | null> }) {
+/** ฟอร์มเหตุผล + ปุ่มสีอันตราย (safe = ปุ่มหลัก เช่น นำกลับมา) ; onSubmit คืนข้อความ error หรือ null */
+function ReasonForm({ label, submitText, safe, onSubmit }: { label: string; submitText: string; safe?: boolean; onSubmit: (reason: string) => Promise<string | null> }) {
   const [reason, setReason] = useState("");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string>();
@@ -177,30 +209,109 @@ function ReasonForm({ label, submitText, onSubmit }: { label: string; submitText
           <span className="text-muted">{label}</span>
           <input required maxLength={MAX_NOTE} value={reason} onChange={(e) => setReason(e.target.value)} className={`${FIELD} min-w-56`} />
         </label>
-        <button type="submit" disabled={pending || !reason.trim()} className={`${btn} border-danger-line text-danger disabled:opacity-60`}>{pending ? "กำลังบันทึก…" : submitText}</button>
+        <button type="submit" disabled={pending || !reason.trim()} className={safe ? primary : `${btn} border-danger-line text-danger disabled:opacity-60`}>{pending ? "กำลังบันทึก…" : submitText}</button>
       </div>
       {error && <p role="alert" className="text-danger">{error}</p>}
     </form>
   );
 }
 
-/** เลขที่/วันที่ใบเสร็จ (ค่าเริ่มต้นวันนี้ ไม่ก่อนวันที่โอน) แล้วลงรับ ; target = ชุดโอน { transfer_date, batch } หรือ { id } */
-function ReceiptForm({ min, target, onDone }: { min: string; target: Record<string, string>; onDone: (msg: string) => void }) {
-  const today = todayIso();
+/** ยกเลิกการรับทุกแถวของใบเสร็จเดียวกันในชุดโอน ; จำนวนและยอดมาจาก server (ไม่ใช่แถวที่แสดงในตาราง) และ server ตรวจซ้ำว่ายังเท่าที่แสดง */
+function UnreceiveBatch({ b, onDone }: { b: ReceiptBatch; onDone: (msg: string) => void }) {
+  return (
+    <section className="flex flex-col gap-3 border-t border-line pt-4">
+      <h3 className="text-sm font-semibold">ยกเลิกการรับทั้งชุด</h3>
+      <Facts>
+        <Fact label="ชุดโอน">{b.batch} {b.scheme === "LGO" ? "อปท." : b.scheme} <span className="text-muted">· โอน {formatThaiDate(b.transfer_date)}</span></Fact>
+        <Fact label="ใบเสร็จ">{b.receipt_no ?? "ไม่มีเลขที่"} <span className="text-muted">· {formatThaiDate(b.receipt_date)}</span></Fact>
+        <Fact label="รายการที่จะยกเลิกการรับ"><span className="font-semibold">{formatCount(b.n)}</span></Fact>
+        <Fact label="ยอดรวม (บาท)"><span className="font-semibold">{formatBaht(b.amount)}</span></Fact>
+      </Facts>
+      <p className="text-sm text-muted">
+        ทั้ง {formatCount(b.n)} รายการจะกลับเป็น “{STATUS_LABEL.pending}” แล้วลงรับใหม่ด้วยวันที่ที่ถูกต้องได้ ถ้างวดของวันที่ใบเสร็จปิดแล้ว ใช้ตัดหนี้รายตัวแล้วแม้รายการเดียว ยกเลิกแล้วเงินเหมาจ่ายไม่พอกับที่ใช้ตัดหนี้ไป หรือใบเสร็จของชุดนี้ส่งออกเข้า GL แล้ว จะยกเลิกทั้งชุดไม่ได้
+      </p>
+      <ReasonForm
+        label="เหตุผลที่ยกเลิกการรับทั้งชุด"
+        submitText={`ยกเลิกการรับทั้ง ${formatCount(b.n)} รายการ`}
+        onSubmit={async (reason) => {
+          const r = await send<ReceiptResult>("/api/fund/ar-transfer/receipt", { method: "POST", body: JSON.stringify({ action: "unreceive", ...b, reason }) });
+          if (!r.ok) return r.error;
+          onDone(`ยกเลิกการรับ ${formatCount(r.body.n)} รายการของชุด ${b.batch} แล้ว ลงรับใหม่ได้ที่รายการรอออกใบเสร็จ`);
+          return null;
+        }}
+      />
+    </section>
+  );
+}
+
+/** รายการเงินโอนแบบย่อ ; reason = เหตุที่รับไม่ได้ */
+const Lines = ({ rows }: { rows: (ReceiptLine & { reason?: string })[] }) => (
+  <ul className="list-disc space-y-1 pl-5 break-words tabular-nums">
+    {rows.map((r) => (
+      <li key={r.id}>
+        {[r.ref_doc_no, r.fund_name].filter(Boolean).join(" · ") || "ไม่มีเลขที่เอกสาร"} · {formatBaht(r.amount)} บาท
+        {r.reason && <span className="block text-warning">{r.reason}</span>}
+      </li>
+    ))}
+  </ul>
+);
+
+/** ชุดที่มีแถวยังรับไม่ได้ เช่น เงินมาหลังตัดหนี้ หรือไม่พบ REP (ยังไม่ลงรับแถวใด): แถวที่รับไม่ได้ และแถวที่เหลือซึ่งต้องยืนยันก่อนรับ */
+function LateRows({ late, pending, onReceive }: { late: LateReceipt; pending: boolean; onReceive: () => void }) {
+  return (
+    <div className="flex flex-col gap-4 border-t border-line pt-4">
+      <section className="flex flex-col gap-1">
+        <h4 className="font-semibold">ยังรับไม่ได้ {formatCount(late.late.length)} รายการ</h4>
+        <Lines rows={late.late} />
+      </section>
+      {late.rest && (
+        <section className="flex flex-col gap-1">
+          <h4 className="font-semibold">รายการที่เหลือ {formatCount(late.rest.n)} รายการ รวม {formatBaht(late.rest.amount)} บาท</h4>
+          <Lines rows={late.rest.lines} />
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <button type="button" disabled={pending} onClick={onReceive} className={primary}>{pending ? "กำลังบันทึก…" : "รับเฉพาะรายการที่เหลือ"}</button>
+            <span className="text-muted">ยอดที่รับจะน้อยกว่ายอดของชุดโอน ตรวจกับใบเสร็จก่อน</span>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** เลขที่/วันที่ใบเสร็จ (ต้องเลือกวันที่เอง ไม่ก่อนวันที่โอน) แล้วลงรับ ; target = ชุดโอน { transfer_date, batch } หรือ { id } ; seen = จำนวนและยอดที่แสดง server เทียบก่อนลงรับ */
+function ReceiptForm({ min, target, seen, onDone }: { min: string; target: Record<string, string>; seen: Seen; onDone: (msg: string) => void }) {
+  const noteId = useId();
   const [no, setNo] = useState("");
-  const [date, setDate] = useState(today < min ? min : today);
+  const [date, setDate] = useState("");
+  const missing = receiptMissing(no, date);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string>();
+  const [late, setLate] = useState<LateReceipt>();
+  /** เปลี่ยนใบเสร็จแล้วผลตรวจเดิมใช้ไม่ได้ (บัญชีขึ้นกับปีงบของวันที่ใบเสร็จ) */
+  const change = (apply: () => void) => {
+    setLate(undefined);
+    setError(undefined);
+    apply();
+  };
+  /** rest = ผู้ใช้ยืนยันรับเฉพาะรายการที่เหลือ ; server คำนวณใหม่และต้องตรงกับที่แสดงทุกรายการ */
+  const receive = (rest?: LateReceipt["rest"]) => {
+    setError(undefined);
+    startTransition(async () => {
+      const rows = rest ? { ids: rest.lines.map((l) => l.id), n: rest.n, amount: rest.amount } : seen;
+      const r = await send<ReceiptResult>("/api/fund/ar-transfer/receipt", { method: "POST", body: JSON.stringify({ action: "receive", ...target, ...rows, receipt_no: no, receipt_date: date }) });
+      if (!r.ok) {
+        setLate(r.late);
+        return setError(r.error);
+      }
+      const left = rest && late ? ` ยังรอออกใบเสร็จ ${formatCount(late.late.length)} รายการที่ยังรับไม่ได้` : "";
+      onDone(`ลงรับ ${formatCount(r.body.n)} รายการ ใบเสร็จ ${no.trim()} วันที่ ${formatThaiDate(date)} แล้ว${left}`);
+    });
+  };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        setError(undefined);
-        startTransition(async () => {
-          const r = await send<ReceiptResult>("/api/fund/ar-transfer/receipt", { method: "POST", body: JSON.stringify({ action: "receive", ...target, receipt_no: no, receipt_date: date }) });
-          if (!r.ok) return setError(r.error);
-          onDone(`ลงรับ ${formatCount(r.body.n)} รายการ ใบเสร็จ ${no.trim()} วันที่ ${formatThaiDate(date)} แล้ว`);
-        });
+        receive();
       }}
       className="flex flex-col gap-2 text-sm"
     >
@@ -208,17 +319,280 @@ function ReceiptForm({ min, target, onDone }: { min: string; target: Record<stri
       <div className="flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2">
           <span className="text-muted">เลขที่ใบเสร็จ</span>
-          <input required maxLength={MAX_RECEIPT_NO} value={no} onChange={(e) => setNo(e.target.value)} className={`${FIELD} w-40 tabular-nums`} />
+          <input required maxLength={MAX_RECEIPT_NO} value={no} onChange={(e) => change(() => setNo(e.target.value))} className={`${FIELD} w-40 tabular-nums`} />
         </label>
-        <ThaiDatePicker label="วันที่ใบเสร็จ" value={date} onChange={setDate} min={min} max={today} stepper={false} />
-        <button type="submit" disabled={pending || !no.trim()} className={primary}>{pending ? "กำลังบันทึก…" : "ลงรับ"}</button>
+        <ThaiDatePicker label="วันที่ใบเสร็จ" value={date} onChange={(v) => change(() => setDate(v))} min={min} max={todayIso()} stepper={false} />
+        <button type="submit" disabled={pending || !!missing} aria-describedby={noteId} className={primary}>{pending ? "กำลังบันทึก…" : "ลงรับ"}</button>
+        <ReceiptNote id={noteId} no={no} date={date} missing={missing} />
+      </div>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {late && <LateRows late={late} pending={pending || !!missing} onReceive={() => receive(late.rest)} />}
+    </form>
+  );
+}
+
+/** PATCH ยกเลิกหรือนำแถวกลับมา พร้อมเหตุผล */
+const patchReason = <T,>(id: string, action: "cancel" | "restore", reason: string) =>
+  send<T>("/api/fund/ar-transfer", { method: "PATCH", body: JSON.stringify({ id, action, reason }) });
+
+/** ยอดที่เปลี่ยนตาม SMT ตอนนำกลับ ; "" = ไม่เปลี่ยน */
+function restoredText({ old, now, edited }: RestoreResult) {
+  if (old.smt_amount === now.smt_amount || now.smt_amount === null) return "";
+  const smt = `ยอดใน SMT เปลี่ยนจาก ${old.smt_amount === null ? "–" : formatBaht(old.smt_amount)} เป็น ${formatBaht(now.smt_amount)} บาท`;
+  const sign = old.smt_amount !== null && old.smt_amount < 0 !== now.smt_amount < 0 ? " เครื่องหมายยอดเปลี่ยน (รับเงิน/ถูกหักคืน)" : "";
+  return edited
+    ? ` ${smt}${sign} แต่ยังใช้ยอดที่การเงินแก้ไว้ ${formatBaht(now.amount)} บาท ตรวจและแก้ยอดให้ถูกต้องก่อนลงรับ`
+    : ` ${smt}${sign} รายการใช้ยอดใหม่แล้ว ตรวจกับใบเสร็จก่อนลงรับ`;
+}
+
+/** เฉพาะแถวรอออกใบเสร็จ: พับไว้ท้าย modal ห่างจากฟอร์มลงรับ เพราะเคยถูกกดแทนการยกเลิกใบเสร็จ */
+function ExcludeRow({ row, onDone }: { row: TransferRow; onDone: (msg: string) => void }) {
+  return (
+    <details className="border-t border-line pt-4 text-sm">
+      <summary className={`w-fit cursor-pointer rounded font-semibold ${focusRing}`}>ไม่นำรายการนี้มาลงบัญชี</summary>
+      <div className="mt-3 flex flex-col gap-3">
+        <p>ถ้าเลขที่หรือวันที่ใบเสร็จผิด ไม่ต้องใช้ส่วนนี้ ให้ลงรับด้วยเลขที่และวันที่ที่ถูกต้อง</p>
+        <ul className="list-disc space-y-1 pl-5 text-muted">
+          <li>เงิน {formatBaht(row.amount)} บาทจะไม่ลงบัญชีและใช้ตัดหนี้ไม่ได้ สถานะเปลี่ยนเป็น “{STATUS_LABEL.cancelled}”</li>
+          {row.source === "smt" && <li>ยอดของชุดโอน {row.batch} จะไม่ตรงกับ SMT</li>}
+          {row.source === "smt" && <li>ถ้าเป็นเงินของงวด UC ผู้ป่วยในหรือ REP อปท. จะตัดหนี้และปิดส่วนต่างของทั้งงวดหรือทั้ง REP ไม่ได้ จนกว่าจะนำรายการแบบนี้กลับมาครบทุกรายการ</li>}
+          {row.source === "smt" && <li>ดึงจาก SMT อีกครั้งจะไม่นำรายการนี้กลับมา</li>}
+          <li>นำกลับมาภายหลังได้ โดยกรองสถานะ “{STATUS_LABEL.cancelled}” ในตารางแล้วเปิดรายการนี้</li>
+        </ul>
+        <ReasonForm
+          label="เหตุผลที่ไม่นำรายการนี้มาลงบัญชี"
+          submitText="ยืนยันไม่นำรายการนี้มาลงบัญชี"
+          onSubmit={async (reason) => {
+            const r = await patchReason(row.id, "cancel", reason);
+            if (!r.ok) return r.error;
+            onDone(`ไม่นำรายการมาลงบัญชีแล้ว นำกลับมาได้จากรายการที่สถานะ “${STATUS_LABEL.cancelled}”`);
+            return null;
+          }}
+        />
+      </div>
+    </details>
+  );
+}
+
+/** เฉพาะแถวที่ยกเลิก รวมแถวที่ใบเสร็จเดิมอยู่ในงวดปิด เพราะกลับมาเป็นรอออกใบเสร็จที่ยังไม่ลงบัญชี */
+function RestoreRow({ row, onDone }: { row: TransferRow; onDone: (msg: string) => void }) {
+  return (
+    <section className="flex flex-col gap-3 border-t border-line pt-4 text-sm">
+      <h3 className="font-semibold">นำกลับมาเป็น{STATUS_LABEL.pending}</h3>
+      <ul className="list-disc space-y-1 pl-5 text-muted">
+        <li>เงินจะยังไม่ลงบัญชีและใช้ตัดหนี้ไม่ได้จนกว่าจะลงรับใหม่</li>
+        {row.receipt_date && (
+          <li>
+            ใบเสร็จเดิม {row.receipt_no ?? "ไม่มีเลขที่"} วันที่ {formatThaiDate(row.receipt_date)} จะเก็บไว้ในประวัติเท่านั้น ต้องลงรับใหม่แม้ใช้ใบเสร็จเดิม
+          </li>
+        )}
+        {row.source === "smt" && <li>ระบบตรวจกับ SMT ก่อน (อาจรอถึง 20 วินาที) ถ้าไม่พบรายการเดิม มีรายการซ้ำ ยังไม่โอน หรือยอดเป็น 0 จะไม่นำกลับมา ถ้ายอดเปลี่ยน {row.edited ? "จะปรับเฉพาะยอดจาก SMT และคงยอดที่แก้ไว้" : "จะใช้ยอดใหม่จาก SMT"}</li>}
+        {row.source === "smt" && !row.updated_by && <li>หลังนำกลับมาให้กดดึงจาก SMT ก่อนลงรับ เพื่อใช้บัญชีที่จับคู่ล่าสุด</li>}
+        {row.source === "manual" && <li>รายการที่เพิ่มเองตรวจกับ SMT ไม่ได้ ให้ตรวจเอกสารก่อนว่าเงินนี้ยังไม่ได้ลงไว้ในรายการอื่น</li>}
+        <li>ถ้าเคยเพิ่มรายการเองแทนรายการนี้ ให้เลือกไม่นำรายการที่เพิ่มแทนมาลงบัญชีก่อน ไม่อย่างนั้นยอดจะซ้ำ</li>
+      </ul>
+      <ReasonForm
+        safe
+        label="เหตุผลที่นำกลับมา"
+        submitText={`นำกลับมาเป็น${STATUS_LABEL.pending}`}
+        onSubmit={async (reason) => {
+          const r = await patchReason<RestoreResult>(row.id, "restore", reason);
+          if (!r.ok) return r.error;
+          onDone(`นำรายการกลับมาแล้ว ต้องลงรับใหม่ที่รายการ${STATUS_LABEL.pending}${r.body.cleared ? " และล้างการยืนยันว่ารายการนี้ถูกแทนแล้ว" : ""}${restoredText(r.body)}`);
+          return null;
+        }}
+      />
+    </section>
+  );
+}
+
+/** การยกเลิกที่นำกลับแล้วทุกครั้ง เก่าไปใหม่ */
+function CancelHistory({ items }: { items: CancelRecord[] }) {
+  return (
+    <section className="flex flex-col gap-2 border-t border-line pt-4 text-sm">
+      <h3 className="font-semibold">ประวัติการยกเลิกและนำกลับมา</h3>
+      <ol className="list-decimal space-y-2 pl-5 break-words tabular-nums">
+        {items.map((h) => (
+          <li key={h.restored_at}>
+            <p>ยกเลิกโดย {by(h.cancelled_by, h.cancelled_at)} <span className="text-muted">เหตุผล: {h.cancel_reason}</span></p>
+            {h.receipt_date && (
+              <p>ใบเสร็จตอนยกเลิก {h.receipt_no ?? "ไม่มีเลขที่"} วันที่ {formatThaiDate(h.receipt_date)} <span className="text-muted">ลงรับโดย {by(h.received_by, h.received_at)}</span></p>
+            )}
+            <p>นำกลับมาโดย {by(h.restored_by, h.restored_at)} <span className="text-muted">เหตุผล: {h.restore_reason}</span></p>
+            {h.new_smt_amount != null && h.new_smt_amount !== h.smt_amount && (
+              <p>ยอดใน SMT {h.smt_amount == null ? "–" : formatBaht(h.smt_amount)} → {formatBaht(h.new_smt_amount)} บาท</p>
+            )}
+            {h.amount != null && h.new_amount != null && h.new_amount !== h.amount && (
+              <p>ยอดที่ใช้ {formatBaht(h.amount)} → {formatBaht(h.new_amount)} บาท</p>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** การยืนยันว่าถูกแทนที่ล้างหรือเปลี่ยนแล้ว เก่าไปใหม่ */
+function ReplaceHistory({ items }: { items: ReplaceRecord[] }) {
+  return (
+    <section className="flex flex-col gap-2 border-t border-line pt-4 text-sm">
+      <h3 className="font-semibold">ประวัติการยืนยันว่าถูกแทน</h3>
+      <ol className="list-decimal space-y-2 pl-5 break-words tabular-nums">
+        {items.map((h) => (
+          <li key={`${h.replaced_at}|${h.cleared_at}`}>
+            <p>ยืนยันว่าถูกแทนด้วยรายการ #{h.replacement_id} โดย {by(h.replaced_by, h.replaced_at)} <span className="text-muted">เหตุผล: {h.replace_reason}</span></p>
+            <p>ล้างโดย {by(h.cleared_by, h.cleared_at)} <span className="text-muted">เหตุผล: {h.clear_reason}</span></p>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** active ดูแถวสุดท้ายของสาย ไม่ใช่แถวที่มาแทนโดยตรง ซึ่งอาจถูกแทนต่อไปอีก */
+function ReplacementInfo({ r }: { r: Replacement }) {
+  return (
+    <section className="flex flex-col gap-2 border-t border-line pt-4 text-sm tabular-nums">
+      <h3 className="font-semibold">ยืนยันว่าถูกแทนแล้ว</h3>
+      <p>รายการที่มาแทน #{r.id} ชุด {r.batch} โอน {formatThaiDate(r.transfer_date)} ยอด {formatBaht(r.amount)} บาท</p>
+      <p>ยืนยันโดย {by(r.replaced_by, r.replaced_at)} <span className="text-muted">เหตุผล: {r.replace_reason}</span></p>
+      <p className={r.active ? "text-muted" : "text-warning"}>
+        {r.active
+          ? "การตัดหนี้ไม่นับรายการนี้ เพราะรายการที่มาแทน หรือรายการล่าสุดที่แทนต่อกันมา ยังใช้อยู่"
+          : "การตัดหนี้กลับมานับรายการนี้ เพราะรายการล่าสุดที่มาแทนถูกเลือกไม่นำมาลงบัญชี"}
+      </p>
+    </section>
+  );
+}
+
+const replaceUrl = "/api/fund/ar-transfer/replace";
+/** ฟอร์มของ admin: เลือกรายการที่มาแทน + เหตุผล แล้วเทียบยอดก่อนยืนยันอีกครั้ง ; server ตรวจกับ SMT สด */
+function ReplaceForm({ row, onDone }: { row: TransferRow; onDone: (msg: string) => void }) {
+  const { data, error: loadError, retry } = useJson<ReplaceCandidate[]>(`${replaceUrl}?${new URLSearchParams({ id: row.id })}`);
+  const [pick, setPick] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string>();
+  if (loadError) return <Notice title={`โหลดรายการที่อาจมาแทนไม่สำเร็จ: ${loadError}`} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />;
+  if (!data) return <Skeleton rows={2} />;
+  if (!data.length) return <p className="text-muted">ไม่พบรายการที่ใช้แทนได้ ให้ดึงจาก SMT ก่อน ถ้ายังไม่พบ ให้หัวหน้าการเงินและทีมพัฒนาตรวจ ห้ามเพิ่มรายการเองแทน</p>;
+  const chosen = data.find((c) => c.id === pick);
+  const oldAmount = row.smt_amount ?? row.amount;
+  const diff = chosen ? Math.round((chosen.amount - oldAmount) * 100) / 100 : 0;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!chosen) return;
+    setError(undefined);
+    if (!confirming) return setConfirming(true);
+    startTransition(async () => {
+      const r = await send(replaceUrl, { method: "POST", body: JSON.stringify({ id: row.id, replacement_id: chosen.id, reason, old_amount: oldAmount, new_amount: chosen.amount }) });
+      if (r.ok) return onDone(`ยืนยันแล้วว่ารายการนี้ถูกแทนด้วยรายการ #${chosen.id}`);
+      setConfirming(false);
+      setError(r.error);
+    });
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-3">
+      <fieldset disabled={confirming} className="flex flex-col gap-2">
+        <legend className="mb-1 text-muted">รายการที่มาแทน</legend>
+        {data.map((c) => (
+          <label key={c.id} className="flex items-start gap-2 tabular-nums">
+            <input type="radio" name="replacement" required checked={pick === c.id} onChange={() => setPick(c.id)} className={`mt-0.5 size-4 accent-accent ${focusRing}`} />
+            <span>
+              #{c.id} ชุด {c.batch} โอน {formatThaiDate(c.transfer_date)} · <span className="font-semibold">{formatBaht(c.amount)}</span> บาท
+              <span className="block text-muted">{c.receipt_date ? `ใบเสร็จ ${c.receipt_no ?? "ไม่มีเลขที่"} วันที่ ${formatThaiDate(c.receipt_date)}` : STATUS_LABEL.pending}</span>
+            </span>
+          </label>
+        ))}
+        <label className="mt-1 flex flex-col gap-1">
+          <span className="text-muted">เหตุผลที่ยืนยัน</span>
+          <input required maxLength={MAX_NOTE} value={reason} onChange={(e) => setReason(e.target.value)} className={FIELD} />
+        </label>
+      </fieldset>
+      {confirming && chosen && (
+        <div role="alert" className="flex flex-col gap-2">
+          <Facts>
+            <Fact label="ยอดเดิมจาก SMT (บาท)">{formatBaht(oldAmount)}</Fact>
+            <Fact label={`ยอดของรายการ #${chosen.id} (บาท)`}>{formatBaht(chosen.amount)}</Fact>
+            <Fact label="ผลต่าง (บาท)"><span className={diff ? "font-semibold text-danger" : undefined}>{formatBaht(diff)}</span></Fact>
+          </Facts>
+          {diff !== 0 && <p className="text-danger">ยอดไม่เท่ากัน ตรวจเอกสารการโอนก่อนว่าเป็นเงินก้อนเดียวกัน</p>}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-3">
+        {confirming && <button type="button" disabled={pending} onClick={() => setConfirming(false)} className={btn}>กลับไปแก้</button>}
+        <button type="submit" disabled={pending || !chosen || !reason.trim()} className={primary}>
+          {pending ? "กำลังตรวจกับ SMT…" : confirming ? `ยืนยันว่าถูกแทนด้วยรายการ #${pick}` : "ตรวจยอดก่อนยืนยัน"}
+        </button>
       </div>
       {error && <p role="alert" className="text-danger">{error}</p>}
     </form>
   );
 }
 
-function Detail({ row, accounts, closedThrough, onDone }: { row: TransferRow; accounts: AccountOption[]; closedThrough: string | null; onDone: (msg: string) => void }) {
+/** เฉพาะ admin (server ตรวจสิทธิซ้ำ) ; พับไว้เพราะใช้เฉพาะเมื่อคีย์เดิมหายจาก SMT */
+function ReplaceAdmin({ row, onDone }: { row: TransferRow; onDone: (msg: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const r = row.replacement;
+  return (
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="border-t border-line pt-4 text-sm">
+      <summary className={`w-fit cursor-pointer rounded font-semibold ${focusRing}`}>{r ? "เปลี่ยนหรือยกเลิกการยืนยัน" : "ยืนยันว่ารายการนี้ถูกแทน"}</summary>
+      {open && (
+        <div className="mt-3 flex flex-col gap-4">
+          <ul className="list-disc space-y-1 pl-5 text-muted">
+            <li>ใช้เมื่อรายการเดิมหายจาก SMT และมีรายการใหม่มาแทน ถ้ายังมีใน SMT ให้นำรายการกลับมา ถ้าไม่ลงบัญชีด้วยเหตุอื่น ให้ตรวจกับการเงิน</li>
+            <li>รายการที่มาแทนต้องมีแหล่งเงิน เลขที่เอกสาร และกองทุนเดียวกัน ต้องมีใน SMT เพียงรายการเดียว โอนแล้ว ยอดตรงกับ SMT และยังไม่แทนรายการอื่น</li>
+            <li>รายการที่มาแทนต้องถูกนำเข้าหลังครั้งสุดท้ายที่ระบบพบรายการเดิม ถ้า SMT เคยแสดงทั้งสองรายการพร้อมกัน ระบบจะไม่ให้ยืนยัน ให้หัวหน้าการเงินและทีมพัฒนาตรวจ</li>
+            <li>ระบบจะตรวจกับ SMT ก่อนบันทึก (อาจรอถึง 20 วินาที) ถ้าดึงไม่ได้หรือข้อมูลไม่ครบ จะยืนยันไม่ได้</li>
+            <li>ถ้าพบรายการเดิมใน SMT อีก ระบบจะล้างการยืนยัน และการตัดหนี้จะกลับมานับรายการนี้</li>
+          </ul>
+          <ReplaceForm row={row} onDone={onDone} />
+          {r && (
+            <div className="border-t border-line pt-4">
+              <ReasonForm
+                label="เหตุผลที่ยกเลิกการยืนยัน"
+                submitText="ยกเลิกการยืนยัน"
+                onSubmit={async (reason) => {
+                  const res = await send(replaceUrl, { method: "DELETE", body: JSON.stringify({ id: row.id, replacement_id: r.id, reason }) });
+                  if (!res.ok) return res.error;
+                  onDone("ยกเลิกการยืนยันแล้ว การตัดหนี้กลับมานับรายการนี้");
+                  return null;
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** การยกเลิกการรับทุกครั้ง เก่าไปใหม่ */
+function UnreceiveHistory({ items }: { items: UnreceiveRecord[] }) {
+  return (
+    <section className="flex flex-col gap-2 border-t border-line pt-4 text-sm">
+      <h3 className="font-semibold">ประวัติการยกเลิกการรับ</h3>
+      <ol className="list-decimal space-y-2 pl-5 break-words tabular-nums">
+        {items.map((h) => (
+          <li key={h.unreceived_at}>
+            {h.receipt_date ? (
+              <p>ใบเสร็จ {h.receipt_no ?? "ไม่มีเลขที่"} วันที่ {formatThaiDate(h.receipt_date)} <span className="text-muted">ลงรับโดย {by(h.received_by ?? null, h.received_at ?? null)}</span></p>
+            ) : (
+              <p className="text-muted">ไม่มีข้อมูลใบเสร็จ เพราะยกเลิกก่อนระบบเริ่มเก็บประวัติ</p>
+            )}
+            <p>ยกเลิกการรับโดย {by(h.unreceived_by, h.unreceived_at)} <span className="text-muted">เหตุผล: {h.unreceive_reason}</span></p>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** onStale = แถวเปลี่ยนหลังเปิดฟอร์มแก้: แสดงเหตุและโหลดค่าใหม่ (ปิด modal) */
+function Detail({ row, accounts, closedThrough, admin, onDone, onStale }: {
+  row: TransferRow; accounts: AccountOption[]; closedThrough: string | null; admin: boolean; onDone: (msg: string) => void; onStale: (error: string) => void;
+}) {
   // แถวรอออกใบเสร็จยังไม่ลงบัญชี แก้ได้เสมอ ; แถวที่รับแล้วดูงวดของวันที่ใบเสร็จ (server ตรวจซ้ำรวมการใช้ตัดหนี้เหมาจ่าย)
   const locked = !!row.receipt_date && closedIn(row.receipt_date, closedThrough);
   return (
@@ -226,7 +600,7 @@ function Detail({ row, accounts, closedThrough, onDone }: { row: TransferRow; ac
       <Facts>
         <Fact label="จำนวนเงิน (บาท)"><span className="font-semibold"><Amount row={row} /></span></Fact>
         <Fact label="ยอดจาก SMT (บาท)"><Money value={row.smt_amount} /></Fact>
-        <Fact label="บัญชี (เครดิต)"><Account code={row.account_code} name={row.account_name} stm={row.stm} /></Fact>
+        <Fact label="บัญชี (เครดิต)"><Account code={row.account_code} name={row.account_name} stm={row.stm} refNo={row.ref_doc_no} /></Fact>
         <Fact label="กองทุน">{row.fund_name}</Fact>
         <Fact label="งบปี">{row.budget_year}</Fact>
         <Fact label="ที่มา">{SOURCE_LABEL[row.source]}</Fact>
@@ -235,71 +609,72 @@ function Detail({ row, accounts, closedThrough, onDone }: { row: TransferRow; ac
         <Fact label="เลขที่ใบเสร็จ">{row.receipt_no}</Fact>
         <Fact label="วันที่ใบเสร็จ">{row.receipt_date && formatThaiDate(row.receipt_date)}</Fact>
         <Fact label="ลงรับโดย">{by(row.received_by, row.received_at)}</Fact>
-        {row.unreceived_by && <Fact label="ยกเลิกการรับล่าสุดโดย">{by(row.unreceived_by, row.unreceived_at)}</Fact>}
-        {row.unreceived_by && <Fact label="เหตุผลที่ยกเลิกการรับ">{row.unreceive_reason}</Fact>}
+        {/* มีประวัติแล้ว ครั้งล่าสุดอยู่ในประวัติ */}
+        {row.unreceived_by && !row.unreceive_history.length && <Fact label="ยกเลิกการรับล่าสุดโดย">{by(row.unreceived_by, row.unreceived_at)}</Fact>}
+        {row.unreceived_by && !row.unreceive_history.length && <Fact label="เหตุผลที่ยกเลิกการรับ">{row.unreceive_reason}</Fact>}
         <Fact label="หมายเหตุ">{row.note}</Fact>
         <Fact label={row.source === "smt" ? "นำเข้าโดย" : "เพิ่มโดย"}>{by(row.created_by, row.created_at)}</Fact>
         <Fact label="แก้ล่าสุดโดย">{by(row.updated_by, row.updated_at)}</Fact>
-        {row.status === "cancelled" && <Fact label="ยกเลิกโดย">{by(row.cancelled_by, row.cancelled_at)}</Fact>}
-        {row.status === "cancelled" && <Fact label="เหตุผลที่ยกเลิก">{row.cancel_reason}</Fact>}
+        {row.status === "cancelled" && <Fact label="ยกเลิกรายการโดย">{by(row.cancelled_by, row.cancelled_at)}</Fact>}
+        {row.status === "cancelled" && <Fact label="เหตุผลที่ยกเลิกรายการ">{row.cancel_reason}</Fact>}
       </Facts>
-      {row.status !== "cancelled" &&
-        (locked ? (
-          <p className="text-sm text-muted">งวดของวันที่ใบเสร็จนี้ปิดแล้ว แก้หรือยกเลิกไม่ได้</p>
-        ) : (
-          <>
-            {row.status === "pending" ? (
-              <section className="flex flex-col gap-2 border-t border-line pt-4">
-                <h3 className="text-sm font-semibold">ลงรับรายการนี้</h3>
-                <ReceiptForm min={row.transfer_date} target={{ id: row.id }} onDone={onDone} />
-              </section>
-            ) : (
-              <section className="flex flex-col gap-2 border-t border-line pt-4">
-                <h3 className="text-sm font-semibold">ยกเลิกการรับ</h3>
-                <ReasonForm
-                  label="เหตุผลที่ยกเลิกการรับ"
-                  submitText="ยกเลิกการรับ"
-                  onSubmit={async (reason) => {
-                    const r = await send("/api/fund/ar-transfer/receipt", { method: "POST", body: JSON.stringify({ action: "unreceive", id: row.id, reason }) });
-                    if (!r.ok) return r.error;
-                    onDone("ยกเลิกการรับแล้ว รายการกลับเป็นรอออกใบเสร็จ");
-                    return null;
-                  }}
-                />
-              </section>
-            )}
+      {row.unreceive_history.length > 0 && <UnreceiveHistory items={row.unreceive_history} />}
+      {row.cancel_history.length > 0 && <CancelHistory items={row.cancel_history} />}
+      {row.replacement && <ReplacementInfo r={row.replacement} />}
+      {row.replace_history.length > 0 && <ReplaceHistory items={row.replace_history} />}
+      {row.status === "cancelled" ? (
+        <>
+          <RestoreRow row={row} onDone={onDone} />
+          {admin && row.source === "smt" && <ReplaceAdmin row={row} onDone={onDone} />}
+        </>
+      ) : locked ? (
+        <p className="text-sm text-muted">ตอนโหลดหน้านี้ งวดของวันที่ใบเสร็จปิดแล้ว จึงแก้หรือยกเลิกการรับไม่ได้ ถ้าเพิ่งเปิดงวดให้โหลดหน้าใหม่</p>
+      ) : (
+        <>
+          {row.status === "pending" ? (
             <section className="flex flex-col gap-2 border-t border-line pt-4">
-              <h3 className="text-sm font-semibold">แก้รายการ</h3>
-              <TransferForm
-                id={`transfer-${row.id}`}
-                initial={{ transfer_date: row.transfer_date, ref_doc_no: "", account_code: row.account_code, amount: String(row.amount), note: row.note ?? "", receipt_no: "", receipt_date: "" }}
-                accounts={accounts}
-                withRef={false}
-                submitText="บันทึกการแก้ไข"
-                onSubmit={async (d) => {
-                  const r = await send("/api/fund/ar-transfer", { method: "PATCH", body: JSON.stringify({ id: row.id, action: "edit", ...payload(d) }) });
-                  if (!r.ok) return r.error;
-                  onDone("บันทึกการแก้ไขแล้ว");
-                  return null;
-                }}
-              />
-              {row.source === "smt" && <p className="text-xs text-muted">นำเข้าจาก SMT ครั้งถัดไปจะไม่ทับรายการที่แก้แล้ว</p>}
+              <h3 className="text-sm font-semibold">ลงรับรายการนี้</h3>
+              <ReceiptForm min={row.transfer_date} target={{ id: row.id }} seen={{ n: 1, amount: row.amount }} onDone={onDone} />
             </section>
+          ) : (
             <section className="flex flex-col gap-2 border-t border-line pt-4">
-              <h3 className="text-sm font-semibold">ยกเลิกรายการ</h3>
+              <h3 className="text-sm font-semibold">ยกเลิกการรับรายการนี้</h3>
               <ReasonForm
-                label="เหตุผลที่ยกเลิก"
-                submitText="ยกเลิกรายการ"
+                label="เหตุผลที่ยกเลิกการรับ"
+                submitText="ยกเลิกการรับรายการนี้"
                 onSubmit={async (reason) => {
-                  const r = await send("/api/fund/ar-transfer", { method: "PATCH", body: JSON.stringify({ id: row.id, action: "cancel", reason }) });
+                  const r = await send("/api/fund/ar-transfer/receipt", { method: "POST", body: JSON.stringify({ action: "unreceive", id: row.id, reason }) });
                   if (!r.ok) return r.error;
-                  onDone("ยกเลิกรายการแล้ว");
+                  onDone("ยกเลิกการรับแล้ว รายการกลับเป็นรอออกใบเสร็จ");
                   return null;
                 }}
               />
             </section>
-          </>
-        ))}
+          )}
+          {/* ใบเสร็จที่มีรายการเดียวใช้ฟอร์มยกเลิกการรับรายการนี้ */}
+          {row.receipt_batch && row.receipt_batch.n > 1 && <UnreceiveBatch b={row.receipt_batch} onDone={onDone} />}
+          <section className="flex flex-col gap-2 border-t border-line pt-4">
+            <h3 className="text-sm font-semibold">แก้รายการ</h3>
+            <TransferForm
+              id={`transfer-${row.id}`}
+              initial={{ transfer_date: row.transfer_date, ref_doc_no: "", account_code: row.account_code, amount: String(row.amount), note: row.note ?? "", receipt_no: "", receipt_date: "" }}
+              accounts={accounts}
+              withRef={false}
+              submitText="บันทึกการแก้ไข"
+              onSubmit={async (d) => {
+                const original: EditOriginal = { transfer_date: row.transfer_date, account_code: row.account_code, amount: row.amount, note: row.note, receipt_no: row.receipt_no, receipt_date: row.receipt_date };
+                const r = await send("/api/fund/ar-transfer", { method: "PATCH", body: JSON.stringify({ id: row.id, action: "edit", ...payload(d), original }) });
+                if (r.ok) onDone("บันทึกการแก้ไขแล้ว");
+                else if (r.stale) onStale(r.error);
+                else return r.error;
+                return null;
+              }}
+            />
+            {row.source === "smt" && <p className="text-xs text-muted">ถ้าแก้ยอด บัญชี หรือวันที่โอน การดึงจาก SMT จะไม่ทับรายการนี้ และการลงรับจะใช้บัญชีที่แก้ไว้ ถ้าแก้แค่หมายเหตุ ระบบยังใช้ยอดและบัญชีล่าสุด{row.status === "received" && " ถ้าใบเสร็จของชุดนี้ส่งออกเข้า GL แล้ว จะแก้ได้แค่หมายเหตุ"}</p>}
+          </section>
+          {row.status === "pending" && <ExcludeRow row={row} onDone={onDone} />}
+        </>
+      )}
     </div>
   );
 }
@@ -445,7 +820,7 @@ function PendingReceipts({ data, onDone }: { data: ArTransferSummary; onDone: (m
                     <tr key={l.id} className="border-t border-line align-top">
                       <td className={TD}>{l.ref_doc_no || dash}</td>
                       <td className={TD}>{l.fund_name || dash}</td>
-                      <td className={TD}><Account code={l.account_code} name={byCode.get(l.account_code)?.name} stm={byCode.get(l.account_code)?.stm} /></td>
+                      <td className={TD}><Account code={l.account_code} name={byCode.get(l.account_code)?.name} stm={byCode.get(l.account_code)?.stm} refNo={l.ref_doc_no} /></td>
                       <td className={`${TD} ${num}`}>{formatBaht(l.amount)}</td>
                     </tr>
                   ))}
@@ -458,6 +833,7 @@ function PendingReceipts({ data, onDone }: { data: ArTransferSummary; onDone: (m
                 key={open.key}
                 min={open.transfer_date}
                 target={open.batch ? { transfer_date: open.transfer_date, batch: open.batch } : { id: open.lines[0].id }}
+                seen={{ n: open.n, amount: open.amount }}
                 onDone={(msg) => {
                   setOpenKey(undefined);
                   onDone(msg);
@@ -521,7 +897,7 @@ function FundDetailBody({ group, fy, accounts }: { group: FundMapRow[]; fy: numb
           </Fact>
         ))}
       </Facts>
-      {prior && <p className="text-sm text-muted">รายการงบปีก่อนวันโอนลงบัญชี {PRIOR_YEAR_ACCOUNT.code} เมื่อนำเข้า ไม่ใช่บัญชีที่จับคู่</p>}
+      {prior && <p className="text-sm text-muted">รายการที่มีป้าย “ปีก่อน” ลงบัญชี {PRIOR_YEAR_ACCOUNT.code} เมื่อนำเข้า ไม่ใช่บัญชีที่จับคู่</p>}
       {d.lines.length === 0 ? (
         <Notice title={`ไม่มีรายการโอนของกองทุนนี้ในปีงบ ${d.fy}`} />
       ) : (
@@ -553,7 +929,7 @@ function FundDetailBody({ group, fy, accounts }: { group: FundMapRow[]; fy: numb
                   <td className={`${TD} whitespace-nowrap tabular-nums`}>
                     {l.budget_year ?? dash}
                     {l.prior_year && (
-                      <span title={`ลงบัญชี ${PRIOR_YEAR_ACCOUNT.code} เมื่อนำเข้า`} className="ml-1.5 rounded border border-warning-line bg-warning-soft px-1 text-xs text-warning">งบปีก่อน</span>
+                      <span title={`ลงบัญชี ${PRIOR_YEAR_ACCOUNT.code} เมื่อนำเข้า`} className="ml-1.5 rounded border border-warning-line bg-warning-soft px-1 text-xs text-warning">ปีก่อน</span>
                     )}
                     <span className="block text-grid-sub text-subtle">{l.mou_grp_code}</span>
                   </td>
@@ -722,6 +1098,16 @@ function ImportSummary({ r }: { r: ImportResult }) {
           </span>
         ))}
       </p>
+      {r.cleared.length > 0 && (
+        <div className="text-warning">
+          <p>พบรายการเดิมใน SMT อีกครั้ง {formatCount(r.cleared.length)} รายการ ระบบล้างการยืนยันว่าถูกแทนแล้ว และการตัดหนี้กลับมานับรายการเหล่านี้</p>
+          <ul className="list-disc pl-5 break-words">
+            {r.cleared.map((c) => (
+              <li key={c.id}>#{c.id} {[c.ref_doc_no, c.fund_name].filter(Boolean).join(" · ")}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {r.unmapped.length > 0 && (
         <ul className="text-muted tabular-nums">
           {r.unmapped.map((u) => (
@@ -736,6 +1122,9 @@ function ImportSummary({ r }: { r: ImportResult }) {
 }
 
 /* ---------- หน้า ---------- */
+
+/** ข้อความอยู่บนสุดของหน้า แต่ผู้ใช้อาจเลื่อนลงไปที่ตารางแล้ว (ฟังก์ชันคงที่ จึงเลื่อนเฉพาะตอนข้อความขึ้นมา) */
+const showAlert = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
 
 export function ArTransfer() {
   usePersistedFilter("fund/ar-transfer", FILTER_KEYS);
@@ -755,8 +1144,8 @@ export function ArTransfer() {
     meta.retry();
     setGridKey((k) => k + 1); // remount ให้ตารางโหลดใหม่ (ปิด modal รายละเอียดด้วย)
   };
-  const done = (text: string) => {
-    setMessage({ fy: fyValue, ok: true, node: text });
+  const done = (text: string, ok = true) => {
+    setMessage({ fy: fyValue, ok, node: text });
     refresh();
   };
   const runImport = () =>
@@ -793,14 +1182,14 @@ export function ArTransfer() {
       </div>
 
       {message?.fy === fyValue &&
-        (message.ok ? message.node : <p role="alert" className="text-sm text-danger">{message.node}</p>)}
+        (message.ok ? message.node : <p ref={showAlert} role="alert" className="text-sm text-danger">{message.node}</p>)}
 
       {adding && d && (
         <section className="flex flex-col gap-2 rounded-lg border border-line p-4">
           <h2 className="text-title">เพิ่มรายการเอง</h2>
           <TransferForm
             id="transfer-new"
-            initial={{ transfer_date: todayIso(), ref_doc_no: "", account_code: "", amount: "", note: "", receipt_no: "", receipt_date: todayIso() }}
+            initial={{ transfer_date: "", ref_doc_no: "", account_code: "", amount: "", note: "", receipt_no: "", receipt_date: "" }}
             accounts={d.accounts}
             withRef
             submitText="เพิ่มรายการ"
@@ -836,7 +1225,7 @@ export function ArTransfer() {
               filterKeys={FILTER_KEYS}
               columns={COLUMNS}
               getRowId={(r) => r.id}
-              renderDetail={(r) => <Detail row={r} accounts={d.accounts} closedThrough={d.closed_through} onDone={done} />}
+              renderDetail={(r) => <Detail row={r} accounts={d.accounts} closedThrough={d.closed_through} admin={d.admin} onDone={done} onStale={(error) => done(error, false)} />}
               detailTitle={(r) => (
                 <>
                   {r.ref_doc_no || "รายการโอน"} <span className="font-normal text-muted">{formatThaiDate(r.transfer_date)}</span>

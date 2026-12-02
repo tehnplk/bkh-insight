@@ -8,9 +8,12 @@
 //   ส่วนต่างตามเพดาน/สัดส่วนของกติกาบัญชี (kind diff ของ source rcpt_debt/ipt): ลบ Dr ส่วนต่างที่สูงกว่าข้อตกลง / Cr ลูกหนี้ ; บวก (ยกเลิก/กลับรายการ) กลับข้างในบัญชีเดียวกัน
 //   เงินโอนที่ได้รับ (kind transfer จาก ar_transfer ไม่ใช่ ar_ledger ; amount ส่งมาติดลบ = รับ): Dr เงินฝากธนาคาร / Cr account_code (รายได้เมื่อขึ้นต้น 4, ทุนเมื่อขึ้นต้น 3 เช่น PRIOR_YEAR_ACCOUNT ของงบปีก่อน) ; บวก (ถูกหักคืน) กลับข้าง
 //     ยกเว้นบัญชีลูกหนี้ที่ settles_by_stm: ไม่ลงบัญชี เพราะเงินก้อนเดียวกันลง Dr เงินฝาก / Cr ลูกหนี้ แล้วตอนตัดรายตัวด้วย STM (ตาม GL ของการเงิน)
+//     เงินเรียกคืน UC IP ปีงบเดียวกัน (RECALL_ACCOUNT) เป็นชนิด diff_under รวมแถวเดียวกับส่วนต่างของ .202 ในงบทดลอง
 //   ส่วนต่างตอนรับเงิน (diff ของ stm/manual) ของหนี้ที่บริการปีงบก่อนปีงบที่ลงบัญชี (prior_year จาก SQL): บัญชีคู่ PRIOR_DIFF_ACCOUNT ทั้งสองทิศ
 //     ตาม GL (GL เคยลง Dr 3102010102.103 ฝั่งขาดหนึ่งใบ เราใช้ .102 อย่างเดียว) ชนิด equity ยกมาข้ามปีงบ ไม่ปิด 1 ต.ค.
-import { PRIOR_YEAR_ACCOUNT } from "../ar-transfer/transfer";
+//   ส่วนปรับลดค่าแรงที่ สปสช. หักทั้งไฟล์ STM UC IP (kind deduction จาก ar_settle_batch ไม่ใช่ ar_ledger ; amount บวก = ถูกหัก): Dr LABOR_ACCOUNT / Cr เงินฝากธนาคาร
+//     เพราะรับชำระรายตัวลงเงินฝากตามยอดก่อนหัก แต่เงินเข้าจริงหลังหัก ; ไม่กระทบลูกหนี้รายตัว ชนิด diff_under ปิดทุก 1 ต.ค.
+import { PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT } from "../ar-transfer/transfer";
 
 /** ยอดรวมของ ar_ledger ต่อ (บัญชี, kind, เครื่องหมาย) พร้อมบัญชีคู่จาก ar_account */
 export type JournalGroup = {
@@ -42,10 +45,12 @@ export type JournalLine = {
 export const CASH_NAME = "เงินฝากธนาคาร";
 /** ส่วนต่างของหนี้ปีงบก่อนที่รับเงิน/ปิดส่วนต่างในปีงบนี้ */
 export const PRIOR_DIFF_ACCOUNT = { code: "3102010102.102", name: "ผลสะสมจากการแก้ไขข้อผิดพลาด - รายได้" } as const;
+/** ส่วนปรับลดค่าแรงที่หักจากเงินโอน STM UC IP (ระดับไฟล์) */
+export const LABOR_ACCOUNT = { code: "4301020105.265", name: "ส่วนปรับลดค่าแรง IP" } as const;
 /** เงินรับล่วงหน้าบัตรประกันสุขภาพต่างด้าว (บัญชีงบดุล ไม่ปิดสิ้นปีงบ) */
 export const POOL_ACCOUNT = { code: "2103010103.502", name: "รายได้ค่ารักษาแรงงานต่างด้าวรับล่วงหน้า" } as const;
 const CAP_SHORT_NAME = "ส่วนต่างค่ารักษาที่สูงกว่าเหมาจ่ายรายหัว";
-const KIND_TEXT: Record<string, string> = { set: "ตั้งหนี้", adjust: "ปรับปรุง", cancel: "ยกเลิก", reverse: "กลับรายการ", settle: "รับชำระ", diff: "ส่วนต่าง", transfer: "รับเงินโอน" };
+const KIND_TEXT: Record<string, string> = { set: "ตั้งหนี้", adjust: "ปรับปรุง", cancel: "ยกเลิก", reverse: "กลับรายการ", settle: "รับชำระ", deduction: "ปรับลดค่าแรง", diff: "ส่วนต่าง", transfer: "รับเงินโอน" };
 
 export function journalLines(groups: JournalGroup[]): JournalLine[] {
   const out = new Map<string, JournalLine>();
@@ -56,11 +61,15 @@ export function journalLines(groups: JournalGroup[]): JournalLine[] {
     const ar: { type: AccountType; code: string | null; name: string } = transfer
       ? g.account_code?.startsWith("3")
         ? { type: "equity", code: g.account_code, name: g.account_name ?? PRIOR_YEAR_ACCOUNT.name } // บัญชีทุนของเงินโอนมีแค่ PRIOR_YEAR_ACCOUNT (ไม่อยู่ใน ar_account)
+        : g.account_code === RECALL_ACCOUNT.code
+        ? { type: "diff_under", ...RECALL_ACCOUNT }
         : { type: g.account_code?.startsWith("4") ? "revenue" : "ar", code: g.account_code, name: g.account_name ?? "รายได้" }
-      : { type: "ar", code: g.account_code, name: g.account_name ?? "ลูกหนี้ไม่ระบุบัญชี" };
+      : g.kind === "deduction"
+        ? { type: "diff_under", ...LABOR_ACCOUNT }
+        : { type: "ar", code: g.account_code, name: g.account_name ?? "ลูกหนี้ไม่ระบุบัญชี" };
     let other: { type: AccountType; code: string | null; name: string };
     const cap = g.source === "capitation";
-    if (transfer) other = { type: "cash", code: null, name: CASH_NAME };
+    if (transfer || g.kind === "deduction") other = { type: "cash", code: null, name: CASH_NAME };
     else if (cap && g.kind === "settle") other = { type: "revenue", code: g.clear_code ?? null, name: "รายได้" };
     else if (cap && g.kind === "diff") other = { type: "diff_under", code: g.clear_short_code ?? null, name: CAP_SHORT_NAME };
     else if (g.kind === "diff" && g.prior_year) other = { type: "equity", ...PRIOR_DIFF_ACCOUNT };

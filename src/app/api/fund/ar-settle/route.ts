@@ -3,30 +3,39 @@ import { auth } from "@/auth";
 import { escapeLike, insightQuery } from "@/lib/db";
 import { parseColumnFilters, parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { columnFilterWhere, loadFacet, type ColumnFilterDefs, type SqlValue } from "@/lib/column-filter-sql";
-import { formatBaht } from "@/lib/number-format";
-import { todayIso } from "@/lib/thai-date";
+import { formatBaht, formatCount } from "@/lib/number-format";
+import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { xlsxResponse } from "@/lib/xlsx";
 import { LEDGER_START } from "../ar-sync/ledger";
 import { locked } from "../ar-sync/sync";
-import { REP_DISABLED_MSG, REP_SETTLE_ENABLED, repGateReason, parseSettleBody, planSettle, shouldClose, type SettleCounts, type SettleFileRow, type SettleResult } from "./settle";
-import { BATCH_COUNTS_SQL, BATCH_INSERT_SQL, REP_BATCH_INSERT_SQL, REP_SETTLE_INSERT_SQL, SETTLE_INSERT_SQL, loadFile, loadRep, repNotMigrated } from "./sql";
+import { settleFingerprint } from "./fingerprint";
+import {
+  REP_DISABLED_MSG, REP_SETTLE_ENABLED, cutOf, cutSummary, parseSettleBody, planSettle, postReceipt, receiptChanged, repGateReason, shouldClose,
+  type SettleCounts, type SettleFileRow, type SettleResult,
+} from "./settle";
+import {
+  BATCH_COUNTS_SQL, BATCH_INSERT_SQL, CUT_BATCH_INSERT_SQL, REP_BATCH_INSERT_SQL, REP_SETTLE_INSERT_SQL, SETTLE_INSERT_SQL, loadBatches, loadFile, loadOpenFrom, loadRep, notMigrated,
+} from "./sql";
 
 // ตัดลูกหนี้ด้วย STM แบบ manual ทีละไฟล์ STM: GET รายการไฟล์ + สถานะการตัด (สัญญา DataGrid), POST ตัดหนี้ของไฟล์หนึ่งไฟล์
-// ผู้ที่ login ทุกคนตัดได้ (รวม super user) บันทึกชื่อผู้ตัดใน ar_settle_batch ; ตัดผิดแก้ด้วยคำขอปรับปรุงลูกหนี้ (ไม่มียกเลิกชุด)
+// ผู้ที่ login ทุกคนตัดได้ (รวม super user) บันทึกชื่อผู้ตัดใน ar_settle_batch ; ไม่มียกเลิกชุด ; ตัดผิดชุด/ใบเสร็จ/วันที่ให้แจ้งหัวหน้าการเงินและทีมพัฒนา ห้ามใช้คำขอปรับปรุง (เปลี่ยนแค่ลูกหนี้กับรายได้)
 
 const SORTABLE = ["period_month", "scheme", "patient_type", "doc_no", "transfer_date", "row_count", "net_total", "settled_rows", "settled_amount"] as const;
-// S1: settled_rows นับบรรทัดที่มีแถว settle หรือ diff แล้ว ; settled_amount = ยอดรับชำระที่ตัดแล้ว (บวก) ; $1 = คำค้น (null หรือ LIKE pattern)
+// S1: settled_rows นับบรรทัดที่ตัดทั้งบรรทัดแล้ว (มีแถวแบบเดิม settle_key NULL หรือผลรวม settle เท่ายอดจ่าย) บรรทัดที่ตัดแล้วบางกองทุนไม่นับ ; UC OP: บรรทัดที่เหลือ 0 หลังกัน PP (payCents) ไม่นับทั้งสองช่อง ; settled_amount = ยอดรับชำระที่ตัดแล้ว (บวก) ; $1 = คำค้น (null หรือ LIKE pattern)
 const WHERE = "WHERE ($1::text IS NULL OR f.doc_no ILIKE $1 OR f.scheme ILIKE $1)";
 const LIST_SQL = `SELECT f.id::text AS id, f.period_month::text AS period_month, f.run_no, f.scheme, f.patient_type, f.doc_no,
   f.transfer_date::text AS transfer_date, f.row_count, f.net_total, s.paid_rows, s.settled_rows, s.settled_amount,
   b.receipt_no AS last_receipt_no, b.receipt_date::text AS last_receipt_date
 FROM stm_file f
 CROSS JOIN LATERAL (
-  SELECT count(*) FILTER (WHERE r.paid_total <> 0)::int AS paid_rows,
-         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ar_ledger l WHERE l.stm_row_id = r.id))::int AS settled_rows,
+  SELECT count(*) FILTER (WHERE x.pay <> 0)::int AS paid_rows,
+         count(*) FILTER (WHERE (x.pay <> 0 OR r.paid_total = 0) AND (SELECT bool_or(l.settle_key IS NULL) OR -SUM(l.amount) FILTER (WHERE l.kind = 'settle') = r.paid_total
+                                 FROM ar_ledger l WHERE l.stm_row_id = r.id))::int AS settled_rows,
          COALESCE((SELECT -SUM(l.amount) FROM ar_ledger l JOIN stm_row r2 ON r2.id = l.stm_row_id
                    WHERE r2.stm_file_id = f.id AND l.kind = 'settle'), 0) AS settled_amount
-  FROM stm_row r WHERE r.stm_file_id = f.id) s
+  FROM stm_row r
+  CROSS JOIN LATERAL (SELECT r.paid_total - CASE WHEN f.scheme = 'UCS' AND f.patient_type = 'OP' THEN COALESCE((r.fund_amounts->>'PP')::numeric, 0) ELSE 0 END AS pay) x
+  WHERE r.stm_file_id = f.id) s
 LEFT JOIN LATERAL (SELECT receipt_no, receipt_date FROM ar_settle_batch WHERE stm_file_id = f.id ORDER BY id DESC LIMIT 1) b ON true`;
 const FILTER_DEFS: ColumnFilterDefs = { scheme: { expr: "f.scheme" }, patient_type: { expr: "f.patient_type" } };
 const FILTERABLE = Object.keys(FILTER_DEFS);
@@ -47,7 +56,8 @@ export async function GET(request: NextRequest) {
 ORDER BY ${sort ?? "period_month"} ${dir === "desc" || !sort ? "DESC" : "ASC"} NULLS LAST, period_month DESC, scheme, patient_type, run_no DESC, f.id DESC`;
 
   if (format === "xlsx") {
-    const rows = await insightQuery<SettleFileRow>(select, args);
+    const rows = await insightQuery<SettleFileRow>(select, args).catch(notMigrated);
+    if (rows instanceof Response) return rows;
     return xlsxResponse<SettleFileRow>("ar-settle-files.xlsx", [
       { key: "period_month", header: "งวด", width: 12 },
       { key: "run_no", header: "ครั้งที่", width: 8, type: "count" },
@@ -66,9 +76,10 @@ ORDER BY ${sort ?? "period_month"} ${dir === "desc" || !sort ? "DESC" : "ASC"} N
   }
   const [rows, [{ total }]] = await Promise.all([
     insightQuery<SettleFileRow>(`${select}
-LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, pageSize, (page - 1) * pageSize]),
+LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, pageSize, (page - 1) * pageSize]).catch(notMigrated),
     insightQuery<{ total: number }>(`SELECT count(*)::int AS total FROM stm_file f ${where}`, args),
   ]);
+  if (rows instanceof Response) return rows;
   const body: GridPage<SettleFileRow> = { rows, total };
   return Response.json(body);
 }
@@ -79,13 +90,17 @@ class SettleError extends Error {
   }
 }
 const cents = (v: string | number) => Math.round(Number(v) * 100);
+const STALE = "คำขอนี้ยังไม่ได้บันทึกรายการใด: ข้อมูลไม่ตรงกับตัวอย่างที่ยืนยัน ถ้าคำขอก่อนหน้าขาดการเชื่อมต่อหรือไม่ได้รับคำตอบ ให้ตรวจ \"ประวัติการตัด\" ก่อน เพราะอาจบันทึกไปแล้ว จากนั้นตรวจตัวอย่างใหม่ ทั้งยอดและช่องติ๊ก แล้วยืนยันอีกครั้ง ถ้ายังขึ้นข้อความนี้ ให้โหลดหน้าใหม่";
 
 /**
- * POST { stm_file_id | rep_no, receipt_date, receipt_no, close?: key[], keep?: key[] } (key = "OP:<vn>" | "IP:<an>")
+ * POST { stm_file_id | rep_no, receipt_date, receipt_no, close?: key[], warned?: { key: close_warn }, fingerprint } (key = "OP:<vn>" | "IP:<an>")
+ * STM UC ผู้ป่วยใน: เพิ่ม smt_batch ตัดทีละใบเสร็จ (receiptParts) เฉพาะกองทุนของใบนั้น ใบยังไม่พร้อม = 409 ; ใบเสร็จ/entry_date = ของเงินโอน
  * คำนวณแผนใหม่จากฐานภายใต้ lock ของ ar_ledger (ไม่เชื่อยอดจาก client) รับชำระทุกรายที่จับคู่ได้ของไฟล์
- * ปิดส่วนต่างตาม close (ติ๊กเพิ่ม) / keep (เอาค่าเริ่มต้นออก) ; กดซ้ำไม่ลงซ้ำ (unique ของ stm_row_id / rep_tran_id + ไม่มีบรรทัดที่ยังไม่ตัดแล้ว)
+ * fingerprint = ของตัวอย่างที่ยืนยัน (settleFingerprint) ไม่ตรงกับที่คำนวณใน lock หรือไม่ส่ง = 409 ไม่เขียน เพราะแผนเปลี่ยนได้แม้ไม่ได้ติ๊กอะไร (เช่น หนี้ลดจนกลายเป็นรับเกินที่ปิดเอง)
+ * ปิดส่วนต่างเฉพาะ key ใน close (ไม่มีค่าเริ่มต้น ; keep ของแท็บเก่าไม่มีผล ; มีแถวที่ปิดไม่ได้ = 409 ทั้งคำขอ) ; แถวที่มีคำเตือน (close_warn) ต้องติ๊กเองและส่งคำเตือนที่เห็นใน warned ถ้าไม่ตรงกับที่คำนวณใน lock = 409 ไม่เขียน ; กดซ้ำไม่ลงซ้ำ (unique ของ stm_row_id / rep_tran_id + ไม่มีบรรทัดที่ยังไม่ตัดแล้ว)
  * rep_no = ตัดด้วย REP ของสิทธิที่ไม่มี STM (REP_ACCOUNTS) แถว source stm อ้าง rep_tran_id แทน stm_row_id
  *   ต้องผ่าน repGate (เงินโอน SMT ของ REP ลงรับแล้วและยอดตรง) ไม่งั้น 409 ; ใบเสร็จ/entry_date = ใบเสร็จของเงินโอน (ไม่ใช้ค่าจาก client)
+ * smt_batch และ rep_no: receipt_date/receipt_no = ใบที่ผู้ใช้ยืนยัน เทียบใน lock กับใบของเงินโอน ต่างกัน = 409 ไม่เขียน (receiptChanged) เพราะตัดแล้วแก้ใบเสร็จไม่ได้
  */
 export async function POST(request: NextRequest) {
   const session = await auth();
@@ -99,21 +114,46 @@ export async function POST(request: NextRequest) {
     const result = await locked(async (tx): Promise<SettleResult> => {
       const rep = body.rep_no;
       const repData = rep ? await loadRep(tx, rep) : null;
-      const data = rep ? repData : await loadFile(tx, body.stm_file_id!);
+      const stmData = rep ? null : await loadFile(tx, body.stm_file_id!);
+      const data = repData ?? stmData;
       if (!data) throw new SettleError(rep ? "ไม่พบ REP นี้ในสิทธิที่ตัดด้วย REP ได้" : "ไม่พบไฟล์ STM นี้", 404);
-      let receipt = { receipt_date: body.receipt_date, receipt_no: body.receipt_no };
-      if (repData) {
-        const reason = repGateReason(repData.gate, formatBaht);
-        if (reason || !repData.gate.receipt) throw new SettleError(reason ?? "ไม่พบใบเสร็จของเงินโอน", 409);
-        receipt = repData.gate.receipt;
-      }
-      const entries = planSettle(data.lines, data.debts, { entryDate: receipt.receipt_date, close: (r) => shouldClose(r, body.close, body.keep) });
-      if (!entries.length) throw new SettleError("ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้ (ตัดไปแล้ว หรือยังไม่พบหนี้)", 409);
-      // REP: ใบเสร็จอยู่ที่เงินโอน (แถวที่ migration ถือว่ารับแล้วไม่มีเลขที่ได้)
-      if (!rep && !receipt.receipt_no && entries.some((e) => e.kind === "settle")) throw new SettleError("กรอกเลขที่ใบเสร็จ", 400);
+      const receipts = stmData?.receipts;
+      const target = postReceipt(receipts, body.smt_batch, formatBaht);
+      if (target.error !== undefined) throw new SettleError(target.error, target.status);
+      const { part } = target;
+      const gateReason = repData && repGateReason(repData.gate, formatBaht);
+      if (gateReason) throw new SettleError(gateReason, 409);
+      const sent = { receipt_date: body.receipt_date, receipt_no: body.receipt_no };
+      const receipt = part ? part.receipt : repData ? repData.gate.receipt : sent;
+      if (!receipt) throw new SettleError("ไม่พบใบเสร็จของเงินโอน", 409);
+      const changed = receiptChanged(sent, receipt, (d) => formatThaiDate(d, "long"));
+      if (changed) throw new SettleError(changed, 409);
+      const cut = receipts && cutOf(receipts, part);
+      const labor = cut ? cutSummary(data.lines, data.debts, cut, data.file.deduction ?? 0, await loadBatches(tx, body.stm_file_id!)).labor : 0;
+      const now = settleFingerprint({ ...data, cut, receipt: part, gate: repData?.gate, labor, open_from: await loadOpenFrom(tx) });
+      if (body.fingerprint !== now) throw new SettleError(STALE, 409);
+      let unseen = 0;
+      const closed = new Set<string>();
+      const entries = planSettle(data.lines, data.debts, {
+        entryDate: receipt.receipt_date, cut,
+        close: (r) => {
+          const on = shouldClose(r, body.close);
+          if (on) closed.add(r.key);
+          if (on && r.close_warn && body.warned.get(r.key) !== r.close_warn) unseen++;
+          return on;
+        },
+      });
+      if (unseen) throw new SettleError(`ยังไม่ได้ตัดลูกหนี้: มี ${formatCount(unseen)} รายที่เลือกปิดส่วนต่าง แต่คำเตือนไม่ตรงกับที่แสดง โหลดตัวอย่างใหม่ อ่านคำเตือน แล้วตรวจและเลือกอีกครั้ง`, 409);
+      if (!entries.length) throw new SettleError("ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้ (ตัดไปแล้ว พักไว้ หรือยังไม่พบหนี้)", 409);
+      const refused = [...body.close].filter((k) => !closed.has(k)).length;
+      if (refused) throw new SettleError(`ยังไม่ได้ตัดลูกหนี้: มี ${formatCount(refused)} รายที่เลือกปิดส่วนต่าง แต่ยังปิดไม่ได้ โหลดตัวอย่างใหม่แล้วอ่านเหตุผลของแต่ละราย`, 409);
+      // REP และ UC ผู้ป่วยใน: ใบเสร็จอยู่ที่เงินโอน (แถวที่ migration ถือว่ารับแล้วไม่มีเลขที่ได้)
+      if (!rep && !receipts && !receipt.receipt_no && entries.some((e) => e.kind === "settle")) throw new SettleError("กรอกเลขที่ใบเสร็จ", 400);
       const user = [receipt.receipt_date, receipt.receipt_no, by, session.user.userId ?? null];
       const [{ id }] = rep
         ? await tx<{ id: string }>(REP_BATCH_INSERT_SQL, [rep, data.file.scheme, ...user])
+        : part
+        ? await tx<{ id: string }>(CUT_BATCH_INSERT_SQL, [body.stm_file_id, ...user, part.smt_batch, [...new Set(entries.flatMap((e) => e.settle_key ?? []))]])
         : await tx<{ id: string }>(BATCH_INSERT_SQL, [body.stm_file_id, ...user]);
       // planSettle อ้างบรรทัดใน stm_row_id ; บรรทัดของ REP คือ tran_id -> rep_tran_id
       const rows = await tx<{ kind: "settle" | "diff"; amount: string; shifted: boolean }>(
@@ -133,6 +173,6 @@ export async function POST(request: NextRequest) {
     return Response.json(result);
   } catch (e) {
     if (e instanceof SettleError) return Response.json({ error: e.message }, { status: e.status });
-    return repNotMigrated(e);
+    return notMigrated(e);
   }
 }
