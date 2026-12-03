@@ -58,6 +58,9 @@ export const navItems: NavItem[] = [
     label: "ผลการเคลม",
     icon: "document",
     children: [
+      // อยู่ก่อน "สรุปรายสิทธิ" เพราะ breadcrumb เลือกลิงก์แรกที่ path ขึ้นต้นตรงกัน (/fund/schemes/dashboard ขึ้นต้นด้วย /fund/schemes)
+      { label: "ภาพรวมลูกหนี้รายสิทธิ", href: "/fund/schemes/dashboard" },
+      { label: "สรุปรายสิทธิ", href: "/fund/schemes" },
       { label: "นำเข้า REP", href: "/fund/rep-import" },
       { label: "ภาพรวมการเคลม", href: "/fund/claim-overview" },
       { label: "คิวแก้ C/Deny", href: "/fund/claim-errors" },
@@ -69,7 +72,6 @@ export const navItems: NavItem[] = [
     children: [
       { label: "ตรวจค่ารักษาก่อนตั้งหนี้", href: "/fund/ar-precheck" },
       { label: "สรุปค่ารักษาก่อนตั้งหนี้", href: "/fund/ar-precheck-summary" },
-      { label: "ภาพรวมลูกหนี้ UC", href: "/fund/uc-dashboard" },
       { label: "ลูกหนี้สิทธิ UC", href: "/fund/uc-debtor" },
       { label: "ลูกหนี้ตามผังบัญชี", href: "/fund/ar-ledger" },
       { label: "ตัดลูกหนี้", href: "/fund/ar-settle" },
@@ -84,6 +86,7 @@ export const navItems: NavItem[] = [
     icon: "wallet",
     children: [
       { label: "นำเข้า STM", href: "/fund/stm-import" },
+      { label: "STM รายตัว", href: "/fund/stm-cases" },
       { label: "เทียบยอดโอน SMT กับ STM", href: "/fund/smt-reconcile" },
       { label: "เงินโอนที่ได้รับ", href: "/fund/ar-transfer" },
       { label: "แนวโน้ม STM", href: "/fund/stm-trend" },

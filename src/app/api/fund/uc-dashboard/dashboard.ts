@@ -1,4 +1,4 @@
-// สรุปภาพรวมลูกหนี้ UC ทั้งปีงบ จากแถวที่จับคู่ REP แล้ว (mergeDebtors ใน uc-debtor/debtor.ts) แบบ pure
+// สรุปภาพรวมลูกหนี้รายสิทธิทั้งปีงบ (/fund/schemes/dashboard) จากแถวที่จับคู่ REP แล้ว (mergeDebtors ใน uc-debtor/debtor.ts) แบบ pure
 // มีแค่ import type จึงรันทดสอบด้วย node ได้ตรง (dashboard.test.mjs)
 import type { DebtorMatch, DebtorStatus } from "../uc-debtor/debtor";
 
@@ -17,8 +17,12 @@ type CodeUse = { count: number; debtor: number; last: string };
 export type ErrorRank = { code: string; count: number; debtor: number; opd: CodeUse; ipd: CodeUse };
 export type ErrorInfo = { kind: string | null; description: string | null; fix: string | null };
 
-/** response ของ /api/fund/uc-dashboard */
+/** response ของ /api/fund/schemes/dashboard */
 export type UcDashboard = {
+  /** rep_row.scheme จาก allowlist DASHBOARD_SCHEMES */
+  scheme: string;
+  /** จำนวน pttype ใน HOSxP ที่ hipdata_code = scheme ; 0 = ไม่มีลูกหนี้ให้จับคู่ */
+  pttypes: number;
   /** ปีงบ พ.ศ. */
   fy: number;
   fyOptions: number[];
@@ -37,7 +41,7 @@ export type UcDashboard = {
   errors: (ErrorRank & ErrorInfo)[];
   /** ชดเชยรายกองทุนจาก fund_amounts (ไม่รวม base rate) */
   funds: { key: string; amount: number }[];
-  /** ชดเชยต้นสังกัด SUM(net_affiliation) */
+  /** SUM(net_affiliation): UC = ชดเชยต้นสังกัด, สิทธิอื่น = PP */
   affiliation: number;
 };
 

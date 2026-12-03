@@ -280,6 +280,12 @@ export function StmFileDetailView({ id, admin }: { id: string; admin: boolean })
         <Kpi label="หัก (บาท)" value={formatBaht(Number(f.deduction))} />
         <Kpi label="ยอดโอนสุทธิ (บาท)" value={formatBaht(Number(f.net_total))} />
       </dl>
+      <Link
+        href={`/fund/stm-cases?${new URLSearchParams({ doc: f.doc_no })}`}
+        className={`mt-2 inline-flex rounded underline underline-offset-2 ${focusRing}`}
+      >
+        ดูรายตัว
+      </Link>
 
       <Section title="การโอนเงิน (SMT)">
         {f.scheme === "UCS" ? (
