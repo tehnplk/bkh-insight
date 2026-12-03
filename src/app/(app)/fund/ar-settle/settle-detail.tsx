@@ -33,7 +33,8 @@ const REASON: Partial<Record<SettleStatus, (doc: string) => string>> = {
   no_ref: (doc) => `บรรทัดใน ${doc} ไม่มี VN/AN และจับคู่กับ REP ด้วย TRAN_ID ของสิทธิเดียวกันไม่ได้`,
   no_debt: () => "ยังไม่มีหนี้ของ VN/AN นี้ในสมุดลูกหนี้ (ยังไม่ดึงจาก HOSxP หรือสิทธินี้ไม่ตั้งลูกหนี้)",
   not_stm: (doc) =>
-    doc === "REP" ? `หนี้อยู่บัญชีที่ REP ตัดไม่ได้ ตัดด้วย REP ได้เฉพาะ ${Object.values(REP_ACCOUNTS).flat().join(", ")}` : "หนี้อยู่บัญชีที่ไม่ตัดด้วย STM (ตั้งที่ /admin/ar-accounts)",
+    doc === "REP" ? `หนี้อยู่บัญชีที่ REP ตัดไม่ได้ ตัดด้วย REP ได้เฉพาะ ${Object.values(REP_ACCOUNTS).flat().join(", ")}` : "หนี้อยู่บัญชีที่ไม่ตัดด้วย STM (ตั้งที่ /admin/ar-accounts) หรือเป็นบัญชีของสิทธิอื่น (STM ของ OFC, กทม., ขสมก. ตัดได้เฉพาะบัญชีของสิทธิตัวเอง ส่วนรถไฟตัดได้เฉพาะหนี้สิทธิรถไฟใน .108/.109)",
+  no_scheme: () => "ยังไม่กำหนดบัญชีลูกหนี้ที่ STM ของสิทธินี้ตัดได้ จึงยังตัดหนี้ไม่ได้ รอการเงินกำหนดบัญชี แล้วทีมพัฒนาเพิ่มบัญชีในระบบ",
   no_account: () => "หนี้ยังไม่ระบุบัญชี กำหนดกติกาบัญชีที่ /admin/ar-accounts แล้วปรับสมุดลูกหนี้",
   pp: () => "บรรทัดนี้มีแต่เงิน PP ซึ่งลงรายได้ 4301020105.223 ไม่ใช้ตัดหนี้",
   zero: (doc) => `${doc} จ่าย 0 บาท ไม่มียอดที่ตัด`,
@@ -239,7 +240,7 @@ export function SettleDetailView({ doc, id, row, status, closeOn }: { doc: "stm"
         <Fact label="คงเหลือหลังตัด (บาท)"><Money value={row.remaining} /></Fact>
       </Facts>
       {reason && <p className="mt-4 text-warning">{reason}</p>}
-      {d.row.close_warn && <p className="mt-4 text-warning">{closeWarnText(d.row)}</p>}
+      {(d.row.close_warn || d.row.close_block) && <p className="mt-4 text-warning">{closeWarnText(d.row)}</p>}
       <Section title={`${docName} ของรายนี้`}>{d.lines.length ? <Lines d={d} doc={docName} /> : <p className="text-muted">ไม่พบบรรทัด</p>}</Section>
       {settleable && (
         <Section title="การแบ่งยอด">

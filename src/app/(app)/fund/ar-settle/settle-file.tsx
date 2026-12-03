@@ -37,6 +37,7 @@ const TONE: Record<Exclude<SettleStatus, HoldStatus>, string> = {
   no_ref: "border-line bg-surface-sunken text-muted",
   no_debt: "border-line bg-surface-sunken text-muted",
   not_stm: "border-line bg-surface-sunken text-muted",
+  no_scheme: "border-warning-line bg-warning-soft text-warning",
   no_account: "border-line bg-surface-sunken text-muted",
   zero: "border-line bg-surface-sunken text-muted",
   pp: "border-line bg-surface-sunken text-muted",

@@ -5,6 +5,7 @@ import { LEDGER_START } from "../../ar-sync/ledger";
 import { locked } from "../../ar-sync/sync";
 import { closedThrough } from "../../ar-trial-balance/trial-balance";
 import { notMigrated } from "../../ar-settle/sql";
+import { STM_SHARED_ACCOUNTS } from "../../ar-settle/settle";
 import { KEEP_PENDING, closedMsg, exportError, exportLock, lateReasons, loadDebtorRule, loadFundMap, lockExports, receiptLock, receiptText, usedReceipts, type SettleKeys } from "../data";
 import { manualDebtorError, parseReceiptAction, receiveAccount, rowSide, sameReceipt, settleRef, type Seen } from "../transfer";
 
@@ -115,7 +116,7 @@ export async function POST(request: Request) {
       }));
       if (unmapped.size)
         throw new ReceiptError(`ยังไม่ได้ลงรับรายการใด เพราะต้องรู้บัญชีที่จับคู่ของกองทุน ${[...unmapped].join(", ")} แต่ยังไม่ได้จับคู่หรือตั้งเป็นไม่ใช้ ให้ผู้ดูแลจับคู่ที่ตาราง "กองทุนใน SMT" แล้วลงรับอีกครั้ง`, 409);
-      const denied = rows.map((r, i) => manualDebtorError(r.smt_key, updates[i].account_code!, rule.accounts)).find(Boolean);
+      const denied = rows.map((r, i) => manualDebtorError(r.smt_key, updates[i].account_code!, rule.accounts, STM_SHARED_ACCOUNTS)).find(Boolean);
       if (denied) throw new ReceiptError(denied, 409);
       const late = await lateReasons(tx, rows.filter((_, i) => rule.accounts.has(updates[i].account_code!)));
       const rest = rows.filter((r) => !late.has(r.id));

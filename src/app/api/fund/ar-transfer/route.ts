@@ -8,6 +8,7 @@ import { LEDGER_START } from "../ar-sync/ledger";
 import { locked } from "../ar-sync/sync";
 import { closedThrough } from "../ar-trial-balance/trial-balance";
 import { notMigrated } from "../ar-settle/sql";
+import { STM_SHARED_ACCOUNTS } from "../ar-settle/settle";
 import {
   closedMsg, exportError, exportLock, lateReasons, loadAccounts, loadDebtorRule, loadFunds, loadRows, lockExports, markSeen, parseFy, receiptLock, settledLock,
   type SettleKeys, type TransferRow,
@@ -152,7 +153,7 @@ export async function POST(request: Request) {
         const through = await closedThrough(tx);
         if (through && receipt.receipt_date.slice(0, 7) <= through) throw new PatchError(closedMsg(through), 409);
       }
-      const denied = manualDebtorError(null, input.account_code, (await loadDebtorRule(tx)).accounts);
+      const denied = manualDebtorError(null, input.account_code, (await loadDebtorRule(tx)).accounts, STM_SHARED_ACCOUNTS);
       if (denied) throw new PatchError(denied, 409);
       return tx<{ id: string }>(INSERT_SQL, [
         input.transfer_date, ref || null, input.account_code, input.amount, input.note, session.user.name ?? "ไม่ทราบชื่อ", receipt?.receipt_no ?? null, receipt?.receipt_date ?? null,
@@ -248,7 +249,7 @@ export async function PATCH(request: Request) {
       const moved = body.transfer_date !== cur.transfer_date;
       const recoded = body.account_code !== cur.account_code;
       const rule = recoded ? await loadDebtorRule(tx) : null;
-      const denied = rule && manualDebtorError(cur.smt_key, body.account_code, rule.accounts);
+      const denied = rule && manualDebtorError(cur.smt_key, body.account_code, rule.accounts, STM_SHARED_ACCOUNTS);
       if (denied) throw new PatchError(denied, 409);
       if (cur.receipt_date) {
         if (body.transfer_date > cur.receipt_date) throw new PatchError("วันที่โอนต้องไม่หลังวันที่ใบเสร็จ", 400);

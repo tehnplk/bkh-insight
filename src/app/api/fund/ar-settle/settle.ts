@@ -80,6 +80,45 @@ export function repGateReason(g: RepGate, fmt: (n: number) => string): string | 
 /** หนี้ที่ REP ของ scheme ตัดได้ = บัญชีใน REP_ACCOUNTS เท่านั้น (แทนค่า settles_by_stm ของ DebtRow ที่ planSettle ใช้) */
 export const repDebts = (scheme: string, debts: DebtRow[]): DebtRow[] =>
   debts.map((d) => ({ ...d, settles_by_stm: !!d.account_code && (REP_ACCOUNTS[scheme] ?? []).includes(d.account_code) }));
+/**
+ * STM แบบ csmbs -> หนี้ที่ไฟล์ของ scheme นั้นตัดได้ ; ไฟล์ UC ตัดได้ทุกบัญชี settles_by_stm ยกเว้นบัญชีในตารางนี้และ REP_ACCOUNTS
+ * กันไฟล์ของสิทธิหนึ่งไปตัดหนี้อีกสิทธิของ VN/AN เดียวกัน (เช่น STM กทม. ตัด .401 ของกรมบัญชีกลาง)
+ *   accounts อย่างเดียว = บัญชีของสิทธินี้ทั้งบัญชี ต้องเปิด settles_by_stm ของบัญชีด้วย (migration)
+ *   hipdata = บัญชีที่ใช้ร่วมกับสิทธิอื่น (เช่น .108/.109 เบิกต้นสังกัด): ตัดเฉพาะหนี้ที่แถว set มี hipdata_code นี้ ไม่ดูและห้ามเปิด settles_by_stm ของบัญชี
+ *     (หน่วยงานอื่นในบัญชีเดียวกันยังบันทึกรับเงินเอง) ; หนี้ของ hipdata นี้บันทึกรับเงินเองไม่ได้ (stmOnlyHipdata) กันรับซ้ำ
+ * scheme อื่นที่ไม่อยู่ในตาราง หรือ accounts ว่าง = ยังไม่กำหนดบัญชี ไม่ตัดหนี้ใด (สถานะ no_scheme) ; เพิ่มหรือแก้กติกาของสิทธิที่นี่ที่เดียว
+ */
+export const STM_ACCOUNTS: Record<string, { accounts: string[]; hipdata?: string; label?: string }> = {
+  OFC: { accounts: ["1102050101.401", "1102050101.402"] },
+  BKK: { accounts: ["1102050102.803", "1102050102.804"] },
+  BMT: { accounts: ["1102050102.110", "1102050102.111"] },
+  // รถไฟ: pttype T1–T6 กลุ่ม AGENCY ตั้งหนี้ OP .108 / IP .109 ร่วมกับเบิกต้นสังกัดอื่น (ผู้ใช้เลือก 3 ธ.ค. 2569)
+  SRT: { accounts: ["1102050102.108", "1102050102.109"], hipdata: "SRT", label: "รถไฟ" },
+};
+const OTHER_SCHEMES = new Set([...Object.values(STM_ACCOUNTS).map((r) => r.accounts), ...Object.values(REP_ACCOUNTS)].flat());
+/** กติกาของ scheme ; null = UC (ทุกบัญชี settles_by_stm ยกเว้นของสิทธิอื่น) ; undefined = ยังไม่กำหนด */
+const stmRule = (scheme: string) => (scheme === "UCS" ? null : STM_ACCOUNTS[scheme]?.accounts.length ? STM_ACCOUNTS[scheme] : undefined);
+/** STM ของ scheme ตัดหนี้นี้ได้ไหม (แทนค่า settles_by_stm ที่ planSettle ใช้) ; ไม่รู้ hipdata_code (undefined) = ไม่ตัดหนี้ของกติกาที่มี hipdata */
+export const stmCuts = (scheme: string, d: Pick<DebtRow, "account_code" | "settles_by_stm"> & { hipdata_code?: string | null }) => {
+  const rule = stmRule(scheme);
+  if (!d.account_code || rule === undefined) return false;
+  if (rule === null) return d.settles_by_stm && !OTHER_SCHEMES.has(d.account_code);
+  return rule.accounts.includes(d.account_code) && (rule.hipdata ? d.hipdata_code === rule.hipdata : d.settles_by_stm);
+};
+/** หนี้ที่ STM ของ scheme ตัดได้ ; scheme_unset = สิทธินี้ยังไม่กำหนดบัญชี */
+export const stmDebts = (scheme: string, debts: DebtRow[]): DebtRow[] => {
+  const unset = stmRule(scheme) === undefined;
+  return debts.map((d) => ({ ...d, settles_by_stm: stmCuts(scheme, d), ...(unset && { scheme_unset: true }) }));
+};
+/** บัญชีที่ไม่ settles_by_stm แต่ STM ตัดหนี้บางสิทธิได้ (กติกาที่มี hipdata) ; เงินโอนที่เพิ่มเองเข้าบัญชีเหล่านี้ไม่ได้ (manualDebtorError) */
+export const STM_SHARED_ACCOUNTS: ReadonlySet<string> = new Set(Object.values(STM_ACCOUNTS).flatMap((r) => (r.hipdata ? r.accounts : [])));
+/** กองทุน (hipdata_code ของแถว set) ที่หนี้ตัดด้วย STM เท่านั้น -> ชื่อสิทธิ ; บันทึกรับเงินเองไม่ได้ กันรับซ้ำกับ STM */
+export const STM_ONLY_HIPDATA: Record<string, string> = Object.fromEntries(
+  Object.values(STM_ACCOUNTS).flatMap((r) => (r.hipdata ? [[r.hipdata, r.label ?? r.hipdata]] : [])),
+);
+/** ข้อความเมื่อบันทึกรับเงินเองกับหนี้ของ STM_ONLY_HIPDATA (null = รับได้) */
+export const stmOnlyText = (hipdata: string | null | undefined) =>
+  hipdata && STM_ONLY_HIPDATA[hipdata] ? `หนี้สิทธิ${STM_ONLY_HIPDATA[hipdata]}ตัดด้วย STM ที่หน้าตัดลูกหนี้` : null;
 export type SettleCounts = { settle: number; diff: number; settle_amount: number; diff_amount: number; shifted: number; skipped: number };
 export type SettleBatch = {
   id: string; receipt_date: string; receipt_no: string | null; settled_by: string; settled_at: string; counts: Partial<SettleCounts>;
@@ -133,7 +172,13 @@ export type StmLine = {
   pp?: string | number; settled?: string | number | null;
 };
 /** หนี้ของ VN/AN (SQL S3) balance = บาท รวมทุก source ของหนี้ (HOSxP + stm + manual) ; touched = มีแถวจาก source อื่น (ตัดหรือปรับด้วยมือ) ; settled = ตัดหรือปิดส่วนต่างแล้ว ; owed = ยอดที่ควรได้ไม่รวมแถวที่ settled นับ ; manual = ผลรวมเฉพาะแถวปรับด้วยมือที่ลดหนี้ (ไม่หักกับแถวที่เพิ่ม) < 0 = เคยปรับลด */
-export type DebtRow = Omit<RefState, "balance" | "cancelled"> & { settles_by_stm: boolean; balance: string | number; owed: string | number; manual: string | number };
+export type DebtRow = Omit<RefState, "balance" | "cancelled"> & {
+  settles_by_stm: boolean; balance: string | number; owed: string | number; manual: string | number;
+  /** บัญชีส่วนต่างของ account_code (ar_account) ; ปิดส่วนต่างต้องมีบัญชีของฝั่งที่ลง (closeBlock) ; ไม่ส่ง = ไม่ตรวจ (เทสต์เก่า) */
+  diff_under_code?: string | null; diff_over_code?: string | null;
+  /** STM ของสิทธินี้ยังไม่กำหนดบัญชีลูกหนี้ (stmDebts) */
+  scheme_unset?: boolean;
+};
 /** หนี้ใน REP งวดนี้ที่ STM ไม่จ่าย (SQL S4) */
 export type MissingRow = { tran_id: string; rep_no: string; hn: string | null; vn?: string | null; an?: string | null; ref: string; account_code: string | null; balance: string | number };
 export type SettleEntry = Omit<Entry, "source" | "kind" | "hospmain_type"> & {
@@ -197,14 +242,14 @@ export const LOCK_REASON = {
 export const CLOSE_LOCKED = "ยังปิดส่วนต่างไม่ได้ รอการเงินตอบคำถามข้อ 20 เพราะอาจมีใบแทนที่ยังไม่เข้าสมุด เงินที่รับลงสมุดได้ แต่ยอดที่เกินจะแสดงติดลบ แม้เป็นการรับเกินจริง ตรวจใบเดิม ใบแทน และการ admit แล้วแจ้งการเงินพร้อม VN และยอดตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
 export const MIXED_LOCKED = "ปิดส่วนต่างไม่ได้ เพราะอาจล้างหนี้ที่ยังค้างและย้อนไม่ได้ เงินที่รับลงสมุดได้ ตรวจคงเหลือของแต่ละหนี้กับเอกสารจ่ายเงินและ HOSxP แล้วแจ้งการเงินพร้อม VN/AN และยอดตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
 /** ท้ายตัวอย่าง: รวมรายที่ปิดไม่ได้ทุกเหตุ (เหตุของแต่ละราย = closeWarnText) */
-export const LOCKED_NOTE = "ยังปิดส่วนต่างไม่ได้ เงินที่รับลงสมุดได้ แต่ยอดที่เกินจะแสดงติดลบจนกว่าการเงินจะกำหนดวิธีแก้ แม้เป็นการรับเกินจริง ดูเหตุผลและสิ่งที่ต้องตรวจในช่องปิดส่วนต่างหรือรายละเอียดของแต่ละราย แล้วแจ้งการเงินตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
+export const LOCKED_NOTE = "ยังปิดส่วนต่างไม่ได้ เงินที่รับลงสมุดได้ แต่ยอดที่ขาดยังค้างเป็นหนี้ และยอดที่เกินจะแสดงติดลบ แม้เป็นการรับเกินจริง จนกว่าการเงินจะกำหนดวิธีแก้หรือบัญชีส่วนต่าง ดูเหตุผลและสิ่งที่ต้องตรวจในช่องปิดส่วนต่างหรือรายละเอียดของแต่ละราย แล้วแจ้งการเงินตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
 /** ข้อความของแถวที่มี close_warn (undefined = ไม่มี) */
-export const closeWarnText = ({ patient_type, closable, close_warn: w }: Pick<PreviewRow, "patient_type" | "closable" | "close_warn">) =>
-  w && (closable || w === "left" ? CLOSE_WARN[w] : `${LOCK_REASON[w]} ${patient_type === "OP" && w !== "mixed" ? CLOSE_LOCKED : MIXED_LOCKED}`);
+export const closeWarnText = ({ patient_type, closable, close_warn: w, close_block }: Pick<PreviewRow, "patient_type" | "closable" | "close_warn" | "close_block">) =>
+  close_block ?? (w && (closable || w === "left" ? CLOSE_WARN[w] : `${LOCK_REASON[w]} ${patient_type === "OP" && w !== "mixed" ? CLOSE_LOCKED : MIXED_LOCKED}`));
 export const STATUS_LABEL = {
   ...HOLD_LABEL,
   match: "ตรงยอด", under: "ได้รับต่ำกว่า", over: "ได้รับสูงกว่า", mixed: "ขาด/เกินคนละหนี้", recall: "ถูกเรียกคืน",
-  no_ref: "ไม่พบ VN/AN", no_debt: "ยังไม่ลงสมุด", not_stm: "บัญชีไม่ตัดด้วย STM", no_account: "ยังไม่ระบุบัญชี", zero: "จ่าย 0", pp: "เงิน PP ไม่ใช้ตัดหนี้",
+  no_ref: "ไม่พบ VN/AN", no_debt: "ยังไม่ลงสมุด", not_stm: "บัญชีที่ STM นี้ไม่ตัด", no_scheme: "ยังไม่กำหนดบัญชีของสิทธินี้", no_account: "ยังไม่ระบุบัญชี", zero: "จ่าย 0", pp: "เงิน PP ไม่ใช้ตัดหนี้",
   missing: "STM ไม่จ่าย", settled: "ตัดครบ", partial: "รับบางส่วน",
 } as const;
 export type SettleStatus = keyof typeof STATUS_LABEL;
@@ -242,6 +287,8 @@ export type PreviewRow = {
   close_parts?: CloseParts;
   /** ต้องตรวจก่อนปิด (closable, CLOSE_WARN) หรือยังปิดไม่ได้ (ไม่ closable, LOCK_REASON + CLOSE_LOCKED/MIXED_LOCKED) ; ไม่อยู่ในช่องติ๊กทุกราย */
   close_warn?: CloseWarn;
+  /** ปิดไม่ได้เพราะบัญชียังไม่กำหนดบัญชีส่วนต่างของฝั่งที่ต้องลง (closeBlock) ; closable = false */
+  close_block?: string;
   /** คงเหลือหลังตัดรอบนี้ของแต่ละหนี้ (UC ผู้ป่วยใน ; เอกสารอื่นเฉพาะเมื่อมีทั้งหนี้ที่ติดลบและหนี้ที่ยังค้าง) ; UC ผู้ป่วยใน: กองทุน/ส่วนที่ยังไม่ตัดหลังรอบนี้ (ต้องว่างจึงปิดส่วนต่างได้) */
   refs?: { ref: string; remaining: number }[];
   waiting?: string[];
@@ -441,7 +488,7 @@ function rowOf(item: Item, plan?: CutPlan): PreviewRow {
   }
   if (!item.ref) return none("no_ref");
   if (!item.all.length) return none("no_debt");
-  if (!item.debts.length && plan?.hold !== "hold_account") return none(item.all.every((d) => !d.account_code) ? "no_account" : "not_stm");
+  if (!item.debts.length && plan?.hold !== "hold_account") return none(item.all.every((d) => !d.account_code) ? "no_account" : item.all.some((d) => d.scheme_unset) ? "no_scheme" : "not_stm");
   const balance = sumBalance(item.debts);
   if (plan?.hold) return { ...base, group: "held", status: plan.hold, balance: item.debts.length ? balance / 100 : null, remaining: null };
   if (plan) return plan.pending || plan.done ? { ...base, balance: balance / 100, ...cutResult(plan, item) } : none("zero");
@@ -464,13 +511,26 @@ function rowOf(item: Item, plan?: CutPlan): PreviewRow {
     ...closeResult(closing, remaining !== 0 && !isLocked(item.pt, warn), warn), ...(mixed && { refs: refsOf(after) }),
   };
 }
+/**
+ * ปิดส่วนต่างต้องมีบัญชีส่วนต่างของบัญชีลูกหนี้ฝั่งที่ลง (คงเหลือบวก = ได้รับต่ำกว่า diff_under_code, ติดลบ = ได้รับสูงกว่า diff_over_code)
+ * ไม่งั้นสมุดรายวันมีบรรทัด "ยังไม่กำหนด" ; ตรวจทุกปีงบแม้หนี้ปีงบก่อนลง PRIOR_DIFF_ACCOUNT เพราะตอนดูตัวอย่างยังไม่รู้วันที่ใบเสร็จ ; undefined = ปิดได้
+ */
+export function closeBlock(closing: (Pick<DebtRow, "account_code" | "diff_under_code" | "diff_over_code"> & { balance: number })[]): string | undefined {
+  const missing = closing.filter((d) => (d.balance > 0 ? d.diff_under_code : d.diff_over_code) === null);
+  if (!missing.length) return undefined;
+  const under = missing.some((d) => d.balance > 0), over = missing.some((d) => d.balance < 0);
+  const names = [...new Set(missing.map((d) => `${d.balance > 0 ? "ได้รับต่ำกว่า" : "ได้รับสูงกว่า"} ของ ${d.account_code ?? "หนี้ที่ไม่ระบุบัญชี"}`))];
+  const left = [under && "ยอดที่ขาดยังค้างเป็นหนี้", over && "ยอดที่รับเกินแสดงติดลบ"].filter(Boolean).join(" และ ");
+  return `ปิดส่วนต่างไม่ได้ เพราะยังไม่กำหนดบัญชีส่วนต่าง${names.join(", ")} เงินที่รับลงสมุดได้ตามปกติ ${left} จนกว่าผู้ดูแลระบบตั้งบัญชีส่วนต่างที่ บัญชีลูกหนี้ตามสิทธิ หลังการเงินกำหนดรหัสบัญชี`;
+}
 const refsOf = (debts: Debt[]) => debts.map((d) => ({ ref: d.ref, remaining: d.balance / 100 }));
 const side = (ds: Debt[]) => ({ n: ds.length, amount: (0 - sumBalance(ds)) / 100 });
 /** ช่องปิดส่วนต่างของแถว ; closing = หนี้ที่ลง diff ถ้าปิด, can = ปิดได้ไหม ; ไม่มีค่าเริ่มต้น */
 function closeResult(closing: Debt[], can: boolean, warn: CloseWarn | undefined) {
-  const closable = can && closing.length > 0;
+  const block = can ? closeBlock(closing) : undefined;
+  const closable = can && closing.length > 0 && !block;
   return {
-    closable, close_default: false as const, close_amount: (0 - sumBalance(closing)) / 100, ...(warn && { close_warn: warn }),
+    closable, close_default: false as const, close_amount: (0 - sumBalance(closing)) / 100, ...(warn && { close_warn: warn }), ...(block && { close_block: block }),
     ...(closable && { close_parts: { over: side(closing.filter((d) => d.balance < 0)), under: side(closing.filter((d) => d.balance > 0)) } }),
   };
 }
@@ -833,7 +893,7 @@ export function summarize(rows: PreviewRow[]): Pick<SettleSummary, "groups" | "p
     if (r.group === "match" || r.group === "diff") [p.settle_n, p.settle_amount] = [p.settle_n + 1, p.settle_amount + c(r.paid)];
   }
   for (const x of Object.values(g)) [x.paid, x.balance] = [x.paid / 100, x.balance / 100];
-  const wait = rows.filter((r) => r.close_warn && !r.closable);
+  const wait = rows.filter((r) => (r.close_warn || r.close_block) && !r.closable);
   const locked = { n: wait.length, amount: sumOf(wait, (r) => c(r.remaining)) / 100 };
   return { locked, groups: g, plan: { ...p, settle_amount: p.settle_amount / 100 } };
 }

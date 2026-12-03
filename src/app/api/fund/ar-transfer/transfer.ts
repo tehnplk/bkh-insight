@@ -629,10 +629,15 @@ export function parseUndoReplace(b: unknown): Pick<ReplaceBody, "id" | "replacem
 /**
  * เหตุที่แถวเพิ่มเอง (ไม่มี smt_key) เข้าบัญชี code ไม่ได้ (null = ได้) ; accounts = บัญชี settles_by_stm อ่านใต้ lock เดียวกับที่เขียน
  * สมุดรายวันข้ามเงินโอนในบัญชีเหล่านี้เพราะลงตอนตัดรายตัว แต่แถวเพิ่มเองไม่ผูกกับเงินโอนที่ใช้ตัด เงินจึงไม่เข้าสมุดเลย ; แถวเดิมในบัญชีนี้ยังย้ายออกหรือแก้หมายเหตุได้
+ * shared = บัญชีที่ไม่ settles_by_stm แต่ STM ตัดหนี้บางสิทธิในบัญชีนั้นได้ (STM_SHARED_ACCOUNTS ของ ar-settle เช่น .108/.109 ของรถไฟ):
+ *   สมุดรายวันลงเงินโอนของบัญชีนี้ด้วย ถ้า STM ตัดหนี้อีก เงินนับซ้ำ จึงให้บันทึกรับเงินรายตัวแทน
  */
-export const manualDebtorError = (smtKey: string | null, code: string, accounts: ReadonlySet<string>): string | null =>
-  !smtKey && accounts.has(code)
+export const manualDebtorError = (smtKey: string | null, code: string, accounts: ReadonlySet<string>, shared: ReadonlySet<string> = new Set()): string | null =>
+  smtKey ? null
+  : accounts.has(code)
     ? `ยังไม่ได้บันทึก: บัญชี ${code} เป็นลูกหนี้ที่ตัดรายตัว ถ้าใช้กับรายการที่เพิ่มเอง เงินจะไม่เข้าสมุดรายวัน ให้พักเงินนี้ไว้โดยไม่ลงรับ แล้วถามหัวหน้าการเงิน ห้ามใช้บัญชีอื่นแทน`
+  : shared.has(code)
+    ? `ยังไม่ได้บันทึก: บัญชี ${code} มีหนี้ที่ตัดด้วย STM ถ้าเพิ่มเป็นเงินโอน เงินอาจนับซ้ำกับการตัดหนี้ ให้บันทึกรับเงินรายตัวหรือหลายรายที่หน้าลูกหนี้ตามผังบัญชีแทน`
     : null;
 
 /** เหตุจากข้อมูลในฐานที่ยืนยันไม่ได้ (null = ตรวจกับ SMT ต่อได้) ; ตรวจก่อนถาม SMT */

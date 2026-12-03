@@ -14,9 +14,10 @@ import { DataFreshness } from "../_components/freshness";
 import { CaseResync } from "../_components/case-resync";
 import { HeldCases } from "../_components/held-cases";
 import { AdjustRequestForm, AdjustRequests, CashReceiptForm, Journal, TrialBalance } from "./ar-ledger-extras";
+import { ReceiptBatch } from "./receipt-batch";
 import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
 import { KIND_LABEL, MISSING_RULE, failedRunRule, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
-import { REP_ACCOUNTS } from "@/app/api/fund/ar-settle/settle";
+import { REP_ACCOUNTS, stmOnlyText } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
 import type { SyncLog } from "@/app/api/fund/ar-sync/sync";
@@ -172,7 +173,8 @@ const detailTitle = (r: LedgerEntry) => (
 );
 
 /** repSettle = บัญชีที่ตัดรายตัวด้วย REP (อปท.) แทนการบันทึกรับเงินเอง */
-function LedgerDetail({ row, account, canReceive, repSettle, onResync }: { row: LedgerEntry; account: ReactNode; canReceive: boolean; repSettle: boolean; onResync: () => void }) {
+/** capitation = บัญชีตัดเหมาจ่าย (clear_code) บันทึกรับเงินเองไม่ได้ */
+function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResync }: { row: LedgerEntry; account: ReactNode; canReceive: boolean; repSettle: boolean; capitation: boolean; onResync: () => void }) {
   return (
     <div className="text-sm">
       <Facts>
@@ -195,7 +197,19 @@ function LedgerDetail({ row, account, canReceive, repSettle, onResync }: { row: 
         // ยอดของ adjust/cancel/reverse ไม่ใช่ยอดหนี้ทั้งก้อน จึงเทียบส่วนต่างเฉพาะแถวตั้งหนี้
         <DebtorItems vn={row.vn} an={row.an} debtor={row.kind === "set" ? Number(row.amount) : undefined} />
       )}
-      {canReceive && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} onDone={onResync} />}
+      {canReceive && !stmOnlyText(row.hipdata_code) && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} onDone={onResync} />}
+      {canReceive && stmOnlyText(row.hipdata_code) && (
+        <p className="mt-4 border-t border-line pt-4 text-muted">
+          {stmOnlyText(row.hipdata_code)} ·{" "}
+          <Link href="/fund/ar-settle" className={`rounded text-foreground underline underline-offset-2 ${focusRing}`}>ไปหน้าตัดลูกหนี้</Link>
+        </p>
+      )}
+      {capitation && (
+        <p className="mt-4 border-t border-line pt-4 text-muted">
+          ลูกหนี้บัญชีนี้ตัดด้วยเหมาจ่ายสิ้นเดือน บันทึกรับเงินเองไม่ได้ ·{" "}
+          <Link href="/fund/ar-capitation" className={`rounded text-foreground underline underline-offset-2 ${focusRing}`}>ไปหน้าตัดหนี้เหมาจ่าย</Link>
+        </p>
+      )}
       {repSettle && (
         <p className="mt-4 border-t border-line pt-4 text-muted">
           ลูกหนี้บัญชีนี้ตัดรายตัวด้วย REP เมื่อเงินโอน SMT ของ REP ลงรับแล้ว ·{" "}
@@ -228,10 +242,10 @@ export function ArLedger() {
     </>
   );
   // ไม่ remount DataGrid (จะปิด modal) แถวในตารางจึงเห็นรายการใหม่เมื่อโหลดตารางครั้งถัดไป
-  // รับเงินเองได้เฉพาะบัญชีที่ไม่ตัดรายตัว (STM/REP) (route ตรวจซ้ำ)
-  const canReceive = !!selected?.code && !selected.settles_by_stm;
+  // รับเงินเองได้เฉพาะบัญชีที่ไม่ตัดรายตัว (STM/REP) และไม่ใช่บัญชีตัดเหมาจ่าย (clear_code) (route ตรวจซ้ำ)
+  const canReceive = !!selected?.code && !selected.settles_by_stm && !selected.capitation;
   const repSettle = !!selected?.code && Object.values(REP_ACCOUNTS).flat().includes(selected.code);
-  const renderDetail = (r: LedgerEntry) => <LedgerDetail row={r} account={accountLabel} canReceive={canReceive} repSettle={repSettle} onResync={retry} />;
+  const renderDetail = (r: LedgerEntry) => <LedgerDetail row={r} account={accountLabel} canReceive={canReceive} repSettle={repSettle} capitation={!!selected?.capitation} onResync={retry} />;
 
   return (
     <div className="flex flex-col gap-5">
@@ -337,7 +351,18 @@ export function ArLedger() {
           )}
           {account && (
             <section className="flex flex-col gap-2">
-              <h2 className="text-title">{accountLabel}</h2>
+              <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
+                <h2 className="text-title">{accountLabel}</h2>
+                {canReceive && selected?.code && (
+                  <ReceiptBatch
+                    account={selected.code}
+                    onDone={() => {
+                      retry();
+                      setGridKey((k) => k + 1);
+                    }}
+                  />
+                )}
+              </div>
               <DataGrid<LedgerEntry, EntriesPage>
                 key={gridKey}
                 endpoint="/api/fund/ar-ledger/entries"

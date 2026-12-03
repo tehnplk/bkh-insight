@@ -441,7 +441,7 @@ test("ทุก route ที่บันทึกวันที่ใบเส�
     ลงรับรายแถว: [POST, { action: "receive", id: 1, ...no }],
     เพิ่มเองพร้อมใบเสร็จ: [ADD, { transfer_date: "2025-11-27", account_code: "4301020105.214", amount: 100, note: null, ...no }],
     "ตัดด้วย STM": [SETTLE, { stm_file_id: "7", ...no }],
-    บันทึกรับเงิน: [CASH, { patient_type: "OP", ref: "1", amount: 100, close: false, ...no }],
+    บันทึกรับเงิน: [CASH, { items: [{ patient_type: "OP", ref: "1", amount: 100, close: false }], ...no }],
   };
   for (const [name, [run, body]] of Object.entries(routes))
     for (const receipt_date of [undefined, null, "", " ", "26/11/2569", "2026-13-40", "2026-02-30"]) {

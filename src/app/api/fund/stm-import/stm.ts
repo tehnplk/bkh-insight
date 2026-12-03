@@ -317,20 +317,31 @@ function parseUc(sheets: [string, WorkSheet][]): Omit<ParsedStm, "docNo" | "hcod
 }
 
 // ---------- OFC / CSMBS (OP{yyyymm} / IP{yyyymm}) ----------
-// STM ของ ขสมก. (BMT) และ BKK เป็นไฟล์แบบเดียวกับ OFC ทุกช่อง (หัวตาราง เลขที่เอกสาร) ในไฟล์จึงแยกสิทธิไม่ได้ ดู csmbsScheme
+// STM ของ กทม. (BKK), ขสมก. (BMT) และรถไฟ (SRT) เป็นไฟล์แบบเดียวกับ OFC ทุกช่อง (หัวตาราง เลขที่เอกสาร) ในไฟล์จึงแยกสิทธิไม่ได้ ดู csmbsScheme
 
-/** สิทธิที่ผู้นำเข้าระบุให้ STM แบบ csmbs ได้ (นำเข้าอัตโนมัติส่ง BMT) */
-export const CSMBS_SCHEMES = ["OFC", "BMT"];
+/** สิทธิที่ผู้นำเข้าระบุให้ STM แบบ csmbs ได้ (นำเข้าอัตโนมัติส่ง OFC/BMT ; อัปโหลดเองเลือกในหน้า /fund/stm-import) */
+export const CSMBS_SCHEMES = ["OFC", "BKK", "BMT", "SRT"];
+export const CSMBS_NEED_SCHEME = "ไฟล์นี้เป็น STM แบบ OFC ซึ่งใช้กับ OFC, กทม., ขสมก. และรถไฟ และไม่พบ REP ที่บอกสิทธิ เลือกสิทธิของไฟล์แล้วนำเข้าใหม่";
+
+/** หลักแรกของเลขท้ายเลขที่เอกสาร STM แบบ csmbs (<hcode>_(OP|IP)<yyyymm>_<NN>) -> สิทธิ ; หลักฐาน: ไฟล์จริง กทม. _11, ขสมก. _21, รถไฟ _31, OFC ที่มี REP ยืนยัน _01/_02 */
+const DOC_SCHEME: Record<string, string> = { 0: "OFC", 1: "BKK", 2: "BMT", 3: "SRT" };
+/** สิทธิจากเลขที่เอกสาร ; null = รูปแบบไม่ตรงหรือหลักแรก 4–9 (ไม่รู้) */
+export const docScheme = (docNo: string | null) => DOC_SCHEME[/^\d{5}_(OP|IP)\d{6}_(\d)\d$/.exec(docNo ?? "")?.[2] ?? ""] ?? null;
 
 /**
- * สิทธิของไฟล์ STM แบบ csmbs: scheme ของ REP ในไฟล์ (rep_row ที่ไม่ใช่ UCS) ก่อน เพราะเป็นหลักฐานจากไฟล์ REP จริง
- * แล้วค่อยค่าที่ผู้นำเข้าระบุ ไม่มีทั้งคู่ = OFC ; REP หลายสิทธิ หรือไม่ตรงกับที่ระบุ = throw
+ * สิทธิของไฟล์ STM แบบ csmbs ตามลำดับหลักฐาน: scheme ของ REP ในไฟล์ (rep_row ที่ไม่ใช่ UCS) > เลขท้ายเลขที่เอกสาร (docScheme) > ค่าที่ผู้นำเข้าระบุ
+ * แหล่งใดขัดกัน = throw ; ไม่มีเลย = throw (เคยเดาเป็น OFC ทำให้ STM รถไฟลงเป็น OFC) ; REP หลายสิทธิ = throw
  */
-export function csmbsScheme(sent: string | null, repSchemes: string[]): string {
+export function csmbsScheme(sent: string | null, repSchemes: string[], docNo: string | null = null): string {
   if (repSchemes.length > 1) throw new Error(`REP ในไฟล์เป็นหลายสิทธิ (${repSchemes.join(", ")})`);
   const rep = repSchemes[0] ?? null;
+  const doc = docScheme(docNo);
+  if (rep && doc && rep !== doc) throw new Error(`REP ในไฟล์เป็นสิทธิ ${rep} ไม่ตรงกับเลขที่เอกสาร ${docNo} ซึ่งเป็นของ ${doc}`);
   if (rep && sent && rep !== sent) throw new Error(`REP ในไฟล์เป็นสิทธิ ${rep} ไม่ตรงกับ STM ${sent} ที่ระบุ`);
-  return rep ?? sent ?? "OFC";
+  if (doc && sent && doc !== sent) throw new Error(`เลขที่เอกสาร ${docNo} เป็น STM ของ ${doc} ไม่ตรงกับ STM ${sent} ที่ระบุ`);
+  const scheme = rep ?? doc ?? sent;
+  if (!scheme) throw new Error(CSMBS_NEED_SCHEME);
+  return scheme;
 }
 
 const OFC_DETAIL_HEAD: [number, string][] = [
