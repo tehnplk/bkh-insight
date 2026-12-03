@@ -10,9 +10,12 @@ import { formatBaht, formatCompactBaht, formatCount } from "@/lib/number-format"
 import { THAI_MONTHS_SHORT, formatThaiDate } from "@/lib/thai-date";
 import { DEBTOR_STATUSES, STATUS_LABEL, type DebtorStatus, type DebtorType } from "@/app/api/fund/uc-debtor/debtor";
 import type { Amount, Totals, UcDashboard as Data } from "@/app/api/fund/uc-dashboard/dashboard";
-import { btn, focusRing, useJson, useUrlParams } from "../_components/ui";
+import { usePersistedFilter } from "@/lib/persisted-filter";
+import { DASHBOARD_SCHEMES, DEFAULT_DASHBOARD_SCHEME, parseDashboardScheme, schemeColor } from "@/app/api/fund/schemes/schemes";
+import { btn, focusRing, useJson, useUrlParams } from "../../_components/ui";
 
-export const TITLE = "ภาพรวมลูกหนี้ UC";
+export const TITLE = "ภาพรวมลูกหนี้รายสิทธิ";
+const PARAMS = ["scheme", "fy"] as const;
 
 /** การ์ดลอยบนพื้น bg-background (แบบเดียวกับหน้าแรก) */
 const card = "rounded-2xl bg-surface shadow-sm ring-1 ring-line/60";
@@ -34,10 +37,10 @@ const lastDay = (ym: string) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 
 const thaiTime = (iso: string) =>
   new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 
-/** link ไปรายการลูกหนี้ของเดือนนั้น (/fund/uc-debtor รับช่วงได้ไม่เกิน 31 วัน) end ไม่เกินวันสุดท้ายของข้อมูล */
+/** link ไปรายการลูกหนี้ของเดือนนั้น (/fund/uc-debtor รับช่วงได้ไม่เกิน 31 วัน) end ไม่เกินวันสุดท้ายของข้อมูล ; หน้านั้นเป็นของ UC เท่านั้น สิทธิอื่นไม่มี link */
 function debtorHref(d: Data, type: DebtorType, ym: string, status: DebtorStatus) {
   const start = `${ym}-01`;
-  if (start > d.end) return undefined;
+  if (d.scheme !== "UCS" || start > d.end) return undefined;
   const end = lastDay(ym) < d.end ? lastDay(ym) : d.end;
   return `/fund/uc-debtor?${new URLSearchParams({ type, start, end, status })}`;
 }
@@ -139,7 +142,7 @@ function KpiRow({ data: d }: { data: Data }) {
   return (
     <dl className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
       <Kpi
-        label="ลูกหนี้ UC รวม"
+        label="ลูกหนี้รวม"
         // ต่ำกว่า xl การ์ดแรกกว้างสองช่อง แถวที่เหลือจึงเต็มพอดี (2+2+1 / 3+2) ไม่มีการ์ดค้างแถวเดียว
         className="col-span-2 xl:col-span-1"
         icon={Wallet}
@@ -236,7 +239,7 @@ function Monthly({ data: d, className }: { data: Data; className?: string }) {
   const name = TYPES.find((t) => t.value === type)!.name;
   return (
     <Card
-      id="uc-monthly"
+      id="dash-monthly"
       title="ลูกหนี้รายเดือนตามสถานะ REP"
       sub={`ปีงบ ${d.fy} · ${name} · แกน: ล้านบาท`}
       aside={<TypeToggle value={type} onChange={setType} />}
@@ -268,7 +271,7 @@ function StatusShare({ data: d }: { data: Data }) {
     [d],
   );
   return (
-    <Card id="uc-share" title="สัดส่วนลูกหนี้ตามสถานะ" sub={`ปีงบ ${d.fy} · OPD + IPD`}>
+    <Card id="dash-share" title="สัดส่วนลูกหนี้ตามสถานะ" sub={`ปีงบ ${d.fy} · OPD + IPD`}>
       <DonutChart
         segments={segments}
         ariaLabel="สัดส่วนยอดลูกหนี้ตามสถานะ REP"
@@ -323,7 +326,7 @@ function StatusShare({ data: d }: { data: Data }) {
 
 function Compare({ data: d }: { data: Data }) {
   return (
-    <Card id="uc-compare" title="OPD เทียบ IPD" sub={`ปีงบ ${d.fy} · สัดส่วนตามยอดลูกหนี้`}>
+    <Card id="dash-compare" title="OPD เทียบ IPD" sub={`ปีงบ ${d.fy} · สัดส่วนตามยอดลูกหนี้`}>
       <div className="flex flex-col gap-6">
         {TYPES.map((t) => {
           const x = d.totals[t.value];
@@ -387,7 +390,7 @@ function Aging({ data: d }: { data: Data }) {
   const max = Math.max(1, ...d.aging.map((a) => a.opd.debtor + a.ipd.debtor));
   const none = both(d, "none");
   return (
-    <Card id="uc-aging" title="ยังไม่มี REP ตามระยะเวลาค้าง" sub={`นับถึง ${formatThaiDate(d.today)} · จากวันรับบริการหรือวันจำหน่าย`}>
+    <Card id="dash-aging" title="ยังไม่มี REP ตามระยะเวลาค้าง" sub={`นับถึง ${formatThaiDate(d.today)} · จากวันรับบริการหรือวันจำหน่าย`}>
       <ul aria-hidden="true" className="flex gap-4 text-xs">
         {TYPES.map((t) => (
           <li key={t.value} className="flex items-center gap-1.5">
@@ -454,7 +457,9 @@ const fundLabel = (key: string) => (key.includes(" / ") ? key.slice(key.indexOf(
 
 function Funds({ data: d }: { data: Data }) {
   const rows = useMemo(() => {
-    const all = [...(d.affiliation ? [{ key: "ต้นสังกัด", label: "ต้นสังกัด", amount: d.affiliation }] : []), ...d.funds.map((f) => ({ ...f, label: fundLabel(f.key) }))]
+    // net_affiliation: UC = ชดเชยต้นสังกัด, สิทธิอื่น = PP (rep.ts เก็บแยกจากค่ารักษา)
+    const aff = d.scheme === "UCS" ? "ต้นสังกัด" : "PP";
+    const all = [...(d.affiliation ? [{ key: aff, label: aff, amount: d.affiliation }] : []), ...d.funds.map((f) => ({ ...f, label: fundLabel(f.key) }))]
       .filter((f) => f.amount > 0)
       .sort((a, b) => b.amount - a.amount);
     if (all.length <= FUND_LIMIT) return all;
@@ -467,7 +472,7 @@ function Funds({ data: d }: { data: Data }) {
   );
   // ไม่แสดงยอดรวม: fund_amounts รวมกันไม่เท่าชดเชยสุทธิ (ต่างราว 0.2%) จะขัดกับ KPI "ชดเชยตาม REP"
   return (
-    <Card id="uc-funds" title="ชดเชยตามกองทุน" sub={`ปีงบ ${d.fy} · ตาม REP ล่าสุด`}>
+    <Card id="dash-funds" title="ชดเชยตามกองทุน" sub={`ปีงบ ${d.fy} · ตาม REP ล่าสุด`}>
       {rows.length ? (
         <>
           <RankedBarChart items={items} ariaLabel="ชดเชยตามกองทุน" onSelect={noop} />
@@ -516,7 +521,7 @@ function Errors({ data: d }: { data: Data }) {
     [d],
   );
   return (
-    <Card id="uc-errors" title="รหัส error ตามยอดลูกหนี้" sub={`ปีงบ ${d.fy} · 10 อันดับ · visit ที่มีหลายรหัสนับทุกรหัส`}>
+    <Card id="dash-errors" title="รหัส error ตามยอดลูกหนี้" sub={`ปีงบ ${d.fy} · 10 อันดับ · visit ที่มีหลายรหัสนับทุกรหัส`}>
       {items.length ? (
         <>
           <RankedBarChart items={items} ariaLabel="รหัส error ตามยอดลูกหนี้" onSelect={onSelect} />
@@ -559,14 +564,27 @@ function Errors({ data: d }: { data: Data }) {
 /* ---------- page body ---------- */
 
 const Title = () => <h1 className="text-title text-balance">{TITLE}</h1>;
+type Scheme = (typeof DASHBOARD_SCHEMES)[number];
 
-function Header({ data, loading, setFy }: { data?: Data; loading?: boolean; setFy: (fy: string) => void }) {
+function Header({ scheme, setScheme, data, loading, setFy }: { scheme: Scheme; setScheme: (s: string) => void; data?: Data; loading?: boolean; setFy: (fy: string) => void }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <Title />
-      {data && (
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs text-muted tabular-nums">{loading ? "กำลังคำนวณ…" : `คำนวณเมื่อ ${thaiTime(data.generatedAt)} น.`}</span>
+      <div className="flex flex-wrap items-center gap-3">
+        {data && <span className="text-xs text-muted tabular-nums">{loading ? "กำลังคำนวณ…" : `คำนวณเมื่อ ${thaiTime(data.generatedAt)} น.`}</span>}
+        <label className="flex items-center gap-2 text-sm">
+          {/* สีประจำสิทธิเดียวกับการ์ดของ /fund/schemes */}
+          <span aria-hidden="true" className="size-2.5 rounded-full" style={{ background: schemeColor(scheme.key) }} />
+          <span className="text-muted">สิทธิ</span>
+          <select value={scheme.value} onChange={(e) => setScheme(e.target.value)} className={SELECT_CLASS}>
+            {DASHBOARD_SCHEMES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {data && (
           <label className="flex items-center gap-2 text-sm">
             <span className="text-muted">ปีงบประมาณ</span>
             <select value={data.fy} onChange={(e) => setFy(e.target.value)} className={SELECT_CLASS}>
@@ -577,13 +595,13 @@ function Header({ data, loading, setFy }: { data?: Data; loading?: boolean; setF
               ))}
             </select>
           </label>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
 
-export function UcDashboardSkeleton() {
+export function SchemeDashboardSkeleton() {
   const block = "animate-pulse rounded-2xl bg-surface motion-reduce:animate-none";
   return (
     <div className="flex flex-col gap-5">
@@ -603,10 +621,14 @@ export function UcDashboardSkeleton() {
   );
 }
 
-export function UcDashboard() {
-  const { fy, set } = useUrlParams(["fy"]);
-  const setFy = (v: string) => set({ fy: v });
-  const { data, error, loading, retry } = useJson<Data>(`/api/fund/uc-dashboard${fy ? `?${new URLSearchParams({ fy })}` : ""}`);
+export function SchemeDashboard() {
+  usePersistedFilter("fund/schemes/dashboard", ["scheme"]);
+  const p = useUrlParams(PARAMS);
+  // ค่านอก allowlist ใช้ค่าเริ่มต้น (route ตรวจซ้ำ)
+  const scheme = parseDashboardScheme(p.scheme) ?? parseDashboardScheme(DEFAULT_DASHBOARD_SCHEME)!;
+  const setFy = (v: string) => p.set({ fy: v });
+  const setScheme = (v: string) => p.set({ scheme: v });
+  const { data, error, loading, retry } = useJson<Data>(`/api/fund/schemes/dashboard?${new URLSearchParams({ scheme: scheme.value, ...(p.fy ? { fy: p.fy } : {}) })}`);
   // ระหว่างโหลดปีงบใหม่ คงผลเดิมไว้แบบจาง ไม่กระพริบเป็น skeleton
   const [shown, setShown] = useState<Data>();
   if (data && data !== shown) setShown(data);
@@ -614,7 +636,7 @@ export function UcDashboard() {
   if (error) {
     return (
       <div className="flex flex-col gap-5">
-        <Header data={shown} setFy={setFy} />
+        <Header scheme={scheme} setScheme={setScheme} data={shown} setFy={setFy} />
         <div role="alert" className={`${card} p-5`}>
           <Empty
             icon={<CircleAlert aria-hidden className="size-5" />}
@@ -629,13 +651,15 @@ export function UcDashboard() {
       </div>
     );
   }
-  if (!shown) return <UcDashboardSkeleton />;
+  if (!shown) return <SchemeDashboardSkeleton />;
   const d = shown;
   const empty = d.totals.opd.total.count + d.totals.ipd.total.count === 0;
+  // ระหว่างโหลดสิทธิใหม่ d ยังเป็นของสิทธิเดิม ชื่อในข้อความจึงอ่านจาก d
+  const label = parseDashboardScheme(d.scheme)?.label ?? d.scheme;
 
   return (
     <div className="flex flex-col gap-5">
-      <Header data={d} loading={loading} setFy={setFy} />
+      <Header scheme={scheme} setScheme={setScheme} data={d} loading={loading} setFy={setFy} />
       <div aria-busy={loading} className={`flex flex-col gap-4 transition-opacity duration-200 ${loading ? "opacity-60" : ""}`}>
         {!d.hasRep && (
           <p role="status" className="inline-flex w-fit flex-wrap items-center gap-x-2 gap-y-1 rounded-full border border-warning-line bg-warning-soft py-1.5 pr-1.5 pl-3 text-sm text-warning">
@@ -648,7 +672,10 @@ export function UcDashboard() {
         )}
         {empty ? (
           <div className={`${card} p-5`}>
-            <Empty icon={<Wallet aria-hidden className="size-5" />} title={`ไม่มีลูกหนี้ UC ในปีงบ ${d.fy}`} />
+            <Empty
+              icon={<Wallet aria-hidden className="size-5" />}
+              title={d.pttypes ? `ไม่มีลูกหนี้${label}ในปีงบ ${d.fy}` : `ไม่มีสิทธิใน HOSxP ที่ตั้งกองทุน (hipdata_code) เป็น ${d.scheme} จึงไม่มีลูกหนี้ให้จับคู่กับ REP`}
+            />
           </div>
         ) : (
           <>
