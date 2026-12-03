@@ -6,8 +6,8 @@ import { clearPersistedFilters, setStorageUser } from "@/lib/persisted-filter";
 import { Icon } from "./icons";
 import { adminSection } from "./nav-items";
 
-/** จุดแจ้งเตือนต่อลิงก์ในเมนู (key = href) danger = สีแดง notice = สี accent */
-export type MenuAlerts = Record<string, { level: "notice" | "danger"; reason: string }>;
+/** จุดแจ้งเตือนต่อลิงก์ในเมนู (key = href) danger = สีแดง notice = สี accent ; label = ลิงก์ที่ไม่อยู่ใน adminSection แสดงเป็นรายการของตัวเองเหนือกลุ่มผู้ดูแลระบบ */
+export type MenuAlerts = Record<string, { level: "notice" | "danger"; reason: string; label?: string }>;
 const dotClass = (level: "notice" | "danger") => `size-2 shrink-0 rounded-full ${level === "danger" ? "bg-danger" : "bg-accent"}`;
 
 // Thai leading vowels (เ แ โ ใ ไ) are written before the consonant; skip them so "เอก" gives "อ", not "เ".
@@ -42,6 +42,7 @@ export function ProfileMenu({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const alertList = Object.values(alerts);
+  const alertLinks = Object.entries(alerts).filter(([href, a]) => a.label && !adminSection.children.some((l) => l.href === href));
   const topAlert = alertList.find((a) => a.level === "danger") ?? alertList[0];
 
   // บอก storage ว่าใครใช้ browser นี้อยู่ (ค่าที่จำต่อผู้ใช้จะได้ไม่ปนกันบนเครื่องที่ใช้ร่วมกัน)
@@ -128,6 +129,20 @@ export function ProfileMenu({
       >
         {/* The name is hidden on the collapsed rail, so the flyout repeats it as a heading. */}
         <p className="hidden truncate px-3 pt-1.5 pb-1 text-xs font-semibold text-muted collapsed:block">{name}</p>
+        {alertLinks.length > 0 && (
+          <>
+            {alertLinks.map(([href, a]) => (
+              <Link key={href} href={href} role="menuitem" tabIndex={-1} onClick={() => menuRef.current?.hidePopover()} className={itemClass}>
+                <Icon name="alert" className="size-4 shrink-0 text-muted" />
+                <span className="min-w-0 flex-1 truncate">{a.label}</span>
+                <span title={a.reason} className={dotClass(a.level)}>
+                  <span className="sr-only">{a.reason}</span>
+                </span>
+              </Link>
+            ))}
+            <div role="separator" className="my-1 h-px bg-line" />
+          </>
+        )}
         {admin && (
           <>
             <div role="group" aria-labelledby={adminId}>

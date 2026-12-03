@@ -246,6 +246,8 @@ export async function loadRep(q: Query, repNo: string): Promise<{ file: FileInfo
 }
 
 /** ก่อนรัน migration (42703 ไม่มีคอลัมน์) ตอบ 503 พร้อมชื่อไฟล์ migration ของคอลัมน์นั้นแทน 500 */
+/** POST ตัดลูกหนี้ที่เข้าทะเบียนรายที่พักไม่ได้เพราะยังไม่มีตาราง: ROLLBACK ทั้งชุด */
+export const CASE_NOT_MIGRATED = "ยังไม่ได้ตัดลูกหนี้: ยังไม่ได้รัน migration ทะเบียนรายที่พัก (202612031400_ar_case.sql) แจ้งผู้ดูแลระบบ";
 export function notMigrated(e: unknown) {
   const { code, message } = e as { code?: string; message?: string };
   if (code !== "42703") throw e;

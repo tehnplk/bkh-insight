@@ -36,6 +36,8 @@ registerHooks({
 const { POST } = await import("./route.ts");
 const { GET: PREVIEW } = await import("./preview/route.ts");
 const { GET: REP_LIST } = await import("./rep/route.ts");
+const { CASE_NOT_MIGRATED } = await import("./sql.ts");
+const { postFailure } = await import("./settle.ts");
 
 const AN = "690000001";
 const A = { receipt_no: "40485/60", receipt_date: "2026-11-20" };
@@ -114,7 +116,10 @@ const post = async (raw) => {
   const body = { fingerprint: await fingerprint(raw), ...raw };
   globalThis.log = [];
   const res = await POST(new Request("http://x", { method: "POST", body: JSON.stringify(body) }));
-  return { status: res.status, ...(await res.json()) };
+  const out = { status: res.status, ...(await res.json()) };
+  // ทะเบียนรายที่พัก (SQL ขึ้นต้นด้วย WITH จึงไม่อยู่ใน wrote): เขียนได้เฉพาะเมื่อสำเร็จ หรือ 409 "ไม่มีรายการที่ตัด" (ทุกรายพัก) ; 409/400 อื่นต้องไม่เขียนอะไรเลย
+  if (out.status !== 200 && !/^ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้/.test(out.error ?? "")) assert.ok(!globalThis.log.some(([sql]) => sql.includes("INSERT INTO ar_case")), out.error);
+  return out;
 };
 const wrote = () => globalThis.log.some(([sql]) => /^(INSERT|UPDATE)/.test(sql));
 const preview = async (qs) => {
@@ -795,3 +800,46 @@ for (const [name, doc] of Object.entries(ALL_DOCS))
     assert.equal((await post({ ...body, close: [...s.bulk.keys, "IP:690000002"] })).status, 200);
     assert.deepEqual(diffs(), [200, -1000]);
   });
+
+test("ทะเบียนรายที่พัก: ยืนยันเอกสารแล้วรายที่พักเข้า ar_case ใน lock หลังลงสมุด ; ทุกรายพัก = เข้าทะเบียนอย่างเดียวแล้วตอบ 409 เดิม ; 409 อื่นไม่เขียนอะไร", async () => {
+  const AN2 = "690000002";
+  Object.assign(db.file, { scheme: "OFC", doc_no: "STM-OFC-1" });
+  db.lines = [{ ...stmLine, paid_total: "1000.00" }, { ...stmLine, id: "2", tran_id: "T2", an: AN2, paid_total: "500.00" }];
+  db.debts = [
+    { ...debt, account_code: "1102050101.402", balance: "1500.00" },
+    { ...debt, ref: AN2, an: AN2, account_code: "1102050101.402", balance: "0.00", owed: "0.00" },
+  ];
+  const item = { patient_type: "IP", ref: AN2, vn: null, an: AN2, reason: "hold_closed", doc: "STM STM-OFC-1", amount: 500 };
+  const at = (s) => globalThis.log.findIndex(([sql]) => sql.includes(s));
+  const registered = () => globalThis.log.filter(([sql]) => sql.includes("INSERT INTO ar_case")).map(([, p]) => [JSON.parse(p[0]), p[1]]);
+  // ลายนิ้วมือไม่ตรง = 409 ไม่เขียนทั้งสมุดและทะเบียน (post ตรวจทะเบียนให้ทุก 409 อื่น)
+  const stale = await post({ stm_file_id: "7", ...A, fingerprint: "0".repeat(64) });
+  assert.deepEqual([stale.status, wrote(), at("ar_case")], [409, false, -1]);
+  const res = await post({ stm_file_id: "7", ...A });
+  assert.equal(res.status, 200);
+  assert.ok(at("LOCK") === 0 && at("INSERT INTO ar_ledger") < at("INSERT INTO ar_case"));
+  assert.deepEqual(registered(), [[[item], "settle"]]);
+  db.lines = [db.lines[1]];
+  db.debts = [db.debts[1]];
+  const held = await post({ stm_file_id: "7", ...A });
+  assert.equal(held.status, 409);
+  assert.match(held.error, /^ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้.* · เข้าทะเบียนรายที่พักแล้ว 1 รายการ$/);
+  assert.deepEqual([registered(), globalThis.log.some(([sql]) => /^INSERT INTO ar_(ledger|settle_batch)/.test(sql))], [[[[item], "settle"]], false]);
+});
+
+test("ยังไม่ได้รัน migration ทะเบียนรายที่พัก: POST ROLLBACK แล้วตอบ 409 ข้อความชัด หน้าเว็บจึงรู้ว่าไม่ได้บันทึก (5xx = ไม่ทราบผล)", async () => {
+  Object.assign(db.file, { scheme: "OFC" });
+  db.lines = [{ ...stmLine, paid_total: "1000.00" }, { ...stmLine, id: "2", tran_id: "T2", an: "690000002", paid_total: "500.00" }];
+  db.debts = [{ ...debt, account_code: "1102050101.402", balance: "1500.00" }, { ...debt, ref: "690000002", an: "690000002", account_code: "1102050101.402", balance: "0.00", owed: "0.00" }];
+  const fp = await fingerprint({ stm_file_id: "7" });
+  const tx = globalThis.fakeTx;
+  globalThis.fakeTx = async (sql, params) => {
+    if (sql.includes("INSERT INTO ar_case")) throw Object.assign(new Error('relation "ar_case" does not exist'), { code: "42P01" });
+    return tx(sql, params);
+  };
+  const res = await POST(new Request("http://x", { method: "POST", body: JSON.stringify({ stm_file_id: "7", ...A, fingerprint: fp }) }));
+  const body = await res.json();
+  assert.deepEqual([res.status, body.error], [409, CASE_NOT_MIGRATED]);
+  assert.deepEqual(postFailure(res.status, body.error), { unknown: false, error: CASE_NOT_MIGRATED });
+  globalThis.fakeTx = tx;
+});

@@ -22,6 +22,7 @@ const STUBS = {
   "../_lib/fund": stub(`export const badRequest = (error) => Response.json({ error }, { status: 400 }), unauthorized = () => Response.json({}, { status: 401 });
     export const isAuthed = async () => !!globalThis.fake.session, round2 = Number;`),
   "@/app/api/fund/ar-sync/sync": new URL("./sync.ts", import.meta.url).href,
+  "@/lib/ar-case-access": new URL("../../../../lib/ar-case-access.ts", import.meta.url).href,
   "@/app/api/fund/_lib/fund": stub('export const inList = (e, n) => `${e} IN (${Array(n).fill("?")})`; export const loadLookups = async () => ({});'),
   // เหมือน loadSubfunds จริง: OP ที่ส่ง range และเกิน 1,000 key อ่านตามวัน จึงไม่เห็นรายการที่ลงวันนอกช่วง (fake.late)
   "@/app/api/fund/_lib/subfund": stub(`export const loadSubfunds = async (side, ans, _lk, opts) => {
@@ -2635,4 +2636,47 @@ test("ค้างชำระรายวัน: ใบเสร็จที่
   assert.deepEqual(await added(() => runCaseSync({ an: PA_A }, "test")), [["settle", `PA-${PA_A}`, "1102050102.107", "500.00", "2026-10-12"]]);
   assert.deepEqual(await added(() => runCaseSync({ an: PA_A }, "test")), []);
   assert.equal(await runCaseSync({ vn: "690910000099" }, "test"), null);
+});
+
+test("ทะเบียนรายที่พัก: รายที่พักของรอบเข้า ar_case ด้วย connection ของคิว ; ล้มไม่ทำให้รอบล้มแต่ผลของรอบบอก ; รายรายใช้ SAVEPOINT ใน transaction เดียวกัน", async () => {
+  const insight = fake.insight;
+  const calls = [];
+  fake.insight = async (sql, params, client) => {
+    if (sql.includes("INSERT INTO ar_case (")) {
+      calls.push({ items: JSON.parse(params[0]), source: params[1], client: client.id });
+      if (fake.caseFail) throw Object.assign(new Error("relation \"ar_case\" does not exist"), { code: "42P01" });
+    }
+    if (sql.startsWith("UPDATE ar_sync_log")) calls.push({ log: client.id });
+    return insight(sql, params, client);
+  };
+  // รายวัน: AN ที่ตัดแล้วแต่ HOSxP เหลือ 0 = พัก (zero)
+  db.ipt = [admit(AN, "2026-11-20", "Y")];
+  await daily();
+  assert.deepEqual(calls.filter((c) => c.items), []); // ไม่มีรายที่พัก = ไม่เขียนทะเบียน
+  db.ledger.push(settle(AN, "-18512.00"));
+  db.ipt = [admit(AN, "2026-11-20", "Y", { uc_money: "0" })];
+  calls.length = 0;
+  const ok = await daily();
+  const [reg, log] = calls;
+  assert.deepEqual(reg.items, [{ patient_type: "IP", ref: AN, vn: null, an: AN, reason: "zero", doc: null, amount: null }]);
+  assert.deepEqual([reg.source, reg.client, "case_register_failed" in ok.counts], ["sync", log.log, false]);
+  fake.caseFail = true;
+  const failed = await daily();
+  assert.deepEqual([failed.error, failed.counts.case_register_failed, failed.held.total], [null, 1, 1]);
+  // รายราย: ล้มแล้ว ROLLBACK TO SAVEPOINT รายการที่ลงยังอยู่ใน transaction เดียวกันและบันทึกผลได้
+  await setUp();
+  db.ledger.push(manual(AN, "-200.00"));
+  db.ipt = [admit(AN, J, "N")];
+  server.log.length = 0;
+  const out = await runCaseSync({ an: AN }, "test");
+  const sqls = server.log.map((l) => l.sql);
+  assert.deepEqual([out.held, out.counts.case_register_failed], [["not_due"], 1]);
+  assert.ok(sqls.indexOf("SAVEPOINT ar_case") < sqls.indexOf("ROLLBACK TO SAVEPOINT ar_case") && sqls.indexOf("ROLLBACK TO SAVEPOINT ar_case") < sqls.findIndex((q) => q.startsWith("UPDATE ar_sync_log")));
+  assert.equal(new Set(server.log.filter((l) => /ar_case|ar_sync_log/.test(l.sql)).map((l) => l.id)).size, 1);
+  assert.equal(caseOutcome({ ...out, held: out.held }).warn, true);
+  fake.caseFail = false;
+  server.log.length = 0;
+  const again = await runCaseSync({ an: AN }, "test");
+  assert.deepEqual(["case_register_failed" in again.counts, server.log.some((l) => l.sql === "RELEASE SAVEPOINT ar_case")], [false, true]);
+  fake.insight = insight;
 });

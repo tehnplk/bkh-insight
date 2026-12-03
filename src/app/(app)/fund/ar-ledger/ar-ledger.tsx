@@ -16,7 +16,7 @@ import { HeldCases } from "../_components/held-cases";
 import { AdjustRequestForm, AdjustRequests, CashReceiptForm, Journal, TrialBalance } from "./ar-ledger-extras";
 import { ReceiptBatch } from "./receipt-batch";
 import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
-import { KIND_LABEL, MISSING_RULE, arrearsSummary, failedRunRule, isArrearsRef, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
+import { CASE_REGISTER_FAILED, KIND_LABEL, MISSING_RULE, arrearsSummary, failedRunRule, isArrearsRef, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
 import { REP_ACCOUNTS, stmOnlyText } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
@@ -309,6 +309,11 @@ export function ArLedger() {
           รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: ตั้งหนี้ใหม่จากใบนอกช่วงที่ดึงของ visit ที่มี CR {formatCount(d.lastSync.counts.opd_outside_set ?? 0)} ใบ ·
           ใบในสมุดที่ HOSxP ไม่ส่งมาแล้ว {formatCount(d.lastSync.counts.opd_missing ?? 0)} ใบ (ยอดรวมคงเดิม {MISSING_RULE}) · visit ที่ข้ามเพราะสมุดเปลี่ยนระหว่างอ่าน{" "}
           {formatCount(d.lastSync.counts.opd_changed ?? 0)} ราย
+        </p>
+      ) : null}
+      {d?.lastSync?.counts.case_register_failed ? (
+        <p role="alert" className="text-sm text-warning">
+          รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: {CASE_REGISTER_FAILED}
         </p>
       ) : null}
       {d?.lastSync?.counts.opd_moved ? (
