@@ -1,7 +1,7 @@
 // ทะเบียนรายที่ระบบพักไว้ (/fund/ar-cases) แบบ pure: เหตุและคำแนะนำ (ใช้ข้อความเดิมของ ar-sync/ar-settle), รายที่เข้าทะเบียน และตรวจ body ของ PATCH
 // ทดสอบด้วย cases.test.mjs ; หน้าเว็บ import ไฟล์นี้ได้
 import type { GridPage } from "@/lib/grid-query";
-import { HELD_ADVICE, HOLD_LABEL, type Held, type PatientType } from "../ar-sync/ledger";
+import { HELD_ADVICE, HOLD_LABEL, isArrearsRef, type Held, type PatientType } from "../ar-sync/ledger";
 import { HOLD_REASON, STATUS_LABEL, closeWarnText, type DebtRow, type PreviewRow } from "../ar-settle/settle";
 
 export const CASE_STATUSES = ["open", "checking", "closed"] as const;
@@ -39,9 +39,13 @@ export function reasonAdvice(source: CaseSource, reason: string): string[] {
 /** หนึ่งรายที่เข้าทะเบียน ; vn/an ว่างได้ (SQL เติมจากแถว set ของหนี้) ; amount = บาท */
 export type CaseItem = { patient_type: PatientType; ref: string; vn: string | null; an: string | null; reason: string; doc: string | null; amount: number | null };
 
-/** รายที่งานดึงยอดพัก (counts.held ของชุดที่ COMMIT แล้ว) ; ref = หนี้หลัก ไม่มียอด */
+/** รายที่งานดึงยอดพัก (counts.held ของชุดที่ COMMIT แล้ว) ; ref = หนี้หลัก ไม่มียอด ; ค้างชำระ ref = PA-<vn|an> จึงตัด prefix ออกเป็น vn/an */
 export const heldItems = (held: Iterable<Held>): CaseItem[] =>
-  [...held].map((h) => ({ patient_type: h.patient_type, ref: h.ref, vn: null, an: h.patient_type === "IP" ? h.ref : null, reason: h.reason, doc: null, amount: null }));
+  [...held].map((h) => {
+    const pa = isArrearsRef(h.ref);
+    const id = pa ? h.ref.slice(3) : h.ref;
+    return { patient_type: h.patient_type, ref: h.ref, vn: pa && h.patient_type === "OP" ? id : null, an: h.patient_type === "IP" ? id : null, reason: h.reason, doc: null, amount: null };
+  });
 
 /**
  * รายของเอกสารที่ตัดลูกหนี้ที่ต้องมีคนตาม (แถวตัวอย่างที่คำนวณใน lock): พักไว้ทุกเหตุ (reason = status hold_*), ขาด/เกินคนละหนี้ทุกราย (mixed)

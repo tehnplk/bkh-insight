@@ -72,6 +72,10 @@ test("heldItems: ref = หนี้หลัก ไม่มียอด IP ม�
     { patient_type: "OP", ref: "1001", vn: null, an: null, reason: "admit", doc: null, amount: null },
     { patient_type: "IP", ref: "690000001", vn: null, an: "690000001", reason: "zero", doc: null, amount: null },
   ]);
+  // ค้างชำระ (PA-) vn/an ไม่มี prefix
+  assert.deepEqual(heldItems([{ patient_type: "OP", ref: "PA-690910000001", reason: "arrears_negative" }, { patient_type: "IP", ref: "PA-690000777", reason: "arrears_negative" }]).map((c) => [c.ref, c.vn, c.an]), [
+    ["PA-690910000001", "690910000001", null], ["PA-690000777", null, "690000777"],
+  ]);
 });
 
 const row = (o) => ({ key: `${o.patient_type}:${o.ref}`, closable: false, close_amount: 0, close_default: false, paid: 0, remaining: 0, lines: 1, ...o });
