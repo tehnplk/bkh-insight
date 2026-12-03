@@ -4,6 +4,7 @@ import { escapeLike, hisQuery, insightQuery } from "@/lib/db";
 import { parseColumnFilters, parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { columnFilterWhere, loadFacet, type ColumnFilterDefs, type SqlValue } from "@/lib/column-filter-sql";
 import { xlsxResponse } from "@/lib/xlsx";
+import { TEAMS, TEAM_LABEL, type Team } from "@/lib/ar-case-access";
 
 export type AdminUser = {
   id: string; // bigint comes back as a string
@@ -12,6 +13,7 @@ export type AdminUser = {
   fname: string;
   lname: string;
   role: string;
+  teams: Team[]; // กลุ่มงาน (หนึ่งคนหลายกลุ่ม) มีผลเมื่อ login ใหม่เหมือน role
   is_approve: boolean;
   job_position: string | null;
   organizations: Organization[]; // set at sign-in from the SSO profile (src/auth.ts)
@@ -64,7 +66,8 @@ export async function GET(request: NextRequest) {
   const args = [like, ...cfw.params] as SqlValue[];
   if (cf.query.facet) return Response.json(await loadFacet(insightQuery, FILTER_DEFS, cf.query.facet, cf.query.facetQ, "FROM users", { sql: where, params: args }, "pg"));
   // sort is from the allowlist, so it is safe as an identifier.
-  const select = `SELECT id, provider_id, pname, fname, lname, role, is_approve, job_position, organizations, login_count, his_doctor_code
+  // teams ผ่าน to_jsonb: ก่อนรัน migration 202612031400 ได้ [] หน้ารายชื่อยังใช้ได้
+  const select = `SELECT id, provider_id, pname, fname, lname, role, COALESCE(to_jsonb(users) -> 'teams', '[]'::jsonb) AS teams, is_approve, job_position, organizations, login_count, his_doctor_code
 FROM users
 ${where}
 ORDER BY ${sort ?? "id"} ${dir === "desc" ? "DESC" : "ASC"}, id`;
@@ -74,6 +77,7 @@ ORDER BY ${sort ?? "id"} ${dir === "desc" ? "DESC" : "ASC"}, id`;
       ...r,
       no: i + 1,
       org_names: r.organizations.map((o) => o.org_name).filter(Boolean).join(", "),
+      team_names: r.teams.map((t) => TEAM_LABEL[t] ?? t).join(", "),
     }));
     return xlsxResponse<(typeof rows)[number]>("users.xlsx", [
       { key: "no", header: "ลำดับ", width: 8 },
@@ -85,6 +89,7 @@ ORDER BY ${sort ?? "id"} ${dir === "desc" ? "DESC" : "ASC"}, id`;
       { key: "job_position", header: "ตำแหน่ง", width: 28 },
       { key: "org_names", header: "หน่วยบริการ", width: 36 },
       { key: "role", header: "role", width: 10 },
+      { key: "team_names", header: "กลุ่มงาน", width: 20 },
       { key: "is_approve", header: "อนุมัติ", width: 10 },
       { key: "login_count", header: "จำนวนครั้งที่เข้าใช้งาน", width: 18, type: "count" },
       { key: "his_doctor_code", header: "รหัสแพทย์ HOSxP", width: 14 },
@@ -108,7 +113,8 @@ const DOCTOR_CODE = /^[0-9A-Za-z]{1,10}$/; // same as the users.his_doctor_code 
 
 // One change per request, logged with the admin's name from the session (never from the body):
 //   { id: "12", approve: true | false }  or  { id: "12", role: "user" | "admin" }  or  { id: "12", his_doctor_code: "123" | null }
-// A role change takes effect at that user's next sign-in (the role lives in their JWT).
+//   or  { id: "12", teams: ["insurance", "finance"] } (ทั้งชุด, [] = ไม่มีกลุ่ม)
+// A role or teams change takes effect at that user's next sign-in (both live in their JWT).
 export async function POST(request: Request) {
   const { error, name, userId } = await adminSession();
   if (error) return error;
@@ -116,8 +122,30 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const id = body?.id;
   if (typeof id !== "string" || !ID.test(id)) return Response.json({ error: "id ต้องเป็นจำนวนเต็มบวก" }, { status: 400 });
-  if (["approve", "role", "his_doctor_code"].filter((k) => k in body).length !== 1) {
-    return Response.json({ error: "ส่ง approve, role หรือ his_doctor_code อย่างใดอย่างหนึ่ง" }, { status: 400 });
+  if (["approve", "role", "his_doctor_code", "teams"].filter((k) => k in body).length !== 1) {
+    return Response.json({ error: "ส่ง approve, role, his_doctor_code หรือ teams อย่างใดอย่างหนึ่ง" }, { status: 400 });
+  }
+
+  if ("teams" in body) {
+    const teams = body.teams;
+    if (!Array.isArray(teams) || teams.length > TEAMS.length || !teams.every((t) => (TEAMS as readonly unknown[]).includes(t)) || new Set(teams).size !== teams.length) {
+      return Response.json({ error: `teams ต้องเป็นรายการจาก ${TEAMS.join(", ")} ไม่ซ้ำ` }, { status: 400 });
+    }
+    const updated = await insightQuery<{ id: string; teams: Team[] }>(
+      `UPDATE users
+SET teams = $2::text[],
+    log = log || jsonb_build_array(jsonb_build_object('at', now(), 'action', 'set_teams', 'teams', to_jsonb($2::text[]), 'by', $3::text))
+WHERE id = $1
+RETURNING id, teams`,
+      [id, TEAMS.filter((t) => teams.includes(t)), name],
+    ).catch((e) => {
+      if ((e as { code?: string }).code === "42703") return null;
+      throw e;
+    });
+    if (!updated) return Response.json({ error: "ยังไม่ได้รัน migration ทะเบียนรายที่พัก (202612031400_ar_case.sql)" }, { status: 503 });
+    const [row] = updated;
+    if (!row) return Response.json({ error: "ไม่พบผู้ใช้" }, { status: 404 });
+    return Response.json(row);
   }
 
   // { id, his_doctor_code: "123" | null }: code must exist in HOSxP doctor with a 13-digit cid (never returned)

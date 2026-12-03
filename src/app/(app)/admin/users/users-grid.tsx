@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, useTransition } from "react";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
 import { formatCount } from "@/lib/number-format";
+import { TEAMS, TEAM_LABEL, type Team } from "@/lib/ar-case-access";
 import type { AdminUser, Organization } from "@/app/api/admin/users/route";
 
 const col = gridColumnHelper<AdminUser>();
@@ -41,6 +42,11 @@ const columns = col.columns([
     header: "role",
     cell: (info) => <RoleCell user={info.row.original} reload={() => info.table.options.meta?.reload()} />,
     meta: filter,
+  }),
+  col.accessor("teams", {
+    header: "กลุ่มงาน",
+    enableSorting: false,
+    cell: (info) => <TeamsCell user={info.row.original} reload={() => info.table.options.meta?.reload()} />,
   }),
   col.accessor("is_approve", {
     header: "สถานะ",
@@ -127,6 +133,48 @@ function RoleCell({ user, reload }: { user: AdminUser; reload: () => void }) {
           primary={false}
           reload={reload}
         />
+      )}
+    </span>
+  );
+}
+
+// กลุ่มงาน (หนึ่งคนหลายกลุ่ม) ติ๊กแล้วบันทึกทันทีทั้งชุด ; มีผลเมื่อผู้ใช้คนนั้น login ใหม่เหมือน role
+function TeamsCell({ user, reload }: { user: AdminUser; reload: () => void }) {
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const name = `${user.fname} ${user.lname}`;
+  function toggle(team: Team, on: boolean) {
+    const teams = TEAMS.filter((t) => (t === team ? on : user.teams.includes(t)));
+    setError(null);
+    startTransition(async () => {
+      const res = await fetch("/api/admin/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: user.id, teams }) });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setError(data?.error ?? `บันทึกไม่สำเร็จ (HTTP ${res.status})`);
+        return;
+      }
+      reload();
+    });
+  }
+  return (
+    <span className="inline-flex items-center gap-3 whitespace-nowrap">
+      {TEAMS.map((t) => (
+        <label key={t} className="inline-flex cursor-pointer items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={user.teams.includes(t)}
+            disabled={pending}
+            onChange={(e) => toggle(t, e.target.checked)}
+            aria-label={`${TEAM_LABEL[t]} ของ ${name}`}
+            className="size-4 cursor-pointer accent-[var(--accent)] outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-50"
+          />
+          <span aria-hidden="true">{TEAM_LABEL[t]}</span>
+        </label>
+      ))}
+      {error && (
+        <span role="alert" className="text-danger">
+          {error}
+        </span>
       )}
     </span>
   );

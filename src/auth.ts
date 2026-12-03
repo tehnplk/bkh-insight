@@ -4,20 +4,23 @@ import type { Provider } from "next-auth/providers";
 import Credentials from "next-auth/providers/credentials";
 import { insightQuery } from "@/lib/db";
 
-// userId = users.id (absent for the super user), role = users.role ("admin" for the super user).
+// userId = users.id (absent for the super user), role = users.role ("admin" for the super user),
+// teams = users.teams (insurance/finance, absent for the super user).
 declare module "next-auth" {
   interface User {
     userId?: string;
     role?: string;
+    teams?: string[];
   }
   interface Session {
-    user: { userId?: string; role?: string } & DefaultSession["user"];
+    user: { userId?: string; role?: string; teams?: string[] } & DefaultSession["user"];
   }
 }
 declare module "@auth/core/jwt" {
   interface JWT {
     userId?: string;
     role?: string;
+    teams?: string[];
   }
 }
 
@@ -97,7 +100,7 @@ ON CONFLICT (provider_id) DO UPDATE
       job_position = $6,
       organizations = $7::jsonb,
       login_count = users.login_count + 1
-RETURNING id, role, permission, is_approve`;
+RETURNING id, role, to_jsonb(users) -> 'teams' AS teams, permission, is_approve`;
 
 // users.organizations: [{ org_code, org_name, job_position }], never null. Several orgs come in profile.organizations[];
 // today the IdP sends one org as flat claims (org_code, org_name, job_position).
@@ -120,7 +123,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (account?.provider !== "plkhealth") return true;
       const sub = str(profile?.sub);
       if (!sub) return false;
-      const [row] = await insightQuery<{ id: string; role: string; is_approve: boolean }>(UPSERT_USER, [
+      const [row] = await insightQuery<{ id: string; role: string; teams: string[] | null; is_approve: boolean }>(UPSERT_USER, [
         sub,
         str(profile?.prename),
         str(profile?.fname),
@@ -135,19 +138,22 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // ponytail: without a DB adapter jwt() receives this same user object; with an adapter, look the row up in jwt().
       user.userId = row.id;
       user.role = row.role;
+      user.teams = Array.isArray(row.teams) ? row.teams : []; // null = ยังไม่รัน migration 202612031400 (login ต้องไม่ล้ม)
       return true;
     },
-    // ponytail: role and approval are read at sign-in only, so a change applies at the next sign-in.
+    // ponytail: role, teams and approval are read at sign-in only, so a change applies at the next sign-in.
     jwt({ token, user }) {
       if (user) {
         token.userId = user.userId;
         token.role = user.role;
+        token.teams = user.teams;
       }
       return token;
     },
     session({ session, token }) {
       session.user.userId = token.userId;
       session.user.role = token.role;
+      session.user.teams = token.teams;
       return session;
     },
   },

@@ -288,6 +288,9 @@ export const movedText = (n: string) =>
 export const MISSING_RULE = "ห้ามตัดหนี้ทุกใบของ VN นั้นและห้ามขอปรับปรุงจนกว่าการเงินจะตรวจ";
 const IP_MISSING_RULE = "ห้ามตัดหนี้และห้ามขอปรับปรุงลูกหนี้ของ AN นี้จนกว่าการเงินจะตรวจวันจำหน่าย การล็อก และทุกรายการของ AN ในสมุด เงินที่รับแล้วยังลงไว้ตามเดิม";
 
+/** รายที่พักของรอบนี้เข้าทะเบียนรายที่พัก (/fund/ar-cases) ไม่สำเร็จ (counts.case_register_failed) ; รอบดึงยอดยังสำเร็จตามเดิม */
+export const CASE_REGISTER_FAILED = "รายที่พักของรอบนี้เข้าทะเบียนรายที่พักไม่สำเร็จ แจ้งผู้ดูแลระบบให้ตรวจ ระหว่างนั้นตามรายที่พักจากรายชื่อในหน้าลูกหนี้ตามผังบัญชี";
+
 /** ข้อความผลดึงใหม่รายราย: บอกได้แค่ว่ายอดที่ลงจาก HOSxP ตรง ไม่ใช่ทั้งสมุด และบอกเฉพาะเมื่อ checkCase เทียบแล้วและไม่มีคำเตือนใดเลย */
 export function caseOutcome(r: CaseCheck & { entries: number; held: HoldReason[]; counts: Record<string, number> }): { warn: boolean; text: string } {
   const gone = (key: "opd" | "ipd") => {
@@ -308,6 +311,7 @@ export function caseOutcome(r: CaseCheck & { entries: number; held: HoldReason[]
     ...(ipd.rest ? [`สมุดยังมียอดของ AN นี้ แต่ HOSxP ไม่ส่ง AN นี้มา (ไม่พบหรือไม่เข้าเงื่อนไขตั้งหนี้) ยอดในสมุดคงเดิม ${IP_MISSING_RULE}`] : []),
     ...(ipd.zero ? [`HOSxP ไม่ส่ง AN นี้มา (ไม่พบหรือไม่เข้าเงื่อนไขตั้งหนี้) คงเหลือเป็น 0 แล้ว แต่ AN นี้ยังไม่ผ่านการกระทบยอด ${IP_MISSING_RULE}`] : []),
     ...(r.no_account ? ["หนี้ของรายนี้ยังไม่มีบัญชี จึงยังปิดงวดไม่ได้ แจ้งผู้ดูแลระบบให้ตรวจกติกาที่หน้า บัญชีลูกหนี้ตามสิทธิ"] : []),
+    ...(r.counts.case_register_failed ? [CASE_REGISTER_FAILED] : []),
     ...(r.changed ? ["ข้อมูลเปลี่ยนระหว่างอ่าน จึงยังไม่ได้ลงรายการที่เปลี่ยน กดดึงใหม่อีกครั้ง"] : []),
   ];
   const rule = "ไม่ต้องลงรายการตามกติกา";

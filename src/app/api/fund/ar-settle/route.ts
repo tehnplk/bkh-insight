@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { escapeLike, insightQuery } from "@/lib/db";
+import { escapeLike, insightQuery, type InsightTx } from "@/lib/db";
 import { parseColumnFilters, parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { columnFilterWhere, loadFacet, type ColumnFilterDefs, type SqlValue } from "@/lib/column-filter-sql";
 import { formatBaht, formatCount } from "@/lib/number-format";
@@ -9,12 +9,14 @@ import { xlsxResponse } from "@/lib/xlsx";
 import { LEDGER_START } from "../ar-sync/ledger";
 import { locked } from "../ar-sync/sync";
 import { settleFingerprint } from "./fingerprint";
+import { settleItems, type CaseItem } from "../ar-cases/cases";
+import { registerCases } from "../ar-cases/sql";
 import {
-  REP_DISABLED_MSG, REP_SETTLE_ENABLED, cutOf, cutSummary, parseSettleBody, planSettle, postReceipt, receiptChanged, repGateReason, shouldClose,
+  REP_DISABLED_MSG, REP_SETTLE_ENABLED, cutOf, cutSummary, parseSettleBody, planSettle, postReceipt, previewRows, receiptChanged, repGateReason, shouldClose,
   type SettleCounts, type SettleFileRow, type SettleResult,
 } from "./settle";
 import {
-  BATCH_COUNTS_SQL, BATCH_INSERT_SQL, CUT_BATCH_INSERT_SQL, REP_BATCH_INSERT_SQL, REP_SETTLE_INSERT_SQL, SETTLE_INSERT_SQL, loadBatches, loadFile, loadOpenFrom, loadRep, notMigrated,
+  BATCH_COUNTS_SQL, BATCH_INSERT_SQL, CUT_BATCH_INSERT_SQL, REP_BATCH_INSERT_SQL, REP_SETTLE_INSERT_SQL, SETTLE_INSERT_SQL, CASE_NOT_MIGRATED, loadBatches, loadFile, loadOpenFrom, loadRep, notMigrated,
 } from "./sql";
 
 // ตัดลูกหนี้ด้วย STM แบบ manual ทีละไฟล์ STM: GET รายการไฟล์ + สถานะการตัด (สัญญา DataGrid), POST ตัดหนี้ของไฟล์หนึ่งไฟล์
@@ -90,6 +92,12 @@ class SettleError extends Error {
   }
 }
 const cents = (v: string | number) => Math.round(Number(v) * 100);
+/** เข้าทะเบียนรายที่พักใน transaction ของการตัด ; ยังไม่มีตาราง = ROLLBACK ทั้งชุด จึงตอบ 409 (หน้าเว็บรู้ว่าไม่ได้บันทึก ; 5xx = ไม่ทราบผล) */
+const register = (tx: InsightTx, cases: CaseItem[]) =>
+  registerCases(tx, cases, "settle").catch((e: { code?: string; message?: string }) => {
+    if (e?.code === "42P01" && /ar_case/.test(e.message ?? "")) throw new SettleError(CASE_NOT_MIGRATED, 409);
+    throw e;
+  });
 const STALE = "คำขอนี้ยังไม่ได้บันทึกรายการใด: ข้อมูลไม่ตรงกับตัวอย่างที่ยืนยัน ถ้าคำขอก่อนหน้าขาดการเชื่อมต่อหรือไม่ได้รับคำตอบ ให้ตรวจ \"ประวัติการตัด\" ก่อน เพราะอาจบันทึกไปแล้ว จากนั้นตรวจตัวอย่างใหม่ ทั้งยอดและช่องติ๊ก แล้วยืนยันอีกครั้ง ถ้ายังขึ้นข้อความนี้ ให้โหลดหน้าใหม่";
 
 /**
@@ -111,7 +119,7 @@ export async function POST(request: NextRequest) {
   const by = session.user.name ?? "";
   if (!by) return Response.json({ error: "ไม่พบชื่อผู้ใช้ใน session" }, { status: 400 });
   try {
-    const result = await locked(async (tx): Promise<SettleResult> => {
+    const result = await locked(async (tx): Promise<SettleResult | { registered: number }> => {
       const rep = body.rep_no;
       const repData = rep ? await loadRep(tx, rep) : null;
       const stmData = rep ? null : await loadFile(tx, body.stm_file_id!);
@@ -130,8 +138,12 @@ export async function POST(request: NextRequest) {
       if (changed) throw new SettleError(changed, 409);
       const cut = receipts && cutOf(receipts, part);
       const labor = cut ? cutSummary(data.lines, data.debts, cut, data.file.deduction ?? 0, await loadBatches(tx, body.stm_file_id!)).labor : 0;
-      const now = settleFingerprint({ ...data, cut, receipt: part, gate: repData?.gate, labor, open_from: await loadOpenFrom(tx) });
+      const shown = previewRows(data.lines, data.debts, [], data.file.patient_type, cut);
+      const now = settleFingerprint({ ...data, cut, receipt: part, gate: repData?.gate, labor, open_from: await loadOpenFrom(tx), rows: shown });
       if (body.fingerprint !== now) throw new SettleError(STALE, 409);
+      // ทะเบียนรายที่พัก: รายพัก, ผู้ป่วยนอกที่ปิดส่วนต่างไม่ได้ และขาด/เกินคนละหนี้ ของเอกสารนี้ (เขียนหลังเทียบลายนิ้วมือผ่านเท่านั้น)
+      const doc = rep ? `REP ${data.file.scheme} ${rep}` : `STM ${data.file.doc_no}${part ? ` · ชุดโอน ${part.smt_batch}` : ""}`;
+      const cases = settleItems(shown, data.debts, doc);
       let unseen = 0;
       const closed = new Set<string>();
       const entries = planSettle(data.lines, data.debts, {
@@ -144,7 +156,8 @@ export async function POST(request: NextRequest) {
         },
       });
       if (unseen) throw new SettleError(`ยังไม่ได้ตัดลูกหนี้: มี ${formatCount(unseen)} รายที่เลือกปิดส่วนต่าง แต่คำเตือนไม่ตรงกับที่แสดง โหลดตัวอย่างใหม่ อ่านคำเตือน แล้วตรวจและเลือกอีกครั้ง`, 409);
-      if (!entries.length) throw new SettleError("ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้ (ตัดไปแล้ว พักไว้ หรือยังไม่พบหนี้)", 409);
+      // ไม่มีอะไรให้ลงสมุด (เช่น ทุกรายพัก): COMMIT เฉพาะทะเบียน แล้วตอบ 409 เดิม
+      if (!entries.length) return (await register(tx, cases), { registered: cases.length });
       const refused = [...body.close].filter((k) => !closed.has(k)).length;
       if (refused) throw new SettleError(`ยังไม่ได้ตัดลูกหนี้: มี ${formatCount(refused)} รายที่เลือกปิดส่วนต่าง แต่ยังปิดไม่ได้ โหลดตัวอย่างใหม่แล้วอ่านเหตุผลของแต่ละราย`, 409);
       // REP และ UC ผู้ป่วยใน: ใบเสร็จอยู่ที่เงินโอน (แถวที่ migration ถือว่ารับแล้วไม่มีเลขที่ได้)
@@ -168,8 +181,13 @@ export async function POST(request: NextRequest) {
         settle_amount: -sum("settle"), diff_amount: sum("diff"), shifted: rows.filter((r) => r.shifted).length, skipped: entries.length - rows.length,
       };
       await tx(BATCH_COUNTS_SQL, [id, JSON.stringify(counts)]);
+      await register(tx, cases); // transaction เดียวกับการตัด (ล้ม = ไม่บันทึกทั้งชุด)
       return { batch_id: id, ...counts };
     });
+    if ("registered" in result) {
+      const note = result.registered ? ` · เข้าทะเบียนรายที่พักแล้ว ${formatCount(result.registered)} รายการ` : "";
+      return Response.json({ error: `ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้ (ตัดไปแล้ว พักไว้ หรือยังไม่พบหนี้)${note}` }, { status: 409 });
+    }
     return Response.json(result);
   } catch (e) {
     if (e instanceof SettleError) return Response.json({ error: e.message }, { status: e.status });

@@ -4,6 +4,8 @@ import { todayIso } from "@/lib/thai-date";
 import { inList, loadLookups } from "@/app/api/fund/_lib/fund";
 import { loadSubfunds } from "@/app/api/fund/_lib/subfund";
 import { byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
+import { heldItems } from "../ar-cases/cases";
+import { registerCases } from "../ar-cases/sql";
 import {
   ADJUST_ADVICE, ADMIT_NOTE, CR_SPLIT, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
   type AccountRule, type AccountRules, type CaseCheck, type CaseRow, type Entry, type HeldLog, type HeldMap, type HisCancel, type HisDebt, type HisIpd, type HoldReason, type RecomputeState, type Recomputed, type RefState,
@@ -238,6 +240,25 @@ export function queueError(e: unknown): Response | null {
   return Response.json({ error: `${why} งานนี้หยุดแล้ว ${saved} ตรวจสมุดลูกหนี้ก่อนลองใหม่` }, { status: 503 });
 }
 
+/**
+ * รายที่พักเข้าทะเบียน ar_case (/fund/ar-cases) ด้วย connection ของงาน ; ล้มไม่ทำให้รอบล้ม แต่ตั้ง counts.case_register_failed ให้ผลของรอบบอก
+ * และ log แค่รหัส error ; inTx = อยู่ใน transaction ของรายราย จึงกันด้วย SAVEPOINT ; คิวหลุด/หมดเวลา (InsightJobError) = throw ตามเดิม
+ */
+async function registerHeld(q: InsightTx, held: HeldMap, counts: SyncCounts, inTx: boolean) {
+  if (!held.size) return;
+  try {
+    if (inTx) await q("SAVEPOINT ar_case");
+    await registerCases(q, heldItems(held.values()), "sync");
+    if (inTx) await q("RELEASE SAVEPOINT ar_case");
+  } catch (e) {
+    if (e instanceof InsightJobError) throw e;
+    if (inTx) await q("ROLLBACK TO SAVEPOINT ar_case");
+    const code = (e as { code?: unknown }).code;
+    console.error("ar-sync ar_case", typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "error");
+    counts.case_register_failed = 1;
+  }
+}
+
 /** held = รายที่พักของชุดที่ COMMIT แล้วเท่านั้น */
 type Job = { db: Ledger; syncId: string; today: string; counts: SyncCounts; held: HeldMap };
 const addHeld = (held: HeldMap, found: HeldMap) => found.forEach((h, k) => held.set(k, h));
@@ -423,6 +444,7 @@ export async function runSync(
       errors.push((e as Error).message);
     }
     const error = errors.length ? errors.join(" · ").slice(0, 500) : null;
+    await registerHeld(db.query, job.held, job.counts, false);
     const [log] = await db.query<SyncLog>(
       `UPDATE ar_sync_log SET counts = $2, finished_at = now(), error = $3 WHERE id = $1
 RETURNING ${LOG_COLS}`,
@@ -510,6 +532,7 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
       { patient_type: opd ? "OP" : "IP", id, rows, cancelled, known: new Set(known.map((r) => r.ref)), held, changed }, [...states.values()], rules, counts,
     );
     const [after] = await tx<CaseState>(CASE_SQL, [source, id]);
+    await registerHeld(tx, held, counts, true);
     await tx("UPDATE ar_sync_log SET counts = $2, finished_at = now() WHERE id = $1", [syncId, JSON.stringify({ ...counts, held: heldLog(held) })]);
     return {
       sync_id: syncId, counts, entries, booked: Number(after.booked), balance: Number(after.balance),
