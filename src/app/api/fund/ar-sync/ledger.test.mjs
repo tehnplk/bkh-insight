@@ -838,7 +838,7 @@ test("caseOutcome: held or changed never says the amounts match ; backfillStart 
   assert.ok(out({ entries: 1, held: ["zero"] }).text.startsWith("ลงสมุดเพิ่ม 1 รายการ · พักรายการไว้"));
   // ปรับก่อนแล้วใบถูกยกเลิกทีหลัง = ลดซ้ำ จึงต้องให้การเงินตรวจก่อน ; หนี้ที่ตัดแล้วไม่ชี้ไปที่ "ดึงใหม่"
   assert.ok(ADJUST_ADVICE.includes("ห้ามขอหรืออนุมัติปรับปรุงลูกหนี้จนกว่าการเงินจะตรวจทั้งใบเดิมและใบใหม่") && out({ held: ["zero"] }).text.endsWith(ADJUST_ADVICE));
-  assert.deepEqual(HELD_ADVICE.slice(1), [SETTLED_SYNC, ADJUST_ADVICE]);
+  assert.deepEqual(HELD_ADVICE.slice(1, 3), [SETTLED_SYNC, ADJUST_ADVICE]);
   assert.ok(["ใช้ \"ดึงใหม่\" ไม่ได้", "ดึงยอดล่าสุด", "ออกใน 14 วัน", "จำหน่ายใน 120 วัน", "ดึงยอดย้อนหลัง", "ยังไม่ปิดงวด"].every((s) => SETTLED_SYNC.includes(s)));
   const cancelled = out({ entries: 2, counts: { opd_cancel_touched: 1 } });
   assert.ok(cancelled.warn && cancelled.text.includes("ตรวจว่าคงเหลือติดลบหรือไม่ก่อนตัดหนี้"));

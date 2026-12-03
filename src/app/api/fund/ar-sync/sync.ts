@@ -5,9 +5,9 @@ import { inList, loadLookups } from "@/app/api/fund/_lib/fund";
 import { loadSubfunds } from "@/app/api/fund/_lib/subfund";
 import { byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
 import {
-  ADJUST_ADVICE, ADMIT_NOTE, CR_SPLIT, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
+  ADJUST_ADVICE, ADMIT_NOTE, CR_SPLIT, arrearsOwed, arrearsRef, planArrears, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
   type AccountRule, type AccountRules, type CaseCheck, type CaseRow, type Entry, type HeldLog, type HeldMap, type HisCancel, type HisDebt, type HisIpd, type HoldReason, type RecomputeState, type Recomputed, type RefState,
-  type Right, type Source, type SyncCase,
+  type Right, type Source, type SyncCase, type ArrearsCase, type ArrearsEntry, type ArrearsRow, type HisAbort, type HisArrears, type HisReceipt, type PatientType,
 } from "./ledger";
 
 // SQL ฝั่ง his ผ่าน prove-query แล้ว (A/B/C) ห้ามเปลี่ยน logic ถ้าไม่ได้ prove ใหม่
@@ -418,6 +418,7 @@ export async function runSync(
         await syncCancels(job, cancels);
       });
       await step("ผู้ป่วยใน", () => syncIpd(job, windows.ipd, rules));
+      await step("ค้างชำระ", () => syncArrears(job, windows));
     } catch (e) {
       console.error("ar-sync", id, (e as Error).message);
       errors.push((e as Error).message);
@@ -447,7 +448,10 @@ type CaseState = { settled: boolean; debts: number; booked: string; balance: str
 /** ตัดหนี้แล้ว (STM/fwf/รับเงิน) ดึงใหม่ไม่ได้ (route ตอบ 409) */
 export class CaseSettledError extends Error {}
 /** ผลของ POST /api/fund/ar-sync/case (บาท) held = เหตุที่พัก (VN หนึ่งมีได้หลายหนี้), changed = สมุดเปลี่ยนระหว่างอ่าน จึงยังไม่ลงรายการที่เปลี่ยน, ที่เหลือจาก checkCase */
-export type CaseSyncResult = CaseCheck & { sync_id: string; counts: SyncCounts; entries: number; booked: number; balance: number; held: HoldReason[] };
+/** debts = จำนวนหนี้สิทธิ (rcpt_debt/ipt) ของ VN/AN ในสมุด ; arrears = ค้างชำระของผู้ป่วยหลังลง (null = ไม่มี) ข้อความจาก caseOutcome */
+export type CaseSyncResult = CaseCheck & {
+  sync_id: string; counts: SyncCounts; entries: number; debts: number; booked: number; balance: number; held: HoldReason[]; arrears: ArrearsCase | null;
+};
 
 /**
  * ดึงใหม่รายราย (อยู่ในคิว ar_sync): อ่าน HOSxP ของ VN/AN เดียว แล้วลงส่วนต่างด้วย plan* เดียวกับรายวัน ใน transaction เดียวที่ถือ lock เดียวกัน กดซ้ำไม่ลงซ้ำ
@@ -470,10 +474,17 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
     opd ? [] : hisQuery<HisIpd>(IPD_SQL(BY_CASE.ipd), [id, LEDGER_START]),
   ]);
   const [cr, ipCr] = await Promise.all([loadCr(debts.map((d) => d.vn)), loadIpCr(debtAns(ipd))]);
+  // ค้างชำระ: ทุกใบเสร็จ OK ของ vn/an (C2) จึงรู้ใบที่ยกเลิก ; HOSxP ไม่คืนแถว = ยอด 0 (ปรับหนี้ที่มีเป็น 0)
+  const pt: PatientType = opd ? "OP" : "IP";
+  const pa = await paHis(pt, [id]);
+  const paHisRows = pa.length ? pa : [{ patient_type: pt, id, ref_date: null, pttype: null, paid_money: 0, rcpt_before: 0 }];
+  const paReceipts = await byChunks<HisReceipt>([id], PA_RCPT_BY);
   return db.locked(async (tx) => {
     const [before] = await tx<CaseState>(CASE_SQL, [source, id]);
     if (before.settled) throw new CaseSettledError(`รายนี้ตัดหนี้แล้ว (STM, เงินรับล่วงหน้า, เหมาจ่าย หรือรับเงิน) ${SETTLED_SYNC} ${ADJUST_ADVICE}`);
-    if (!before.debts && !debts.length && !cancels.length && !ipd.length) return null;
+    const paLedger = await paRows(tx, [arrearsRef(id)], []);
+    const paAny = paLedger.length > 0 || pa.some((r) => arrearsOwed(r) > 0);
+    if (!before.debts && !debts.length && !cancels.length && !ipd.length && !paAny) return null;
     const [{ id: syncId }] = await tx<{ id: string }>(
       "INSERT INTO ar_sync_log (mode, range_start, range_end, requested_by, case_ref) VALUES ('case', $1, $1, $2, $3) RETURNING id",
       [today, requestedBy, `${opd ? "OP" : "IP"}:${id}`],
@@ -500,6 +511,10 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
       changed = dropChanged(states, prior, ipd) > 0;
       entries += await insert(tx, planIpd(ipd, states, rules, { from: LEDGER_START, to: today }, today, ipCr, held, counts), syncId, counts);
     }
+    const paEntries = paAny ? await insertArrears(tx, planArrears({ his: paHisRows, rows: paLedger, receipts: paReceipts, whole: new Set([arrearsRef(id)]) }, today, held), syncId, counts) : 0;
+    entries += paEntries;
+    const paAfter = paAny ? await paRows(tx, [arrearsRef(id)], []) : [];
+    const baht = (rows: ArrearsRow[]) => rows.reduce((n, r) => n + toCents(r.amount), 0) / 100;
     const rows: CaseRow[] = opd
       ? debts.map((d) => ({ ref: String(d.debt_id), amount: toCents(d.amount), admit: !!d.an, coverage: opdCoverage(d) }))
       : ipd.map((r) => ({ ref: r.an, amount: toCents(r.uc_money), admit: false, coverage: ipdCoverage(r) }));
@@ -512,8 +527,9 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
     const [after] = await tx<CaseState>(CASE_SQL, [source, id]);
     await tx("UPDATE ar_sync_log SET counts = $2, finished_at = now() WHERE id = $1", [syncId, JSON.stringify({ ...counts, held: heldLog(held) })]);
     return {
-      sync_id: syncId, counts, entries, booked: Number(after.booked), balance: Number(after.balance),
+      sync_id: syncId, counts, entries, debts: after.debts, booked: Number(after.booked), balance: Number(after.balance),
       held: [...new Set([...held.values()].map((h) => h.reason))], ...check,
+      arrears: paAfter.length ? { entries: paEntries, booked: baht(paAfter.filter((r) => r.kind !== "settle")), balance: baht(paAfter) } : null,
     };
   });
 }
@@ -700,4 +716,123 @@ async function recompute(db: Ledger, apply: boolean): Promise<RecomputeResult> {
     out.rows_inserted = await insert(tx, plan.flatMap((p) => p.entries), null, {});
     return out;
   });
+}
+
+// ---------- ลูกหนี้ค้างชำระของผู้ป่วย (planArrears ใน ledger.ts) ----------
+// SQL ฝั่ง his ผ่าน prove-query แล้ว (3 ธ.ค. 2569) ห้ามเปลี่ยนโครงถ้าไม่ได้ prove ใหม่ ; rcpt_print.vn = VN (OP) หรือ AN (IP), ยกเลิก = status ABORT
+// A ตั้งหนี้ OP ตามช่วง vstdate (≤ 1 เดือน) ; A2 ตาม vn ไม่กรอง (planArrears ตัดสิน admit/สิทธิ/ยอด)
+const PA_OP_SQL = (where: string, admitted: string) => `SELECT v.vn, v.vstdate, v.pttype, v.paid_money,${admitted}
+       COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
+                 WHERE r.vn = v.vn AND r.status = 'OK' AND r.bill_date <= v.vstdate), 0) AS rcpt_before
+FROM vn_stat v
+JOIN ovst o ON o.vn = v.vn
+WHERE ${where}`;
+const PA_OP_RANGE = PA_OP_SQL(`v.vstdate BETWEEN ? AND ?
+  AND v.paid_money > 0
+  AND v.pttype <> '89'
+  AND (o.an IS NULL OR o.an = '')`, "");
+const PA_OP_BY = (n: number) => PA_OP_SQL(`v.vn IN (${Array(n).fill("?").join(", ")})`, "\n       (o.an IS NOT NULL AND o.an <> '') AS admitted,");
+// B ตั้งหนี้ IP ตามช่วง dchdate (≤ 31 วัน) + i.finance_lock ให้ ipdDue ตัดสิน ; B2 ตาม an ไม่กรอง
+const PA_IP_SQL = (where: string) => `SELECT a.an, a.dchdate, a.pttype, a.paid_money, i.finance_lock,
+       COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
+                 WHERE r.vn = a.an AND r.status = 'OK' AND r.bill_date <= a.dchdate), 0) AS rcpt_before
+FROM an_stat a
+JOIN ipt i ON i.an = a.an
+WHERE ${where}`;
+const PA_IP_RANGE = PA_IP_SQL(`a.dchdate BETWEEN ? AND ?
+  AND a.paid_money > 0
+  AND a.pttype <> '89'`);
+const PA_IP_BY = (n: number) => PA_IP_SQL(`a.an IN (${Array(n).fill("?").join(", ")})`);
+// C ใบเสร็จที่ออกหลังวันของหนี้ตามช่วง bill_date ; C2 ทุกใบ OK ของ vn/an (planArrears กรองวันเอง)
+const PA_RCPT_SQL = (where: string, order: string) => `SELECT r.vn AS ref, r.rcpno, r.bill_date, r.total_amount,
+       CASE WHEN v.vn IS NOT NULL THEN 'OP' ELSE 'IP' END AS side
+FROM rcpt_print r
+LEFT JOIN vn_stat v ON v.vn = r.vn
+LEFT JOIN an_stat a ON a.an = r.vn AND v.vn IS NULL
+WHERE ${where}${order}`;
+const PA_RCPT_RANGE = PA_RCPT_SQL(`r.bill_date BETWEEN ? AND ?
+  AND r.status = 'OK'
+  AND r.bill_date > COALESCE(v.vstdate, a.dchdate)`, "\nORDER BY r.bill_date, r.finance_number");
+const PA_RCPT_BY = (n: number) => PA_RCPT_SQL(`r.vn IN (${Array(n).fill("?").join(", ")}) AND r.status = 'OK'`, "");
+// D ใบเสร็จที่ยกเลิกตามวันยกเลิก (rcpt_abort ไม่มี index ราว 3,000 แถว) ; ยอดกลับรายการใช้ยอดที่สมุดลงไว้ (total_amount ถูกล้างเป็น 0)
+const PA_ABORT_SQL = `SELECT ab.rcpno, ab.abort_date
+FROM rcpt_abort ab
+LEFT JOIN rcpt_print r ON r.rcpno = ab.rcpno
+WHERE ab.abort_date BETWEEN ? AND ?`;
+// ทุกแถว arrears ของ ref ที่ระบุ ($1), ของใบเสร็จ ($2) และหนี้ที่ ref_date อยู่ในช่วง ($3 patient_type, $4..$5 ; ไม่ใช้ส่ง null)
+//   entry_date = วันเดิมก่อนเลื่อนจากงวดปิด (รับชำระ = วันที่ใบเสร็จ ใช้กันนับซ้ำเมื่อวันของหนี้เลื่อน)
+const PA_ROWS_SQL = `SELECT kind, ref, vn, an, patient_type, ref_date, pttype, account_code, amount, rcpno, COALESCE(orig_entry_date, entry_date) AS entry_date FROM ar_ledger
+WHERE source = 'arrears' AND ref IN (SELECT ref FROM ar_ledger WHERE source = 'arrears'
+  AND (ref = ANY($1::text[]) OR rcpno = ANY($2::text[]) OR (kind = 'set' AND patient_type = $3 AND ref_date BETWEEN $4::date AND $5::date)))`;
+const PA_COLS = `${COLS}, rcpno`;
+// ON CONFLICT ไม่ระบุ index: set ซ้ำ (ar_ledger_once_uq) และใบเสร็จ/กลับรายการซ้ำต่อ rcpno (ar_ledger_rcpno_uq) ไม่ลงซ้ำ
+const PA_INSERT_SQL = `INSERT INTO ar_ledger (${PA_COLS}, sync_id)
+SELECT ${PA_COLS}, $2 FROM jsonb_to_recordset($1::jsonb) AS x(source text, kind text, ref text, vn varchar, an varchar, patient_type text,
+  ref_date date, entry_date date, pttype text, hipdata_code text, hospmain text, hospmain_chwpart text, hospmain_type text, account_code text, amount numeric, note text, rcpno text)
+ON CONFLICT DO NOTHING
+RETURNING kind, amount`;
+
+/** คืนจำนวนแถวที่ลงจริง ; counts: arrears_set/adjust/receipt (รับชำระ)/receipt_void (กลับรายการใบที่ยกเลิก) */
+async function insertArrears(tx: InsightTx, entries: ArrearsEntry[], syncId: string | null, counts: SyncCounts) {
+  let n = 0;
+  for (let i = 0; i < entries.length; i += CHUNK)
+    for (const r of await tx<{ kind: string; amount: string }>(PA_INSERT_SQL, [JSON.stringify(entries.slice(i, i + CHUNK)), syncId])) {
+      bump(counts, `arrears_${r.kind === "settle" ? (Number(r.amount) < 0 ? "receipt" : "receipt_void") : r.kind}`);
+      n++;
+    }
+  return n;
+}
+
+type PaOp = { vn: string; vstdate: string; pttype: string | null; paid_money: string; rcpt_before: string; admitted?: number };
+type PaIp = { an: string; dchdate: string | null; pttype: string | null; paid_money: string; rcpt_before: string; finance_lock: string | null };
+const paOp = (r: PaOp): HisArrears => ({ patient_type: "OP", id: String(r.vn), ref_date: r.vstdate, pttype: r.pttype, paid_money: r.paid_money, rcpt_before: r.rcpt_before, admitted: r.admitted });
+const paIp = (r: PaIp): HisArrears => ({ patient_type: "IP", id: String(r.an), ref_date: r.dchdate, pttype: r.pttype, paid_money: r.paid_money, rcpt_before: r.rcpt_before, finance_lock: r.finance_lock });
+const paHis = (pt: PatientType, ids: string[]) =>
+  pt === "OP" ? byChunks<PaOp>(ids, PA_OP_BY).then((rs) => rs.map(paOp)) : byChunks<PaIp>(ids, PA_IP_BY).then((rs) => rs.map(paIp));
+const paRows = (q: InsightTx, refs: string[], rcpnos: string[], w?: { patient_type: PatientType; from: string; to: string }) =>
+  q<ArrearsRow>(PA_ROWS_SQL, [refs, rcpnos, w?.patient_type ?? null, w?.from ?? null, w?.to ?? null]);
+const idOf = (ref: string) => ref.slice(3);
+
+type PaBatch = { his: HisArrears[]; receipts?: HisReceipt[]; aborts?: HisAbort[]; window?: { patient_type: PatientType; from: string; to: string }; whole?: Set<string> };
+/**
+ * อ่าน HOSxP ของชุดแล้วลงใต้ lock: หนี้ในสมุดของช่วงที่ his ไม่คืน อ่านซ้ำตาม vn/an (A2/B2) ; ref ที่จะตั้งใหม่อ่านทุกใบเสร็จ (C2) ให้ใบที่ออกก่อนตั้งหนี้ลงด้วย
+ * คืนจำนวนต่อชนิด (นับหลัง COMMIT) และรายที่พัก ; ลำดับ: อ่านสมุด → อ่าน his → lock อ่านสมุดใหม่แล้ววางแผน (งานในคิว ar_sync เท่านั้นที่เขียน source นี้)
+ */
+async function postArrears(db: Ledger, b: PaBatch, today: string, syncId: string | null) {
+  const refsOf = (xs: { id?: string; ref?: string }[]) => xs.map((x) => arrearsRef(x.id ?? x.ref!));
+  const before = await paRows(db.query, refsOf(b.his), [], b.window);
+  const found = new Set(refsOf(b.his));
+  const missing = [...new Set(before.filter((r) => r.kind === "set" && !found.has(r.ref)).map((r) => idOf(r.ref)))];
+  const his = [...b.his, ...(b.window && missing.length ? await paHis(b.window.patient_type, missing) : [])];
+  const known = new Set(before.filter((r) => r.kind === "set").map((r) => r.ref));
+  const fresh = his.filter((r) => arrearsOwed(r) > 0 && !known.has(arrearsRef(r.id))).map((r) => r.id);
+  const receipts = [...(b.receipts ?? []), ...(await byChunks<HisReceipt>(fresh, PA_RCPT_BY))];
+  const held: HeldMap = new Map();
+  const counts: SyncCounts = {};
+  await db.locked(async (tx) => {
+    const rows = await paRows(tx, [...refsOf(his), ...refsOf(receipts), ...(b.whole ?? [])], (b.aborts ?? []).map((a) => a.rcpno), b.window);
+    await insertArrears(tx, planArrears({ ...b, his, rows, receipts }, today, held), syncId, counts);
+  });
+  return { counts, held };
+}
+
+/** ค้างชำระของรอบรายวัน/ย้อนหลัง: OP ตามช่วง opd, IP ตามช่วง ipd (ชุดละ ≤31 วัน), แล้วใบเสร็จ (C) และใบยกเลิก (D) ตามช่วง opd */
+async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: { from: string; to: string }; ipd: { from: string; to: string } }) {
+  const add = (r: { counts: SyncCounts; held: HeldMap }) => {
+    for (const [k, n] of Object.entries(r.counts)) bump(counts, k, n);
+    addHeld(held, r.held);
+  };
+  for (const c of chunkRange(w.opd.from, w.opd.to)) {
+    const his = (await hisQuery<PaOp>(PA_OP_RANGE, [c.from, c.to])).map(paOp);
+    add(await postArrears(db, { his, window: { patient_type: "OP", ...c } }, today, syncId));
+  }
+  for (const c of chunkRange(w.ipd.from, w.ipd.to)) {
+    const his = (await hisQuery<PaIp>(PA_IP_RANGE, [c.from, c.to])).map(paIp);
+    add(await postArrears(db, { his, window: { patient_type: "IP", ...c } }, today, syncId));
+  }
+  for (const c of chunkRange(w.opd.from, w.opd.to)) {
+    const receipts = await hisQuery<HisReceipt>(PA_RCPT_RANGE, [c.from, c.to]);
+    const aborts = await hisQuery<HisAbort>(PA_ABORT_SQL, [c.from, c.to]);
+    if (receipts.length || aborts.length) add(await postArrears(db, { his: [], receipts, aborts }, today, syncId));
+  }
 }

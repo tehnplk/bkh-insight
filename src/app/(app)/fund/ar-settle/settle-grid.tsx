@@ -127,7 +127,6 @@ export function SettleGrid() {
           renderDetail={(r) => <SettleFile doc="rep" id={r.rep_no} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ REP ${r.rep_no}`}
           detailSize="wide"
-          searchSize="compact"
         />
       ) : (
         <DataGrid<SettleFileRow>
@@ -139,7 +138,6 @@ export function SettleGrid() {
           renderDetail={(r) => <SettleFile doc="stm" id={r.id} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ ${r.doc_no}`}
           detailSize="wide"
-          searchSize="compact"
         />
       )}
     </div>

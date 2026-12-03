@@ -1,6 +1,6 @@
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
-import { HELD_ADVICE, HOLD_LABEL, familyKey, type MergedHeld } from "@/app/api/fund/ar-sync/ledger";
+import { HELD_ADVICE, HOLD_LABEL, familyKey, heldRefLabel, type MergedHeld } from "@/app/api/fund/ar-sync/ledger";
 import { focusRing } from "./ui";
 
 const TH = "sticky top-0 bg-surface px-3 py-2 font-medium";
@@ -32,7 +32,7 @@ function HeldList({ held: { cases, cut, daily, incomplete } }: { held: MergedHel
       </summary>
       <div className="mt-3 flex flex-col gap-3">
         <p className="max-w-[75ch]">
-          หนี้เหล่านี้ตัดหรือปรับด้วยมือแล้ว ถ้าลงรายการต่อ หนี้จะถูกปิดหรือคงเหลือติดลบ จึงไม่ลงรายการใดของหนี้นั้น
+          หนี้เหล่านี้ตัด รับชำระ หรือปรับด้วยมือแล้ว ถ้าลงรายการต่อ หนี้จะถูกปิดหรือคงเหลือติดลบ จึงไม่ลงรายการใดของหนี้นั้น
         </p>
         {timed && (
           <p className="max-w-[75ch] tabular-nums">
@@ -63,7 +63,7 @@ function HeldList({ held: { cases, cut, daily, incomplete } }: { held: MergedHel
               <tbody>
                 {cases.map((c) => (
                   <tr key={familyKey(c)} className="border-t border-line">
-                    <td className={`${TD} whitespace-nowrap tabular-nums`}>{c.patient_type === "IP" ? "AN" : "OP"} {c.ref}</td>
+                    <td className={`${TD} whitespace-nowrap tabular-nums`}>{heldRefLabel(c)}</td>
                     <td className={TD}>{HOLD_LABEL[c.reason]}</td>
                     {timed && <td className={`${TD} whitespace-nowrap tabular-nums`}>{at(c.found_at)}</td>}
                   </tr>

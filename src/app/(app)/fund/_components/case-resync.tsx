@@ -11,9 +11,8 @@ type Result = { tone: "muted" | "warning" | "danger"; text: string };
 const TONE = { muted: "text-muted", warning: "text-warning", danger: "text-danger" };
 
 function describe(r: CaseSyncResult): Result {
-  const { warn, text } = caseOutcome(r);
-  const balance = r.manual || r.balance !== r.booked ? ` · คงเหลือ ${formatBaht(r.balance)} บาท` : "";
-  return { tone: warn ? "warning" : "muted", text: `${text} · ลงสมุดแล้ว ${formatBaht(r.booked)} บาท${balance}` };
+  const { warn, text } = caseOutcome(r, formatBaht);
+  return { tone: warn ? "warning" : "muted", text };
 }
 
 /** ปุ่มดึงยอดของรายนี้ใหม่จาก HOSxP (POST /api/fund/ar-sync/case) ส่ง vn สำหรับ OPD หรือ an สำหรับ IPD */
