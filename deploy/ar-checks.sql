@@ -1,6 +1,6 @@
 -- ตรวจสมุดลูกหนี้ มีแค่ SELECT/WITH อ่านเฉพาะฐาน insight (PostgreSQL) ทีมพัฒนารันทีละข้อด้วย db-cli
 -- ผลมี VN หรือเลขที่ลูกหนี้ ห้ามส่งออกนอกทีม
--- (2)–(7) อ่านสมุดทั้งตารางหรือเกือบทั้งหมด ให้รัน EXPLAIN ก่อนทุกครั้ง ถ้า plan เปลี่ยนมากให้หยุดและถามทีมพัฒนา ฐานจริงไม่มี statement_timeout คำสั่งจึงรันต่อได้แม้ปิดโปรแกรมฝั่งผู้รันแล้ว
+-- (2)–(8) อ่านสมุดทั้งตารางหรือเกือบทั้งหมด ให้รัน EXPLAIN ก่อนทุกครั้ง ถ้า plan เปลี่ยนมากให้หยุดและถามทีมพัฒนา ฐานจริงไม่มี statement_timeout คำสั่งจึงรันต่อได้แม้ปิดโปรแกรมฝั่งผู้รันแล้ว
 -- ห้ามรันใกล้เวลาสำรองข้อมูล 00:30 น. หรือรอบดึงยอด 01:00 น.
 -- ไม่มีข้อใดแทนการเทียบทุกใบกับ HIS ก่อนตัด .216 หรือเหมาจ่าย .201 ยอดรวมต่อ VN ตรงกันไม่ได้แปลว่าแยกถูก
 -- ถ้าพบแถว ให้ทำตามข้อนั้น ห้ามเพิ่มเงิน ปรับหนี้ หรือยืนยันเอกสารซ้ำก่อนตรวจ
@@ -130,3 +130,32 @@ SELECT settle_batch_id, patient_type, COALESCE(vn, an) AS case_no,
        SUM(amount) FILTER (WHERE amount > 0) AS diff_plus, SUM(amount) FILTER (WHERE amount < 0) AS diff_minus
 FROM ar_ledger WHERE source = 'stm' AND kind = 'diff'
 GROUP BY 1, 2, 3 HAVING bool_or(amount > 0) AND bool_or(amount < 0);
+
+-- (8) แถวตัดหนี้ด้วย STM ที่บัญชีไม่ใช่ของสิทธิของไฟล์ STM (บัญชีต่อสิทธิตรงกับ STM_ACCOUNTS ใน src/app/api/fund/ar-settle/settle.ts แก้ที่นั่นต้องแก้ที่นี่ด้วย)
+-- ก่อน 3 ธ.ค. 2569 การตัดด้วย STM ไม่ดูสิทธิของไฟล์ ไฟล์ OFC จึงอาจตัดหนี้ UC (.202 ฯลฯ) ของ VN/AN เดียวกัน ; รถไฟตัดได้เฉพาะหนี้ hipdata SRT ใน .108/.109
+-- รันเมื่อ: ก่อน release ก่อนตัดหนี้ครั้งแรก และก่อนปิดงวดทุกครั้ง
+-- พบแถว: หยุดและให้การเงินตรวจรายนั้น ห้ามยืนยันเอกสารนั้นซ้ำหรือปรับหนี้ก่อนตรวจ
+SELECT l.id, l.settle_batch_id, l.patient_type, l.ref, l.kind, l.account_code, l.hipdata_code, f.scheme, f.doc_no, l.amount
+FROM ar_ledger l JOIN stm_row r ON r.id = l.stm_row_id JOIN stm_file f ON f.id = r.stm_file_id
+WHERE l.source = 'stm' AND NOT COALESCE(CASE f.scheme
+    WHEN 'UCS' THEN l.account_code <> ALL (ARRAY['1102050101.401', '1102050101.402', '1102050102.803', '1102050102.804', '1102050102.110', '1102050102.111',
+                                                  '1102050102.108', '1102050102.109', '1102050102.801', '1102050102.802'])
+    WHEN 'OFC' THEN l.account_code IN ('1102050101.401', '1102050101.402')
+    WHEN 'BKK' THEN l.account_code IN ('1102050102.803', '1102050102.804')
+    WHEN 'BMT' THEN l.account_code IN ('1102050102.110', '1102050102.111')
+    WHEN 'SRT' THEN l.account_code IN ('1102050102.108', '1102050102.109') AND l.hipdata_code = 'SRT'
+  END, false)
+ORDER BY f.doc_no, l.ref, l.kind;
+
+-- (9) ไฟล์ STM แบบ OFC (csmbs) ที่สิทธิไม่ตรงกับเลขท้ายเลขที่เอกสาร (หลักแรก 0 OFC, 1 กทม., 2 ขสมก., 3 รถไฟ ; docScheme ใน stm-import/stm.ts) หรือ REP ในไฟล์
+-- รันเมื่อ: หลังนำเข้า STM แบบ OFC และก่อนตัดหนี้ด้วยไฟล์เหล่านั้น ; หลัง migration 202612031330 ต้องได้ 0 แถว
+-- พบแถว: ห้ามตัดหนี้ด้วยไฟล์นั้น แจ้งทีมพัฒนา (ไฟล์ที่นำเข้าก่อน 3 ธ.ค. 2569 โดยไม่มี REP ถูกเดาเป็น OFC)
+WITH f AS (
+  SELECT f.id, f.doc_no, f.scheme,
+    CASE substring(f.doc_no from '^\d{5}_(?:OP|IP)\d{6}_(\d)\d$') WHEN '0' THEN 'OFC' WHEN '1' THEN 'BKK' WHEN '2' THEN 'BMT' WHEN '3' THEN 'SRT' END AS doc_scheme,
+    (SELECT array_agg(DISTINCT r.scheme ORDER BY r.scheme) FROM stm_summary s JOIN rep_row r ON r.rep_no = s.rep_no AND r.scheme <> 'UCS'
+     WHERE s.stm_file_id = f.id) AS rep_schemes
+  FROM stm_file f WHERE f.layout = 'csmbs')
+SELECT id, doc_no, scheme, doc_scheme, rep_schemes FROM f
+WHERE (doc_scheme IS NOT NULL AND doc_scheme <> scheme) OR (rep_schemes IS NOT NULL AND rep_schemes <> ARRAY[scheme])
+ORDER BY doc_no;

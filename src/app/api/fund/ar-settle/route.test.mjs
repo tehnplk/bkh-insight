@@ -238,6 +238,8 @@ test("REP หลายใบเสร็จ: เทียบกับใบล�
 
 test("เอกสารที่กรอกใบเสร็จเอง (OFC): ใช้ใบที่กรอกตามเดิม ; ปิดส่วนต่างอย่างเดียวไม่ต้องมีเลขที่ ; เงินโอนที่ไม่ลงบัญชีไม่เกี่ยว", async () => {
   db.file = { ...db.file, scheme: "OFC" };
+  // ไฟล์ OFC ตัดได้เฉพาะบัญชีของ OFC (STM_ACCOUNTS)
+  db.debts = db.debts.map((d) => ({ ...d, account_code: "1102050101.402" }));
   db.rows = [uc(50, { cancelled: true })];
   const body = { stm_file_id: "7", ...A };
   const none = await post({ ...body, receipt_no: null });

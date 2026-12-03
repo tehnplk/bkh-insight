@@ -13,23 +13,29 @@ import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
 import type { ArTrialBalance } from "@/app/api/fund/ar-trial-balance/route";
 import type { TbRow } from "@/app/api/fund/ar-trial-balance/trial-balance";
 import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
-import { ADJUST_ADVICE, LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
+import { ADJUST_ADVICE, LEDGER_START, mayHaveSaved } from "@/app/api/fund/ar-sync/ledger";
 import { MAX_RECEIPT_NO } from "@/app/api/fund/ar-settle/settle";
 import { GlReceiptExport } from "./gl-receipt";
 
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
-const FIELD = `h-9 min-w-0 rounded-md border border-line bg-surface px-3 ${focusRing}`;
-const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-wait disabled:opacity-60 ${focusRing}`;
+export const FIELD = `h-9 min-w-0 rounded-md border border-line bg-surface px-3 ${focusRing}`;
+export const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-wait disabled:opacity-60 ${focusRing}`;
 const thaiDateTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
 const missing = <span className="text-warning">ยังไม่กำหนด</span>;
-const checkbox = `size-4 cursor-pointer accent-accent ${focusRing}`;
+export const checkbox = `size-4 cursor-pointer accent-accent ${focusRing}`;
 
-async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; body: T } | { ok: false; error: string }> {
+/** unsure = ไม่ทราบผล (ไม่มีคำตอบ, 5xx หรืออ่านคำตอบไม่ได้: mayHaveSaved) คำขอที่เขียนข้อมูลอาจบันทึกไปแล้ว */
+export async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; status: number; body: T } | { ok: false; status: number | null; error: string; unsure: boolean }> {
   const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...init }).catch(() => null);
   const body = await res?.json().catch(() => null);
-  return res?.ok ? { ok: true, body } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` };
+  const status = res?.status ?? null;
+  return res?.ok && body
+    ? { ok: true, status: res.status, body }
+    : { ok: false, status, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`, unsure: mayHaveSaved(status, body) };
 }
+/** ข้อความเมื่อบันทึกรับเงินไม่ทราบผล ห้ามบอกว่ายังไม่ได้บันทึก */
+export const RECEIPT_UNSURE = "ไม่ทราบผลการบันทึกรับเงิน ระบบอาจบันทึกไปแล้ว ตรวจรายการในสมุดลูกหนี้ก่อนลองใหม่";
 
 function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
   return (
@@ -283,21 +289,28 @@ export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType:
   function submit() {
     setResult(undefined);
     startTransition(async () => {
-      const r = await send<ReceiptResult>("/api/fund/ar-ledger/receipt", {
+      const r = await send<{ results: ReceiptResult[] }>("/api/fund/ar-ledger/receipt", {
         method: "POST",
-        body: JSON.stringify({ patient_type: patientType, ref: debtRef, amount: Number(amount), receipt_date: date, receipt_no: no, close }),
+        body: JSON.stringify({ items: [{ patient_type: patientType, ref: debtRef, amount: Number(amount), close }], receipt_date: date, receipt_no: no }),
       });
-      if (!r.ok) return setResult({ ok: false, text: r.error });
-      const x = r.body;
+      const reset = () => {
+        setAmount("");
+        setDate("");
+        setNo("");
+        setClose(false);
+        onDone?.();
+      };
+      if (!r.ok) {
+        if (!r.unsure) return setResult({ ok: false, text: `ยังไม่ได้บันทึก: ${r.error}` });
+        setResult({ ok: false, text: RECEIPT_UNSURE });
+        return reset();
+      }
+      const [x] = r.body.results;
       setResult({
         ok: true,
         text: `บันทึกรับเงิน ${formatBaht(x.settle)} บาท${x.diff ? ` · ปิดส่วนต่าง ${formatBaht(x.diff)} บาท` : ""} · คงเหลือ ${formatBaht(x.balance)} บาท${x.shifted ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
       });
-      setAmount("");
-      setDate("");
-      setNo("");
-      setClose(false);
-      onDone?.();
+      reset();
     });
   }
   return (

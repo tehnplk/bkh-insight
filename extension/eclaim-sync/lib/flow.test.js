@@ -117,8 +117,8 @@ test("plan splits found / already / pending / skipped", async () => {
   assert.deepEqual(res.stats["Hsub รพ.สต."], { found: 4, already: 1, pending: 2, imported: 0, failed: 0, skipped: 1 });
   assert.deepEqual(res.skips.at(-1), { g: "Hsub รพ.สต.", reason: lib.HSUB_NO_STM, n: 1 });
   for (const t of res.todo) assert.ok(!lib.ecRequest(t.kind, t.p).error, t.name); // ค่าที่ plan ส่งต่อผ่านการตรวจของ extension
-  assert.equal(progress.length, 5 + 12 + 1 + 1 + 2 + 1); // REP, STM UC, Hsub, OFC, BMT OP/IP, จบ
-  assert.deepEqual(progress.at(-1), { done: 21, total: 21, label: "" });
+  assert.equal(progress.length, 6 + 12 + 1 + 1 + 2 + 1); // REP (6 สิทธิ), STM UC, Hsub, OFC, BMT OP/IP, จบ
+  assert.deepEqual(progress.at(-1), { done: 22, total: 22, label: "" });
 });
 
 test("plan stops on expired e-Claim, cancel and unknown hcode; HTTP errors per list continue", async () => {
@@ -133,10 +133,21 @@ test("plan stops on expired e-Claim, cancel and unknown hcode; HTTP errors per l
   await assert.rejects(lib.plan(NOV, none, { delayMs: 0 }), lib.Stop);
   const err = fakeIo();
   err.list = async () => ({ status: 500 });
-  assert.equal((await lib.plan(NOV, err, { delayMs: 0 })).failures.length, 21);
+  assert.equal((await lib.plan(NOV, err, { delayMs: 0 })).failures.length, 22);
   const noExt = fakeIo();
   noExt.list = async () => null; // extension ไม่ตอบ
   await assert.rejects(lib.plan(NOV, noExt, { delayMs: 0 }), lib.Stop);
+});
+
+test("STM OFC ส่ง scheme OFC ให้ route (route ไม่เดาสิทธิของไฟล์แบบ OFC)", async () => {
+  const ofcList = LISTS.ofcList;
+  LISTS.ofcList = () => [{ ...ofcList()[0], doc: "12345_IP202611_02", personType: "2" }];
+  try {
+    const res = await lib.plan(NOV, fakeIo(), { delayMs: 0 });
+    assert.deepEqual(res.todo.filter((t) => t.g === "STM OFC").map((t) => [t.name, t.fields]), [["STM_12345_IP202611_02.xls", { scheme: "OFC" }]]);
+  } finally {
+    LISTS.ofcList = ofcList;
+  }
 });
 
 test("plan skips OFC without zone/province", async () => {

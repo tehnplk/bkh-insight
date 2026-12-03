@@ -1406,3 +1406,62 @@ test("ช่องติ๊กทุกราย + ติ๊กเอง: ติ
   assert.ok(checked > 10, String(checked));
   assert.deepEqual(lib.closeSelection(null, []), { keys: [], parts: { over: { n: 0, amount: 0 }, under: { n: 0, amount: 0 } } });
 });
+
+test("STM แบบ csmbs (OFC/BKK/BMT) ตัดได้เฉพาะบัญชีของสิทธิตัวเอง ; ไฟล์ UC ไม่ตัดบัญชีของสิทธิเหล่านี้และ อปท. ; ยังต้องเป็น settles_by_stm", () => {
+  const bkk = opDebt("1", "500.00", { account_code: "1102050102.803" });
+  const ofc = opDebt("2", "500.00", { account_code: "1102050101.401" });
+  const uc = opDebt("3", "500.00", { account_code: "1102050101.216" });
+  const off = opDebt("4", "500.00", { account_code: "1102050102.111", settles_by_stm: false });
+  const cut = (scheme) => lib.stmDebts(scheme, [bkk, ofc, uc, off]).filter((d) => d.settles_by_stm).map((d) => d.ref);
+  assert.deepEqual([cut("BKK"), cut("OFC"), cut("BMT"), cut("UCS")], [["1"], ["2"], [], ["3"]]);
+  // ไฟล์ กทม. ของ VN ที่มีหนี้ OFC: เงินลง .803 เท่านั้น
+  const es = plan([opLine({ paid_total: "500.00" })], lib.stmDebts("BKK", [bkk, ofc]));
+  assert.deepEqual(es.map((e) => [e.ref, e.account_code, e.amount]), [["1", "1102050102.803", "-500.00"]]);
+  const [r] = preview([opLine()], lib.stmDebts("BMT", [ofc]), [], "OP");
+  assert.equal(r.status, "not_stm");
+  assert.equal(lib.stmCuts("BKK", { account_code: "1102050102.804", settles_by_stm: true }), true);
+  assert.equal(lib.stmCuts("UCS", { account_code: "1102050102.801", settles_by_stm: true }), false);
+});
+
+test("ปิดส่วนต่างต้องมีบัญชีส่วนต่างของฝั่งที่ลง (closeBlock): ไม่มี = ปิดไม่ได้ บอกเหตุ ไม่ลง diff แม้ติ๊ก แต่รับเงินได้ ; ไม่ส่งค่า (ข้อมูลเก่า) = ไม่ตรวจ", () => {
+  const bmt = (o) => opDebt("1", "1000.00", { account_code: "1102050102.110", diff_under_code: null, diff_over_code: null, ...o });
+  const [under] = preview([opLine()], [bmt()], [], "OP");
+  assert.deepEqual([under.status, under.closable], ["under", false]);
+  assert.match(under.close_block, /ได้รับต่ำกว่า ของ 1102050102\.110/);
+  assert.equal(closeWarnText(under), under.close_block);
+  assert.deepEqual(plan([opLine()], [bmt()], () => true).map((e) => e.kind), ["settle"]);
+  // ได้รับสูงกว่าใช้ diff_over_code
+  const [over] = preview([opLine({ paid_total: "1200.00" })], [bmt({ diff_under_code: "4301020104.807" })], [], "OP");
+  assert.match(over.close_block, /ได้รับสูงกว่า/);
+  const [ok] = preview([opLine({ paid_total: "1200.00" })], [bmt({ diff_over_code: "4301020104.808" })], [], "OP");
+  assert.deepEqual([ok.closable, ok.close_block], [true, undefined]);
+  assert.equal(summarize([under], "OP").locked.n, 1);
+  assert.equal(preview([opLine()], [opDebt("1", "1000.00")], [], "OP")[0].closable, true);
+});
+
+test("สิทธิที่ไม่รู้จัก (ไม่อยู่ใน STM_ACCOUNTS หรือ accounts ว่าง): ไม่ตัดหนี้ใด สถานะ no_scheme", () => {
+  const d = opDebt("1", "500.00", { account_code: "1102050101.401" });
+  const debts = lib.stmDebts("XYZ", [d]);
+  assert.equal(debts[0].settles_by_stm, false);
+  const [r] = preview([opLine({ paid_total: "500.00" })], debts, [], "OP");
+  assert.deepEqual([r.group, r.status, lib.STATUS_LABEL[r.status]], ["none", "no_scheme", "ยังไม่กำหนดบัญชีของสิทธินี้"]);
+  assert.deepEqual(plan([opLine({ paid_total: "500.00" })], debts, () => true), []);
+});
+
+test("STM รถไฟ (SRT): ตัดเฉพาะหนี้ .108/.109 ที่แถว set เป็น hipdata SRT แม้บัญชีไม่ได้เปิด settles_by_stm ; หนี้ OFC ใน .109 ไม่แตะ ; ไฟล์อื่นไม่ตัด .108/.109 ; ปิดส่วนต่างถูก closeBlock", () => {
+  const agency = { account_code: "1102050102.109", settles_by_stm: false, diff_under_code: null, diff_over_code: null };
+  const srt = debt("A1", "1000.00", { ...agency, hipdata_code: "SRT", pttype: "T1" });
+  const ofc13 = debt("A1:X", "800.00", { ...agency, hipdata_code: "OFC", pttype: "13" });
+  const cut = (scheme) => lib.stmDebts(scheme, [srt, ofc13]).filter((d) => d.settles_by_stm).map((d) => d.ref);
+  assert.deepEqual([cut("SRT"), cut("OFC"), cut("BKK"), cut("BMT"), cut("UCS")], [["A1"], [], [], [], []]);
+  const debts = lib.stmDebts("SRT", [srt, ofc13]);
+  const es = plan([line({ paid_total: "900.00" })], debts, () => true);
+  assert.deepEqual(es.map((e) => [e.ref, e.kind, e.account_code, e.amount]), [["A1", "settle", "1102050102.109", "-900.00"]]);
+  const [r] = preview([line({ paid_total: "900.00" })], debts);
+  assert.deepEqual([r.status, r.closable], ["under", false]);
+  assert.match(r.close_block, /ได้รับต่ำกว่า ของ 1102050102\.109/);
+  // หนี้ SRT ที่ไม่รู้ hipdata (เช่น REP ที่ STM ไม่จ่าย) ไม่ตัด
+  assert.equal(lib.stmCuts("SRT", { account_code: "1102050102.108", settles_by_stm: true }), false);
+  assert.equal(lib.stmOnlyText("SRT"), "หนี้สิทธิรถไฟตัดด้วย STM ที่หน้าตัดลูกหนี้");
+  assert.equal(lib.stmOnlyText("OFC"), null);
+});

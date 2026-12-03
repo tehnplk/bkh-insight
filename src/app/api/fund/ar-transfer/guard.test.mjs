@@ -505,6 +505,22 @@ test("ลงรับแถวเพิ่มเองที่ค้างใ�
   assert.equal((await receive("3")).status, 200);
 });
 
+test("บัญชีที่ STM ตัดหนี้บางสิทธิ (.108/.109 รถไฟ, STM_SHARED_ACCOUNTS): เพิ่มเอง เปลี่ยนเข้า หรือลงรับแถวเพิ่มเองไม่ได้ ให้ใช้บันทึกรับเงินแทน ; แถว SMT ไม่เกี่ยว", async () => {
+  const SHARED = /บัญชี 1102050102\.108 มีหนี้ที่ตัดด้วย STM .*ให้บันทึกรับเงินรายตัวหรือหลายรายที่หน้าลูกหนี้ตามผังบัญชีแทน$/;
+  for (const receipt of [{}, R]) {
+    const res = await add("1102050102.108", receipt);
+    assert.equal(res.status, 409);
+    assert.match(res.error, SHARED);
+  }
+  db.transfers = [];
+  manual("1", { account_code: REV });
+  await refuse(() => edit("1", { account_code: "1102050102.109" }), 409, /บัญชี 1102050102\.109 มีหนี้ที่ตัดด้วย STM/);
+  manual("2", { account_code: "1102050102.108" });
+  await refuse(() => receive("2"), 409, SHARED);
+  transfer("3", uc("010201"), 10, { account_code: REV });
+  assert.equal((await edit("3", { account_code: "1102050102.108" })).status, 200);
+});
+
 /* ---------- ย้ายบัญชีของแถวที่รับแล้วกับเงินเหมาจ่าย (F4) ---------- */
 
 const C214 = "4301020105.214", C217 = "4301020105.217";

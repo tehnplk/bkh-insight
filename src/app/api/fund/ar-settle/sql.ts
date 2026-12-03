@@ -4,7 +4,7 @@ import { formatBaht } from "@/lib/number-format";
 import type { PatientType } from "../ar-sync/ledger";
 import { stmKey } from "../smt-reconcile/reconcile";
 import {
-  REP_ACCOUNTS, keyTotals, noReceiptReason, receiptParts, repDebts, repGate, withPp,
+  REP_ACCOUNTS, keyTotals, noReceiptReason, receiptParts, repDebts, repGate, stmCuts, stmDebts, withPp,
   type DebtRow, type MissingRow, type ReceiptPart, type RepGate, type RepTransferAgg, type SettleBatch, type SettleSummary, type StmLine, type TransferRow,
 } from "./settle";
 
@@ -34,10 +34,10 @@ FROM stm_row r JOIN stm_file f ON f.id = r.stm_file_id
 LEFT JOIN rep_row rr ON rr.tran_id = r.tran_id AND rr.scheme = f.scheme
 WHERE r.stm_file_id = $1
 ORDER BY r.id`;
-// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้ ; touched = มีแถวจาก source อื่นแล้ว (ar-sync ไม่แยกหนี้ย่อยเพิ่ม)
+// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans) ; diff_under_code/diff_over_code ใช้กันปิดส่วนต่างของบัญชีที่ยังไม่กำหนดบัญชีส่วนต่าง (closeBlock, 3 ธ.ค. 2569 ยังไม่ได้ prove) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้ ; touched = มีแถวจาก source อื่นแล้ว (ar-sync ไม่แยกหนี้ย่อยเพิ่ม)
 //   settled = กติกาเดียวกับ REF_AGG ของ ar-sync ; owed = ยอดที่ควรได้ (แถว HOSxP รวม diff ตามเพดาน + ปรับด้วยมือ) ไม่นับแถวที่ settled นับ : balance = owed + แถวเหล่านั้น ; manual = ผลรวมเฉพาะแถวปรับด้วยมือที่ลดหนี้ (< 0 = เคยปรับลด แม้เพิ่มกลับแล้ว ; ไม่นับการบันทึกรับเงินเอง)
 const DEBTS_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart,
-  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, b.balance, b.touched, b.settled, b.owed, b.manual
+  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, a.diff_under_code, a.diff_over_code, b.balance, b.touched, b.settled, b.owed, b.manual
 FROM ar_ledger s
 LEFT JOIN ar_account a ON a.code = s.account_code
 CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance, bool_or(x.source <> s.source) AS touched,
@@ -143,7 +143,7 @@ export async function loadFile(q: Query, id: string): Promise<{ file: FileInfo; 
   const lines = withPp(file, await q<StmLine>(LINES_SQL, [id]));
   const ids = (k: "vn" | "an") => [...new Set(lines.map((l) => l[k]).filter((v): v is string => !!v))];
   const [vns, ans] = file.patient_type === "OP" ? [ids("vn"), []] : [[], ids("an")];
-  const debts = vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans]) : [];
+  const debts = stmDebts(file.scheme, vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans]) : []);
   if (file.scheme !== "UCS" || file.patient_type !== "IP") return { file, lines, debts };
   const transfers = await q<TransferRow>(TRANSFERS_SQL, [stmKey(file)]);
   const [cancelled] = await q<{ n: number }>(CANCELLED_SQL, [stmKey(file)]);
@@ -180,7 +180,9 @@ export function receiptNotFound(receipts: ReceiptPart[] | undefined) {
   return Response.json({ error: none ?? "ไม่พบใบเสร็จนี้ในเงินโอนของไฟล์" }, { status: none ? 409 : 404 });
 }
 
-export const loadMissing = (q: Query, file: FileInfo) => q<MissingRow>(MISSING_SQL[file.patient_type], [file.id]);
+/** หนี้ใน REP ที่ STM ไม่จ่าย เฉพาะหนี้ที่ไฟล์ตัดได้ (stmCuts เดียวกับ loadFile ; SQL เลือกแค่บัญชี settles_by_stm และไม่ส่ง hipdata จึงไม่รวมกติกาที่มี hipdata) */
+export const loadMissing = async (q: Query, file: FileInfo) =>
+  (await q<MissingRow>(MISSING_SQL[file.patient_type], [file.id])).filter((m) => stmCuts(file.scheme, { ...m, settles_by_stm: true }));
 export const loadBatches = (q: Query, id: string) => q<SettleBatch>(BATCHES_SQL, [id]);
 export const loadOpenFrom = async (q: Query) => (await q<{ open_from: string | null }>(OPEN_FROM_SQL))[0]?.open_from ?? null;
 

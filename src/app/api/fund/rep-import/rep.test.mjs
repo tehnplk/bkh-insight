@@ -62,10 +62,10 @@ function book(detail = detailSheet()) {
   return write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-// REP สิทธิอื่น: CS (59 คอลัมน์ มี IPCS_ORS) / LGO (58 คอลัมน์) หัวตาราง 2 ชั้น
-function otherDetailSheet({ lgo = false } = {}) {
-  const funds = lgo ? ["IPLG", "OPLG", "PALG", "INSTLG", "OTLG", "PP", "DRUG"] : ["IPCS", "IPCS_ORS", "OPCS", "PACS", "INSTCS", "OTCS", "PP", "DRUG"];
-  const denies = lgo ? ["IPLG", "OPLG", "PALG", "INSTLG", "OTLG"] : ["IPCS", "OPCS", "PACS", "INSTCS", "OTCS"];
+// REP สิทธิอื่น: CS (59 คอลัมน์ มี IPCS_ORS) / LGO (58 คอลัมน์) หัวตาราง 2 ชั้น ; cs = "SRT" รถไฟใช้แบบเดียวกับ CS ชื่อกองทุนลงท้าย SRT
+function otherDetailSheet({ lgo = false, cs = "CS" } = {}) {
+  const funds = lgo ? ["IPLG", "OPLG", "PALG", "INSTLG", "OTLG", "PP", "DRUG"] : ["IPCS", "IPCS_ORS", "OPCS", "PACS", "INSTCS", "OTCS", "PP", "DRUG"].map((f) => f.replace("CS", cs));
+  const denies = lgo ? ["IPLG", "OPLG", "PALG", "INSTLG", "OTLG"] : ["IPCS", "OPCS", "PACS", "INSTCS", "OTCS"].map((f) => f.replace("CS", cs));
   const deny = 40 + funds.length;
   const ors = deny + denies.length;
   const width = ors + 6;
@@ -85,7 +85,7 @@ function otherDetailSheet({ lgo = false } = {}) {
   const ip = row();
   Object.assign(ip, {
     0: "690000001", 1: 1, 2: "800000001", 3: "0000003", 4: "690000456", 5: "0000000000003", 6: "ทดสอบ", 7: "IP",
-    8: "01/10/2026 09:00:00", 9: "05/10/2026 10:00:00", 10: 1200.5, 11: 0, 13: lgo ? "IPLG,OTLG" : "IPCS,OTCS", 18: lgo ? "LGO" : "OFC",
+    8: "01/10/2026 09:00:00", 9: "05/10/2026 10:00:00", 10: 1200.5, 11: 0, 13: lgo ? "IPLG,OTLG" : `IP${cs},OT${cs}`, 18: lgo ? "LGO" : cs === "CS" ? "OFC" : cs,
     19: lgo ? "L2" : "O4", 27: "06590", 28: "1.2345", 29: 1500, 30: 0, 33: 100, 38: "1.1111", 40: 1000.5, [40 + funds.length - 3]: 200,
     [deny]: "C", [ors + 2]: null, [ors + 3]: "",
   });
@@ -99,11 +99,11 @@ function otherDetailSheet({ lgo = false } = {}) {
   return ws;
 }
 
-function otherSummarySheet({ lgo = false } = {}) {
+function otherSummarySheet({ lgo = false, cs = "CS" } = {}) {
   const pc = lgo ? 20 : 22;
   const aoa = [["* รายการที่แสดงจะแสดงรายการที่ผ่านเท่านั้น"], [], [], [], [], ["-", "11252", "690000001", 2, 1, 1, 1800, 1200.5]];
   Object.assign(aoa[1], { 0: "งวด", 1: "HCODE", 2: "REP NO.", 3: "ข้อมูลปกติ", [pc]: "ชดเชยสุทธิ" });
-  Object.assign(aoa[3], { 3: "จำนวนราย", 6: lgo ? "OPLG" : "OPCS", [pc]: "ค่ารักษา", [pc + 1]: "PP (รับจาก สปสช.)" });
+  Object.assign(aoa[3], { 3: "จำนวนราย", 6: lgo ? "OPLG" : `OP${cs}`, [pc]: "ค่ารักษา", [pc + 1]: "PP (รับจาก สปสช.)" });
   Object.assign(aoa[4], { 3: "ทั้งหมด", 4: "ผ่าน", 5: "ไม่ผ่าน", 6: "เรียกเก็บ", 7: "ชดเชย" });
   Object.assign(aoa[5], { [pc]: 1200.5, [pc + 1]: 0 });
   const ws = utils.aoa_to_sheet(aoa);
@@ -310,8 +310,20 @@ test("scheme from file type and layout", () => {
   assert.equal(schemeOf("OPBMT", "other"), "BMT");
   assert.equal(schemeOf("IPBKK", "other"), "BKK");
   assert.equal(schemeOf("IPBMT", "other"), "BMT");
+  assert.equal(schemeOf("OPSRT", "other"), "SRT");
+  assert.equal(schemeOf("IPSRT_APPEAL", "other"), "SRT");
   // อุทธรณ์อยู่กองทุนเดียวกับ REP ปกติ (ไม่งั้นชน TRAN_ID ของแถวเดิม)
   assert.equal(schemeOf("OPLGO_APPEAL", "other"), "LGO");
   assert.equal(schemeOf("OPBMT_APPEAL", "other"), "BMT");
   assert.equal(parseRep(book()).layout, "uc");
+});
+
+test("REP รถไฟ (OPSRT/IPSRT) ใช้ layout สิทธิอื่นแบบ CS 59 คอลัมน์ หาคอลัมน์กองทุนจากชื่อหัว (ข้อมูลสังเคราะห์)", () => {
+  const { layout, rows, summaries } = parseRep(otherBook({ cs: "SRT" }));
+  assert.equal(layout, "other");
+  const ip = rows.find((r) => r.patient_type === "IP");
+  assert.deepEqual([ip.main_fund, ip.main_inscl, ip.fund_amounts["กรณี / IPSRT"], ip.fund_amounts["กรณี / OTSRT"]], [["IPSRT", "OTSRT"], "SRT", 1000.5, 200]);
+  assert.equal(rows.find((r) => r.patient_type === "OP").seq_no, "691002080001");
+  assert.deepEqual([summaries[0].paid_total, summaries[0].amounts["ข้อมูลปกติ / OPSRT / ชดเชย"]], [1200.5, 1200.5]);
+  assert.equal(schemeOf(parseFileName("eclaim_11252_OPSRT_25691106_114752358.xls").type, layout), "SRT");
 });

@@ -9,7 +9,7 @@ export const CHANNEL_LABEL: Record<Channel, string> = { fdh: "ส่งออก
 export const CHANNEL_SHORT: Record<Channel, string> = { fdh: "FDH", eclaim_txt: "e-Claim TXT", eclaim_dbf: "e-Claim DBF" };
 
 /** กองทุนที่ต้องส่งเคลมและมี REP นำเข้า (= rep_row.scheme): ไม่มีหลักฐานจึงเป็น "ยังไม่ส่ง" ; กองทุนอื่นแสดงเฉพาะเมื่อมีหลักฐาน */
-export const CLAIM_FUNDS = ["UCS", "OFC", "LGO", "BKK", "BMT"];
+export const CLAIM_FUNDS = ["UCS", "OFC", "LGO", "BKK", "BMT", "SRT"];
 /** ยังไม่ส่งเกินจำนวนวันนี้นับจากวันรับบริการ (OP) / วันจำหน่าย (IP) = เกินกำหนด (ผู้ใช้กำหนด 19 พ.ย. 2569) */
 export const CLAIM_DEADLINE_DAYS: Record<PatientType, number> = { OP: 30, IP: 30 };
 

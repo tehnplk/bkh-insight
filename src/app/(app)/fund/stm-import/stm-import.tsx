@@ -9,7 +9,7 @@ import { THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import type { StmFileRow, StmImportResult } from "@/app/api/fund/stm-import/route";
 import type { StmPeriod } from "@/app/api/fund/stm-import/periods/route";
 import { Skeleton, num, useJson } from "../_components/ui";
-import { SCHEMES, periodLabel, runBadge } from "./labels";
+import { CSMBS_OPTIONS, SCHEMES, periodLabel, runBadge } from "./labels";
 import { StmFileDetailView } from "./stm-file-detail";
 
 type Status = StmImportResult["status"] | "pending";
@@ -220,10 +220,12 @@ function StmPeriods() {
 
 // ---------- นำเข้า ----------
 
-async function upload(file: File, transferDate: string): Promise<StmImportResult> {
+/** scheme = สิทธิของไฟล์แบบ OFC ที่เลือก ("" = ไม่ส่ง: ไฟล์ UC หรือให้ route ใช้ REP ในไฟล์ ไม่มี REP = route ตอบให้เลือก) */
+async function upload(file: File, transferDate: string, scheme: string): Promise<StmImportResult> {
   const form = new FormData();
   form.append("file", file);
   form.append("transfer_date", transferDate);
+  if (scheme) form.append("scheme", scheme);
   const failed = (error: string): StmImportResult => ({ file: file.name, docNo: null, status: "error", rows: 0, netTotal: null, error });
   try {
     const res = await fetch("/api/fund/stm-import", { method: "POST", body: form });
@@ -244,6 +246,8 @@ export function StmImport({ admin }: { admin: boolean }) {
   // วันที่ออก STM ต้องเลือกเองทุกรอบ ค่าเริ่มต้น (วันนี้) ยังไม่นับ กันลืมแล้วบันทึกวันผิดทั้งรอบ
   const [dateChosen, setDateChosen] = useState(false);
   const [needDate, setNeedDate] = useState(false);
+  // สิทธิของไฟล์แบบ OFC ไม่มีค่าเริ่มต้น และล้างทุกรอบเหมือนวันที่ ไฟล์ UC ห้ามเลือก (route ตอบว่าไม่ใช่สิทธินั้น)
+  const [scheme, setScheme] = useState("");
 
   // ส่งทีละไฟล์ตามลำดับ ให้เห็นผลรายไฟล์และ request ไม่ใหญ่
   async function importFiles(list: FileList | null) {
@@ -256,11 +260,12 @@ export function StmImport({ admin }: { admin: boolean }) {
     setBusy(true);
     setItems(files.map((f) => ({ file: f.name, docNo: null, status: "pending", rows: 0, netTotal: null })));
     for (let i = 0; i < files.length; i++) {
-      const r = await upload(files[i], transferDate);
+      const r = await upload(files[i], transferDate, scheme);
       setItems((prev) => prev.map((it, j) => (j === i ? r : it)));
     }
     setBusy(false);
     setDateChosen(false);
+    setScheme("");
     setKey((k) => k + 1);
   }
 
@@ -297,6 +302,20 @@ export function StmImport({ admin }: { admin: boolean }) {
                 setNeedDate(false);
               }}
             />
+            <label className="flex items-center gap-2">
+              <span className="text-muted">สิทธิของไฟล์แบบ OFC</span>
+              <select
+                value={scheme}
+                disabled={busy}
+                onChange={(e) => setScheme(e.target.value)}
+                className="h-9 rounded-md border border-line bg-surface pr-8 pl-3 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">ไม่ระบุ (ไฟล์ UC)</option>
+                {CSMBS_OPTIONS.map(([v, label]) => (
+                  <option key={v} value={v}>{label}</option>
+                ))}
+              </select>
+            </label>
             <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-accent px-3 font-medium text-accent-fg hover:bg-accent/90 has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:pointer-events-none has-disabled:opacity-40">
               <Upload className="size-4" aria-hidden="true" />
               เลือกไฟล์ STM
