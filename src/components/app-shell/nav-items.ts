@@ -81,6 +81,7 @@ export const navItems: NavItem[] = [
       { label: "ตัดหนี้เหมาจ่าย", href: "/fund/ar-capitation" },
       { label: "สถานที่เรียกเก็บ", href: "/fund/ar-collect" },
       { label: "รายงานลูกหนี้", href: "/fund/ar-report" },
+      { label: "หนังสือทวงถามค้างชำระ", href: "/fund/ar-dunning" },
       { label: "บัตรประกันสุขภาพต่างด้าว", href: "/fund/fwf-card" },
     ],
   },
