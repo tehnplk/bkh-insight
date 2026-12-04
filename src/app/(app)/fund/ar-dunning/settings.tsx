@@ -72,7 +72,7 @@ function SettingsForm({ data }: { data: SettingsPayload }) {
 
   return (
     <div className="flex flex-col gap-6">
-      {!editable && <p className="text-sm text-muted">แก้ค่าตั้งค่าได้เฉพาะผู้ดูแลระบบ</p>}
+      {!editable && <p className="text-sm text-muted">แก้ค่าตั้งค่าได้เฉพาะผู้ดูแลระบบหรือกลุ่มการเงิน</p>}
       <section className="flex flex-col gap-3">
         <h2 className="text-title">รอบการทวง</h2>
         <div className="grid gap-3 sm:grid-cols-3">

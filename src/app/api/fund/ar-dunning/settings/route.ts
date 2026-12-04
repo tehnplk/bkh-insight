@@ -20,7 +20,7 @@ export async function GET() {
 export async function PUT(request: Request) {
   const user = await dunningUser();
   if (!user) return fail("unauthorized", 401);
-  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบ", 403);
+  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบหรือกลุ่มการเงิน", 403);
   const body = parseSetting(await request.json().catch(() => null));
   if (!body.ok) return fail(body.error);
   const s = body.value;

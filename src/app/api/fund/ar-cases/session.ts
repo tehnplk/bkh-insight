@@ -8,13 +8,16 @@ import { canSeeCases } from "@/lib/ar-case-access";
 // teams ผ่าน to_jsonb: ก่อนรัน migration 202612031400 ได้ [] = ไม่มีกลุ่ม
 const ACCESS_SQL = "SELECT u.role, COALESCE(to_jsonb(u) -> 'teams', '[]'::jsonb) AS teams FROM users u WHERE u.id = $1 AND u.is_approve";
 
-/** เปิดทะเบียนรายที่พักได้ไหม ; super user (ไม่มี userId) ใช้ role จาก token ; อ่านฐานไม่ได้ = ไม่ได้ */
-export async function casesAllowed(user: Session["user"] | undefined): Promise<boolean> {
-  if (!user) return false;
-  if (!user.userId) return canSeeCases({ role: user.role });
+/** role/teams สดของผู้ใช้ ; super user (ไม่มี userId) ใช้ role จาก token ; ไม่มีผู้ใช้ ไม่อนุมัติ หรืออ่านฐานไม่ได้ = undefined (ไม่มีสิทธิ) */
+export async function liveAccess(user: Session["user"] | undefined): Promise<{ role?: string; teams?: string[] } | undefined> {
+  if (!user) return undefined;
+  if (!user.userId) return { role: user.role };
   const [row] = await insightQuery<{ role: string; teams: string[] }>(ACCESS_SQL, [user.userId]).catch(() => []);
-  return canSeeCases(row);
+  return row;
 }
+
+/** เปิดทะเบียนรายที่พักได้ไหม */
+export const casesAllowed = async (user: Session["user"] | undefined): Promise<boolean> => canSeeCases(await liveAccess(user));
 
 /** session ที่เปิดทะเบียนรายที่พักได้ (ชื่อผู้ใช้) หรือ Response 401 (ไม่ login) / 403 (ไม่ใช่ admin หรือกลุ่มงานประกัน/การเงิน) */
 export async function caseSession(): Promise<{ error: Response; name?: undefined } | { error?: undefined; name: string }> {

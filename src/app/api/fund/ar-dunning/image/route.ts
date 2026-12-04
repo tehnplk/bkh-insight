@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: Request) {
   const user = await dunningUser();
   if (!user) return fail("unauthorized", 401);
-  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบ", 403);
+  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบหรือกลุ่มการเงิน", 403);
   const form = await request.formData().catch(() => null);
   const kind = kindOf(form?.get("kind"));
   const file = form?.get("file");
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: NextRequest) {
   const user = await dunningUser();
   if (!user) return fail("unauthorized", 401);
-  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบ", 403);
+  if (!user.canConfigure) return fail("เฉพาะผู้ดูแลระบบหรือกลุ่มการเงิน", 403);
   const kind = kindOf(request.nextUrl.searchParams.get("kind"));
   if (!kind) return fail("kind ไม่ถูกต้อง");
   await insightExecute("DELETE FROM ar_dunning_image WHERE kind = $1", [kind]);

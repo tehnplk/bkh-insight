@@ -1,15 +1,16 @@
 import "server-only";
 import { auth } from "@/auth";
+import { liveAccess } from "../ar-cases/session";
 import { hisQuery, insightQuery, type InsightTx } from "@/lib/db";
 import { attachPatients } from "../fwf-card/data";
 import { DUNNING_ACCOUNTS, groupPatients, keyOf, uniqueDebts, type Agency, type Debt, type Patient, type Sent, type Setting } from "./dunning";
 
-/** ผู้ใช้ที่ทำงานหนังสือทวงถามได้ (ดูรายชื่อ ออกหนังสือ บันทึกสถานะหน่วยงาน) และตั้งค่าได้ ; จุดเดียวที่ต้องแก้เมื่อมีกลุ่มการเงิน */
+/** ผู้ใช้ที่ทำงานหนังสือทวงถามได้ (ดูรายชื่อ ออกหนังสือ บันทึกสถานะหน่วยงาน) และตั้งค่าได้ (admin หรือกลุ่มการเงิน อ่านสดจาก users แบบ casesAllowed) */
 export async function dunningUser() {
   const s = await auth();
   if (!s) return null;
-  const admin = s.user.role === "admin";
-  return { name: s.user.name ?? "ไม่ทราบชื่อ", canConfigure: admin };
+  const access = await liveAccess(s.user);
+  return { name: s.user.name ?? "ไม่ทราบชื่อ", canConfigure: access?.role === "admin" || !!access?.teams?.includes("finance") };
 }
 export const fail = (error: string, status = 400) => Response.json({ error }, { status });
 
