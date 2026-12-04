@@ -51,6 +51,8 @@ export const navItems: NavItem[] = [
       { label: "ติดตามเคลม STP", href: "/fund/stp-claim" },
       { label: "ตรวจสอบ C ก่อนส่ง", href: "/fdh/c-check" },
       { label: "16 แฟ้มมาตรฐาน", href: "/fdh/files" },
+      { label: "ส่งเบิกประกันสังคม OP (SSOP)", href: "/fdh/ssop" },
+      { label: "ส่งเบิกประกันสังคม IP (AIPN)", href: "/fdh/aipn" },
       { label: "ประวัติส่งออกเคลม", href: "/fdh/claim-batch" },
     ],
   },

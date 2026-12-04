@@ -2,11 +2,18 @@
 // ไม่มี import ค่า จึงใช้ได้ทั้ง route, หน้า (client) และ claim.test.mjs
 
 export type PatientType = "OP" | "IP";
+/** ช่องทางที่ modal 16 แฟ้มบันทึกผ่าน POST /api/fdh/claim-batch ; ssop/aipn (สกส.) route ของหน้าเองบันทึกพร้อมเลข session จึงไม่รับจาก client */
 export const CHANNELS = ["fdh", "eclaim_txt", "eclaim_dbf"] as const;
-export type Channel = (typeof CHANNELS)[number];
-export const CHANNEL_LABEL: Record<Channel, string> = { fdh: "ส่งออก 16 แฟ้ม", eclaim_txt: "ส่งออก e-Claim TEXT", eclaim_dbf: "ส่งออก e-Claim DBF" };
+export type Channel = (typeof CHANNELS)[number] | "ssop" | "aipn";
+export const CHANNEL_LABEL: Record<Channel, string> = {
+  fdh: "ส่งออก 16 แฟ้ม",
+  eclaim_txt: "ส่งออก e-Claim TEXT",
+  eclaim_dbf: "ส่งออก e-Claim DBF",
+  ssop: "ส่งออก SSOP (สกส.)",
+  aipn: "ส่งออก AIPN (สกส.)",
+};
 /** ชื่อสั้นในตารางประวัติส่งออก */
-export const CHANNEL_SHORT: Record<Channel, string> = { fdh: "FDH", eclaim_txt: "e-Claim TXT", eclaim_dbf: "e-Claim DBF" };
+export const CHANNEL_SHORT: Record<Channel, string> = { fdh: "FDH", eclaim_txt: "e-Claim TXT", eclaim_dbf: "e-Claim DBF", ssop: "SSOP", aipn: "AIPN" };
 
 /** กองทุนที่ต้องส่งเคลมและมี REP นำเข้า (= rep_row.scheme): ไม่มีหลักฐานจึงเป็น "ยังไม่ส่ง" ; กองทุนอื่นแสดงเฉพาะเมื่อมีหลักฐาน */
 export const CLAIM_FUNDS = ["UCS", "OFC", "LGO", "BKK", "BMT", "SRT"];
@@ -184,7 +191,7 @@ const shortText = (v: unknown, max: number): v is string | null => v === null ||
 export function parseBatch(body: unknown): { ok: true; value: BatchBody } | { ok: false; error: string } {
   const b = body as Partial<Record<keyof BatchBody, unknown>> | null;
   if (!b || typeof b !== "object") return { ok: false, error: "body ไม่ถูกต้อง" };
-  if (!CHANNELS.includes(b.channel as Channel)) return { ok: false, error: "channel ไม่ถูกต้อง" };
+  if (!(CHANNELS as readonly string[]).includes(b.channel as string)) return { ok: false, error: "channel ไม่ถูกต้อง" };
   if (b.patient_type !== "OP" && b.patient_type !== "IP") return { ok: false, error: "patient_type ไม่ถูกต้อง" };
   if (b.file_sha256 != null && !(typeof b.file_sha256 === "string" && /^[0-9a-f]{64}$/.test(b.file_sha256))) return { ok: false, error: "file_sha256 ไม่ถูกต้อง" };
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > MAX_BATCH_ITEMS) return { ok: false, error: `items ต้องมี 1–${MAX_BATCH_ITEMS} ราย` };
@@ -202,7 +209,7 @@ export function parseBatch(body: unknown): { ok: true; value: BatchBody } | { ok
       return { ok: false, error: `ยอดของ ${ref} ไม่ถูกต้อง` };
     items.push({ ref, hn, service_date, scheme, subtype, hospmain, cht_total, pdx });
   }
-  return { ok: true, value: { channel: b.channel as Channel, patient_type: b.patient_type, file_sha256: (b.file_sha256 as string | null | undefined) ?? null, items } };
+  return { ok: true, value: { channel: b.channel as (typeof CHANNELS)[number], patient_type: b.patient_type, file_sha256: (b.file_sha256 as string | null | undefined) ?? null, items } };
 }
 
 // ---- ยืนยันส่งแล้ว / ยกเลิกชุด (PATCH /api/fdh/claim-batch) และประวัติส่งออก (/fdh/claim-batch) ----
