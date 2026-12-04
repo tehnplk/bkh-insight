@@ -9,7 +9,7 @@ import { MONTH_ERROR, loadAccounts, notMigrated, parseMonth, planAccount } from 
 
 export type CapDebtPage = GridPage<CapRow>;
 
-/** GET ?month&account + page/pageSize/q[/format=xlsx]: รายหนี้ตามแผนตัด เรียงลำดับที่ตัด (วันที่ตั้งหนี้, ref) ค้นด้วย VN/AN/ref */
+/** GET ?month&account + page/pageSize/q[/format=xlsx]: รายหนี้ตามแผนตัด เรียงลำดับที่ตัด (วันที่ตั้งหนี้, ref) ค้นด้วย VN/AN/ref ; กลุ่ม OP ANYWHERE แสดงแผนเมื่อกดลงส่วนต่าง */
 export async function GET(request: NextRequest) {
   if (!(await sessionUser())) return fail("unauthorized", 401);
   const params = request.nextUrl.searchParams;
@@ -28,11 +28,12 @@ export async function GET(request: NextRequest) {
       return xlsxResponse<CapRow>(`ar-capitation-${account.code}-${m.month}.xlsx`, [
         { key: "ref_date", header: "วันที่ตั้งหนี้", width: 12 },
         { key: "patient_type", header: "OP/IP", width: 6 },
+        { key: "account_code", header: "บัญชีลูกหนี้", width: 16 },
         { key: "vn", header: "VN", width: 14 },
         { key: "an", header: "AN", width: 12 },
         { key: "ref", header: "เลขที่หนี้", width: 12 },
         { key: "balance", header: "คงเหลือ (บาท)", width: 14, type: "money" },
-        { key: "settle", header: "ตัดด้วยเหมาจ่าย (บาท)", width: 16, type: "money" },
+        { key: "settle", header: "ตัดด้วยเงินโอน (บาท)", width: 16, type: "money" },
         { key: "diff", header: "ส่วนต่าง (บาท)", width: 14, type: "money" },
       ], rows);
     const body: CapDebtPage = { rows: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length };

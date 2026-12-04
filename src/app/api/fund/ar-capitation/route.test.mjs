@@ -37,6 +37,7 @@ registerHooks({
 });
 mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-02-10T03:00:00Z") });
 const { GET, POST: CONFIRM } = await import("./route.ts");
+const { ANYWHERE, anywhereSql, isAnywhere } = await import("./capitation.ts");
 const { POST: RECEIPT } = await import("../ar-transfer/receipt/route.ts");
 const { PATCH } = await import("../ar-transfer/route.ts");
 
@@ -81,29 +82,32 @@ function query(sql, p) {
   if (sql.includes("FROM ar_settle_batch")) return [];
   if (sql.includes("FROM ar_ledger s")) {
     return db.debts.map((d) => ({ ...d, balance: sum([{ amount: d.amount }, ...db.entries.filter((e) => e.ref === d.ref)], (x) => x.amount) }))
-      .filter((d) => d.account_code === p[0] && d.ref_date >= p[1] && d.ref_date <= p[2] && d.balance > 0);
+      .filter((d) => p[0].includes(d.account_code) && d.ref_date >= p[1] && d.ref_date <= p[2] && d.balance > 0);
   }
   if (sql.includes("DISTINCT clear_code, month")) {
-    assert.match(sql, /SUM\(t\.amount\), 0\) FROM ar_transfer t WHERE t\.cancelled_at IS NULL AND t\.account_code = m\.clear_code\s+AND t\.receipt_date >= \$3::date AND t\.receipt_date < m\.month \+ interval '1 month'\) AS received/);
-    assert.match(sql, /SUM\(l\.amount\), 0\) FROM ar_capitation_batch b JOIN ar_ledger l ON l\.capitation_batch_id = b\.id\s+WHERE l\.kind = 'settle' AND b\.clear_code = m\.clear_code AND b\.month >= \$3::date AND b\.month <= m\.month\) AS used/);
-    assert.match(sql, /WHERE clear_code = ANY\(\$1::text\[\]\) AND month >= date_trunc\('month', \$2::date\) AND month < \$3::date \+ interval '1 year'\) m/);
-    const [codes, date, fyStart] = p;
+    assert.ok(sql.includes(`t.receipt_date >= $3::date AND t.receipt_date < m.month + interval '1 month' AND ${anywhereSql("t")} = m.anywhere) AS received`));
+    assert.match(sql, /SUM\(t\.amount\), 0\) FROM ar_transfer t WHERE t\.cancelled_at IS NULL AND t\.account_code = m\.clear_code\s+AND t\.receipt_date/);
+    assert.match(sql, /SUM\(l\.amount\), 0\) FROM ar_capitation_batch b JOIN ar_ledger l ON l\.capitation_batch_id = b\.id\s+WHERE l\.kind = 'settle' AND b\.clear_code = m\.clear_code AND b\.month >= \$3::date AND b\.month <= m\.month AND \(b\.account_code = ANY\(\$4::text\[\]\)\) = m\.anywhere\) AS used/);
+    assert.match(sql, /FROM \(SELECT DISTINCT clear_code, month, account_code = ANY\(\$4::text\[\]\) AS anywhere FROM ar_capitation_batch\s+WHERE clear_code = ANY\(\$1::text\[\]\) AND month >= date_trunc\('month', \$2::date\) AND month < \$3::date \+ interval '1 year'\) m/);
+    const [codes, date, fyStart, anyAccounts] = p;
+    const anyOf = (b) => anyAccounts.includes(b.account_code);
     return codes.flatMap((account_code) =>
-      [...new Set(db.batches.filter((b) => b.clear_code === account_code && b.month >= `${date.slice(0, 7)}-01` && b.month < nextYear(fyStart)).map((b) => b.month.slice(0, 7)))].sort().map((month) => {
-        const ids = new Set(db.batches.filter((b) => b.clear_code === account_code && b.month >= fyStart && b.month <= `${month}-01`).map((b) => b.id));
+      [...new Set(db.batches.filter((b) => b.clear_code === account_code && b.month >= `${date.slice(0, 7)}-01` && b.month < nextYear(fyStart)).map((b) => `${b.month.slice(0, 7)}|${anyOf(b)}`))].sort().map((mk) => {
+        const [month, a] = mk.split("|"), anywhere = a === "true";
+        const ids = new Set(db.batches.filter((b) => b.clear_code === account_code && anyOf(b) === anywhere && b.month >= fyStart && b.month <= `${month}-01`).map((b) => b.id));
         return {
-          account_code, month,
-          received: String(sum(live.filter((t) => t.account_code === account_code && t.receipt_date >= fyStart && t.receipt_date.slice(0, 7) <= month), (t) => t.amount)),
+          account_code, anywhere, month,
+          received: String(sum(live.filter((t) => t.account_code === account_code && isAnywhere(t) === anywhere && t.receipt_date >= fyStart && t.receipt_date.slice(0, 7) <= month), (t) => t.amount)),
           used: String(-sum(db.entries.filter((e) => e.kind === "settle" && ids.has(e.batch)), (e) => e.amount)),
         };
       }));
   }
   if (sql.includes("AS received,") && sql.includes("AS used")) {
-    assert.match(sql, /SUM\(amount\), 0\) FROM ar_transfer WHERE cancelled_at IS NULL AND account_code = \$1 AND receipt_date BETWEEN \$2::date AND \$3::date\) AS received/);
-    assert.match(sql, /l\.kind = 'settle' AND b\.clear_code = \$1 AND b\.month >= \$2::date AND b\.month < \$2::date \+ interval '1 year'\) AS used/);
-    const ids = new Set(db.batches.filter((b) => b.clear_code === p[0] && b.month >= p[1] && b.month < nextYear(p[1])).map((b) => b.id));
+    assert.ok(sql.includes(`FROM ar_transfer t WHERE t.cancelled_at IS NULL AND t.account_code = $1 AND t.receipt_date BETWEEN $2::date AND $3::date\n    AND ${anywhereSql("t")} = $4) AS received`));
+    assert.match(sql, /l\.kind = 'settle' AND b\.clear_code = \$1 AND b\.month >= \$2::date AND b\.month < \$2::date \+ interval '1 year' AND \(b\.account_code = ANY\(\$5::text\[\]\)\) = \$4\) AS used/);
+    const ids = new Set(db.batches.filter((b) => b.clear_code === p[0] && p[4].includes(b.account_code) === p[3] && b.month >= p[1] && b.month < nextYear(p[1])).map((b) => b.id));
     return [{
-      received: sum(live.filter((t) => t.account_code === p[0] && t.receipt_date >= p[1] && t.receipt_date <= p[2]), (t) => t.amount),
+      received: sum(live.filter((t) => t.account_code === p[0] && isAnywhere(t) === p[3] && t.receipt_date >= p[1] && t.receipt_date <= p[2]), (t) => t.amount),
       used: -sum(db.entries.filter((e) => e.kind === "settle" && ids.has(e.batch)), (e) => e.amount),
     }];
   }
@@ -112,7 +116,7 @@ function query(sql, p) {
     return live.filter((t) => !t.receipt_date && t.transfer_date <= p[0]).map((t) => ({ ...t, edited: t.updated_by !== null }));
   }
   if (sql.startsWith("INSERT INTO ar_capitation_batch")) {
-    db.batches.push({ id: String(db.batches.length + 1), month: p[0], clear_code: p[2], pool_before: p[4], pool_after: p[5] });
+    db.batches.push({ id: String(db.batches.length + 1), month: p[0], account_code: p[1], clear_code: p[2], clear_short_code: p[3], pool_before: p[4], pool_after: p[5], counts: JSON.parse(p[6]) });
     return [db.batches.at(-1)];
   }
   if (sql.startsWith("INSERT INTO ar_ledger")) {
@@ -410,4 +414,70 @@ test("ยืนยันตัดหนี้กับลงรับพร้�
     for (const part of ["FROM ar_transfer_fund_map", "settles_by_stm", "AS used", "ar_period_close"]) assert.ok(inside.some((s) => s.includes(part)), part);
     assert.ok(!inside.some((s) => s.startsWith("UPDATE ar_transfer")));
   }
+});
+
+/* ---------- OP ANYWHERE: เงินเข้า .214 เหมือนเหมาจ่าย แต่เป็น pool แยก ใช้ตัดลูกหนี้นอก CUP ---------- */
+
+const IN = "1102050101.203", OTHER_MOPH = "1102050102.201";
+/** เงิน OP ANYWHERE ที่ลงรับแล้ว (fund_key เดียวกับเหมาจ่าย ต่างกันที่เลขที่เอกสาร) */
+const anywhere = (id, receipt_date, amount, extra) => {
+  const be = `${+receipt_date.slice(0, 4) + 543}${receipt_date.slice(5, 7)}${receipt_date.slice(8)}`;
+  const ref = "OP ANYWHERE ในจังหวัด ปี 70";
+  got(id, receipt_date, amount, { smt_key: `UC|${be}|A${id}|${ref}|70010101|${CAP}`, ref_doc_no: ref, ...extra });
+};
+const confirmAny = (month, mode) => post(CONFIRM, { month, account: ANYWHERE.code, ...(mode && { mode }) });
+
+test("OP ANYWHERE: pool แยกจากเหมาจ่ายใน .214 ; ตัดสามบัญชีรวมกันตามวันที่ตั้งหนี้ ; ไม่ลงส่วนต่างจนกดเอง แล้วลง .239 ; ชุดละบัญชีลูกหนี้", async () => {
+  got("c", "2026-10-06", 1000); // เหมาจ่าย
+  anywhere("a", "2026-10-20", 500);
+  debt("o1", "2026-10-10", 900); // .201
+  debt("x2", "2026-10-12", 300, IN);
+  debt("x1", "2026-10-05", 100, OTHER_MOPH);
+  debt("x3", "2026-10-15", 250, IN);
+  debt("z", "2026-10-15", 99, "1102050101.216"); // CR ต่างจังหวัด ไม่ใช่ OP ANYWHERE
+  const p = await preview("2026-10");
+  assert.deepEqual([p[OP].pool_before, p[ANYWHERE.code].pool_before], [1000, 500]);
+  assert.deepEqual([p[ANYWHERE.code].totals.balance, p[ANYWHERE.code].totals.settle, p[ANYWHERE.code].totals.diff], [650, 500, 0]);
+  assert.deepEqual([p[ANYWHERE.code].anywhere.short.diff, p[ANYWHERE.code].anywhere.accounts], [150, ANYWHERE.accounts]);
+  assert.equal((await confirmAny("2026-10")).status, 400); // ต้องเลือก mode
+  assert.deepEqual(await amounts(await confirmAny("2026-10", "settle")), [500, 0]);
+  assert.deepEqual(db.entries.map((e) => [e.ref, e.kind, e.amount]), [["x1", "settle", "-100.00"], ["x2", "settle", "-300.00"], ["x3", "settle", "-100.00"]]);
+  assert.deepEqual(db.batches.map((b) => [b.account_code, b.clear_code, b.clear_short_code, b.counts.settle_amount]), [[OTHER_MOPH, CAP, ANYWHERE.clear_short_code, 100], [IN, CAP, ANYWHERE.clear_short_code, 400]]);
+  assert.match(db.entries[0].note, /OP ANYWHERE/);
+  // เหมาจ่ายยังใช้เงินของตัวเองครบ 1,000 (ไม่ถูกเงิน OP ANYWHERE หรือชุดของนอก CUP ลด)
+  assert.deepEqual(await amounts(await confirm("2026-10")), [900, 0]);
+  const after = await preview("2026-10");
+  assert.deepEqual([after[OP].pool_before, after[ANYWHERE.code].pool_before, after[ANYWHERE.code].totals.balance], [100, 0, 150]);
+  assert.equal(after[ANYWHERE.code].blocked, "ไม่มีเงินเหลือให้ตัด");
+  assert.deepEqual(await amounts(await confirmAny("2026-10", "short")), [0, 150]);
+  assert.deepEqual(db.entries.filter((e) => e.kind === "diff").map((e) => [e.ref, e.amount, e.account_code]), [["x3", "-150.00", IN]]);
+  assert.equal(db.entries.some((e) => e.ref === "z"), false);
+});
+
+test("OP ANYWHERE: เงินที่รอออกใบเสร็จกันเฉพาะ pool ของตัวเอง ; เหมาจ่ายที่รออยู่ไม่กัน OP ANYWHERE", async () => {
+  debt("o1", "2026-11-10", 10);
+  debt("x1", "2026-11-10", 10, IN);
+  anywhere("a", "2026-11-20", 50, { receipt_no: null, receipt_date: null });
+  let p = await preview("2026-11");
+  assert.deepEqual([p[OP].can_confirm, p[ANYWHERE.code].can_confirm, p[ANYWHERE.code].waiting.map((w) => w.amount)], [true, false, [50]]);
+  assert.equal((await confirmAny("2026-11", "short")).status, 409);
+  db.transfers = [];
+  transfer("c", "2026-11-20", 70);
+  p = await preview("2026-11");
+  assert.deepEqual([p[OP].can_confirm, p[ANYWHERE.code].waiting, p[ANYWHERE.code].anywhere.blocked], [false, [], null]);
+  assert.deepEqual(await amounts(await confirmAny("2026-11", "short")), [0, 10]);
+});
+
+test("receiptLock: เงิน OP ANYWHERE ที่ใช้ตัดแล้วถอนได้ไม่เกินที่เหลือของ pool ตัวเอง แม้เหมาจ่ายใน .214 ยังเหลือ ; เหมาจ่ายก็เช่นกัน", async () => {
+  got("1", "2026-10-06", 1000);
+  anywhere("2", "2026-10-20", 500);
+  debt("x1", "2026-10-10", 400, IN);
+  debt("o1", "2026-10-10", 1000);
+  assert.deepEqual(await amounts(await confirmAny("2026-10", "settle")), [400, 0]);
+  const res = await unreceive("2");
+  assert.equal(res.status, 409);
+  assert.ok((await res.json()).error.includes(`เงินของบัญชี ${CAP} (OP ANYWHERE) ใช้ตัดหนี้เหมาจ่ายถึงเดือน ต.ค. 2569 ไปแล้ว ครั้งนี้จะลดยอดรับ 500.00 บาท แต่ลดได้อีกไม่เกิน 100.00 บาท`));
+  assert.equal((await edit("2", { amount: 400 })).status, 200);
+  assert.deepEqual(await amounts(await confirm("2026-10")), [1000, 0]);
+  await refused(() => unreceive("1"), "ต.ค. 2569", "1,000.00", "0.00");
 });
