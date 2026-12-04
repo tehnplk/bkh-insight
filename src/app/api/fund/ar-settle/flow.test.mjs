@@ -130,7 +130,7 @@ const smtOf = (transfers) => smtCheck([2569, 2570, 2571].map((fy) => ({
 })));
 /** ข้อมูลของสมุดเงินรับ GL (แทน query ของ ar-gl/receipt/sql.ts) ยังไม่เคยส่งออก */
 const glOf = (b) => ({
-  transfers: b.transfers, batches: b.batches, history: [], smt: smtOf(b.transfers),
+  transfers: b.transfers, batches: b.batches, manual: [], history: [], smt: smtOf(b.transfers),
   ledger: b.rows.flatMap((r) => (r.batch_id ? [{
     ...groupsOf({ rows: [r], transfers: [], deductions: [] })[0], batch_id: r.batch_id, entry_date: r.entry_date,
     lens: r.ref.endsWith(":LENS"), old_debt: r.ref_date < GL_RECEIPT_START,
@@ -520,7 +520,7 @@ const income = (o) => ({
   source: "smt", smt_key: "UC|25691123|0238||70010101|x", transfer_date: "2026-11-23", ref_doc_no: null, account_code: "4301020105.214", account_name: null,
   settles_by_stm: false, receipt_date: "2026-11-24", receipt_no: "40485/70", amount: "100.00", ...o,
 });
-const released = (data) => glReceipts("2026-11", { history: [], smt: smtOf(data.transfers), ...data }).filter((v) => !v.reasons.length).map((v) => [v.type, v.date]);
+const released = (data) => glReceipts("2026-11", { manual: [], history: [], smt: smtOf(data.transfers), ...data }).filter((v) => !v.reasons.length).map((v) => [v.type, v.date]);
 
 test("สมุดเงินรับ: ใบเสร็จยังไม่ปล่อย ไฟล์ปิดส่วนต่างของรายในใบนั้นต้องไม่ปล่อย", () => {
   const lines = [stmLine("1", "690000001", { IP: 5000, DMIS: 9800 }, { cataract: 7000, catinst: 2800 }), stmLine("2", "690000002", { IP: 200 })];
