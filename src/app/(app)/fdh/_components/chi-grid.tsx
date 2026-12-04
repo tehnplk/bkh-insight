@@ -1,15 +1,17 @@
 "use client";
 
 import { createContext, useContext, useState, type ReactNode } from "react";
+import { copyable } from "@/components/copy-button/copy-button";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
+import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { PatientName } from "@/components/patient-name/patient-name";
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { Money, btn, focusRing, num } from "@/app/(app)/fund/_components/ui";
 import {
-  LEVEL_LABEL, MAX_DAYS, MAX_EXPORT, RULES, SENT_LABEL, sentOf,
-  type CheckLevel, type ChiKind, type ChiPage, type ChiRow,
+  KIND_RULES, LEVEL_LABEL, MAX_DAYS, MAX_EXPORT, RULES, SENT_LABEL, sentOf,
+  type CheckLevel, type ChiKind, type ChiPage, type ChiRow, type Level, type RuleCode,
 } from "@/app/api/fdh/chi/chi";
 
 // ตารางส่งเบิก สกส. ของ /fdh/ssop (visit ผู้ป่วยนอก) และ /fdh/aipn (admission) ; ติ๊กรายที่ไม่ติดกฎ error แล้วส่งออก zip
@@ -61,18 +63,95 @@ function SelectPage({ rows }: { rows: ChiRow[] }) {
   );
 }
 
-/** ผลตรวจ: ป้ายระดับ แล้วรายการกฎที่ติด (สีตามระดับของกฎ) */
-function Checks({ row }: { row: ChiRow }) {
+const RULE_LEVEL: Record<Level, string> = { error: "ไม่ผ่าน", warn: "คำเตือน" };
+const refLabel = (kind: ChiKind) => (kind === "ssop" ? "VN" : "AN");
+
+/** กฎหนึ่งข้อ: ระดับ ข้อความ ค่าที่พบ (ถ้ามี) ตรวจจากไหน วิธีแก้ ; ใช้ทั้ง modal ผลตรวจรายแถวและรายการกติกาทั้งหมด */
+function RuleItem({ code, detail }: { code: RuleCode; detail?: string }) {
+  const r = RULES[code];
+  const lines: [string, ReactNode][] = [
+    ...(detail ? ([["ค่าที่พบ", detail]] as [string, ReactNode][]) : []),
+    ["ตรวจจาก", r.source],
+    ["วิธีแก้", r.fix],
+  ];
+  return (
+    <li className="space-y-1.5 border-t border-line py-3 first:border-t-0 first:pt-0 last:pb-0">
+      <p className="font-medium text-foreground">
+        <span className={`${chip} ${TONE[r.level]} mr-2 font-normal`}>{RULE_LEVEL[r.level]}</span>
+        {r.text}
+      </p>
+      <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1 text-sm">
+        {lines.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-muted">{label}</dt>
+            <dd className="text-foreground">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </li>
+  );
+}
+
+/** ผลตรวจ: ป้ายระดับ หรือรายการกฎที่ติด (สีตามระดับของกฎ) กดเปิด modal ตรวจจากไหนและวิธีแก้ */
+function Checks({ row, kind }: { row: ChiRow; kind: ChiKind }) {
+  const [open, setOpen] = useState(false);
   if (row.level === "ok") return <span className={`${chip} ${TONE.ok}`}>{LEVEL_LABEL.ok}</span>;
   return (
-    <ul className="space-y-0.5">
-      {row.issues.map((i) => (
-        <li key={i.code} className={RULES[i.code].level === "error" ? "text-danger" : "text-warning"}>
-          {RULES[i.code].text}
-          {i.detail && <span className="text-muted"> {i.detail}</span>}
-        </li>
-      ))}
-    </ul>
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label={`ดูรายละเอียดผลตรวจและวิธีแก้ ${refLabel(kind)} ${row.ref}`}
+        className={`block cursor-pointer space-y-0.5 text-left hover:underline ${focusRing}`}
+      >
+        {row.issues.map((i) => (
+          <span key={i.code} className={`block ${RULES[i.code].level === "error" ? "text-danger" : "text-warning"}`}>
+            {RULES[i.code].text}
+            {i.detail && <span className="text-muted"> {i.detail}</span>}
+          </span>
+        ))}
+      </button>
+      <DetailModal
+        open={open}
+        onClose={() => setOpen(false)}
+        size="medium"
+        title={<>ผลตรวจ {refLabel(kind)} {copyable(row.ref, refLabel(kind))}</>}
+      >
+        {open && (
+          <ul className="text-base">
+            {row.issues.map((i) => (
+              <RuleItem key={i.code} code={i.code} detail={i.detail} />
+            ))}
+          </ul>
+        )}
+      </DetailModal>
+    </>
+  );
+}
+
+/** ปุ่ม "กติกาการตรวจ" ในแถบสรุป: กฎทั้งหมดของช่องทางนี้ */
+function RulesButton({ kind }: { kind: ChiKind }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} className={btn}>
+        กติกาการตรวจ
+      </button>
+      <DetailModal open={open} onClose={() => setOpen(false)} size="medium" title={`กติกาการตรวจ ${kind === "ssop" ? "SSOP" : "AIPN"}`}>
+        {open && (
+          <>
+            <ul className="text-base">
+              {KIND_RULES[kind].map((code) => (
+                <RuleItem key={code} code={code} />
+              ))}
+            </ul>
+            <p className="mt-4 border-t border-line pt-3 text-sm text-muted">
+              เป็นการตรวจของระบบนี้ก่อนส่ง ไม่ใช่รหัสตีกลับของ สกส. ผลตรวจผ่านจึงไม่ได้รับประกันว่า สกส. จะรับเคสนั้น
+            </p>
+          </>
+        )}
+      </DetailModal>
+    </>
   );
 }
 
@@ -104,7 +183,7 @@ const columns = (kind: ChiKind) =>
     col.accessor("claim", { header: "ยอดเบิก (บาท)", cell: (c) => <Money value={c.getValue()} />, meta: { className: num } }),
     col.accessor("level", {
       header: "ผลตรวจ",
-      cell: (c) => <Checks row={c.row.original} />,
+      cell: (c) => <Checks row={c.row.original} kind={kind} />,
       meta: { className: "min-w-56", filter: { format: (v) => LEVEL_LABEL[v as CheckLevel] ?? v } },
     }),
     col.display({ id: "sent", header: "การส่งออก", cell: (c) => <Sent row={c.row.original} />, meta: { filter: { format: (v) => SENT_LABEL[v] ?? v } } }),
@@ -185,6 +264,7 @@ export function ChiGrid({ kind }: { kind: ChiKind }) {
         exportPlacement="summary"
         summaryActions={
           <>
+            <RulesButton kind={kind} />
             {n > 0 && (
               <button type="button" onClick={() => setPicked(new Set())} className={btn}>
                 ล้างที่เลือก

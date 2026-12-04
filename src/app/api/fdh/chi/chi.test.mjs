@@ -157,6 +157,20 @@ test("กฎตรวจ AIPN", () => {
   assert.deepEqual(chi.aipnIssues(aipn({ dob: "2026-10-20", bw: 3200 })), []);
 });
 
+test("ทุกกฎมีข้อความ ตรวจจาก และวิธีแก้ ; KIND_RULES ครอบทุกรหัสที่ ssopIssues/aipnIssues ออกได้", () => {
+  for (const [code, r] of Object.entries(chi.RULES)) {
+    for (const k of ["text", "source", "fix"]) assert.ok(r[k].trim(), `${code}.${k}`);
+  }
+  assert.deepEqual([...new Set([...chi.KIND_RULES.ssop, ...chi.KIND_RULES.aipn])].sort(), Object.keys(chi.RULES).sort());
+  const badSsop = ssop({ cid: "1", hmain: null, license: "12345", dx: [], items: [], income: 1 });
+  const badAipn = aipn({ cid: "1", hmain: null, dchtime: null, dischs: "", discht: "", dob: "2026-10-20", income: 1, dx: [{ code: "J189", type: "1", name: null, license: "", date: null }] });
+  for (const [kind, c] of [["ssop", badSsop], ["aipn", badAipn]]) {
+    const out = (kind === "ssop" ? chi.ssopIssues : chi.aipnIssues)(c).map((i) => i.code);
+    assert.ok(out.length > 4);
+    for (const code of out) assert.ok(chi.KIND_RULES[kind].includes(code), `${kind} ${code}`);
+  }
+});
+
 test("thaiClock เป็นเวลาไทยไม่ขึ้นกับเขตเวลาของ server", () => {
   assert.deepEqual(thaiClock(NOW), { iso: "2026-12-03T10:04:05", ymd: "20261203", hms: "100405" });
   assert.deepEqual(thaiClock(new Date("2026-12-03T18:00:00Z")).ymd, "20261204");
