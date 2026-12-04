@@ -973,8 +973,38 @@ test("สมุดขาย OP ได้ผลเดิม: ชื่อไฟ�
     ["4301020105.239", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", 300.5, 0],
   ]);
   const [, ok, bad] = await open(zip, "summary.xlsx");
-  assert.deepEqual(ok, ["5 พ.ย. 2569", "2026-11-05", "3 ขาย", "4 เงินบำรุง", "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน", 3, 1000.5, 1000.5, "gl-sales-op-2026-11-05.xlsx", "พร้อมนำเข้า"]);
-  assert.match(bad.at(-1), /^ใช้ไม่ได้: ยังไม่กำหนดบัญชี/);
+  assert.deepEqual(ok, ["5 พ.ย. 2569", "2026-11-05", "3 ขาย", "4 เงินบำรุง", "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน", 3, 1000.5, 1000.5, "gl-sales-op-2026-11-05.xlsx", "พร้อมนำเข้า", ""]);
+  assert.match(bad.at(-2), /^ใช้ไม่ได้: ยังไม่กำหนดบัญชี/);
+});
+
+test("สมุดขาย IP และสมุดทั่วไป: ชื่อไฟล์ เลขสมุด และหนี้ก่อน 1 ต.ค. 2569 อยู่ใน summary ไม่อยู่ในไฟล์ ; กันงวดก่อน ต.ค. 2569", async () => {
+  const g = (kind, amount, o = {}) => ({
+    entry_date: "2026-11-30", patient_type: "IP", source: "ipt", account_code: MAIN, account_name: "UC-IP", ...ACCOUNTS[MAIN], prior_ref: false, kind, n: 1, amount, ...o,
+  });
+  const params = [];
+  globalThis.db = {
+    query: async (_sql, p) => (params.push(p), [
+      g("set", "900"),
+      g("reverse", "-100", { prior_ref: true }),
+      g("settle", "-500", { patient_type: "OP", source: "capitation", account_code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020105.229" }),
+    ]),
+  };
+  const get = (q) => salesGET({ nextUrl: new URL(`http://x/?${q}`) });
+  const ip = await JSZip.loadAsync(await (await get("month=2026-11&book=ip")).arrayBuffer());
+  assert.deepEqual(params[0], ["2026-11-01", "2026-11-30", "2026-10-01"]);
+  assert.deepEqual(Object.keys(ip.files).sort(), ["gl-sales-ip-2026-11-30.xlsx", "summary.xlsx"]);
+  assert.deepEqual((await open(ip, "gl-sales-ip-2026-11-30.xlsx")).slice(1), [[MAIN, "UC-IP", 900, 0], ["4301020105.202", "รายได้", 0, 900]]);
+  const [, row] = await open(ip, "summary.xlsx");
+  assert.deepEqual([row[2], row.at(-1)], ["3 ขาย", `${MAIN} Cr 100.00, 4301020105.202 Dr 100.00`]);
+  assert.match(row.at(-2), /พร้อมนำเข้า · มีรายการหนี้ก่อน 1 ต.ค. 2569/);
+
+  const res = await get("month=2026-11&book=general");
+  assert.equal(res.headers.get("Content-Disposition"), 'attachment; filename="gl-general-2026-11.zip"');
+  const gen = await JSZip.loadAsync(await res.arrayBuffer());
+  assert.deepEqual((await open(gen, "gl-general-2026-11-30.xlsx")).slice(1), [["1102050101.201", "UC-IP", 0, 500], ["4301020105.214", "รายได้", 500, 0]]);
+  assert.deepEqual((await open(gen, "summary.xlsx"))[1].slice(2, 5), ["5 ทั่วไป", "4 เงินบำรุง", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"]);
+
+  for (const q of ["month=2026-09", "month=2026-11&book=receipt"]) assert.equal((await get(q)).status, 400, q);
 });
 
 test("การเงินตอบข้อ 12 (2 ธ.ค. 2569): ไฟล์ปิดส่วนต่างที่ไม่มีเงินเข้าลงสมุดทั่วไป (5) ใบรับเงินโอนลงสมุดเงินรับ (1)", async () => {

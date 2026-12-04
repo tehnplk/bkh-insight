@@ -16,6 +16,7 @@ import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
 import { ADJUST_ADVICE, LEDGER_START, mayHaveSaved } from "@/app/api/fund/ar-sync/ledger";
 import { MAX_RECEIPT_NO } from "@/app/api/fund/ar-settle/settle";
 import { GlReceiptExport } from "./gl-receipt";
+import { GlBookExports } from "./gl-books";
 
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
@@ -54,22 +55,6 @@ function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
 
 export function Journal({ month, monthText }: { month: string; monthText: string }) {
   const { data, error, retry } = useJson<ArJournal>(`/api/fund/ar-journal?${new URLSearchParams({ month })}`);
-  const [gl, setGl] = useState<{ month: string; busy: boolean; error?: string }>({ month, busy: false });
-  const glError = gl.month === month ? gl.error : undefined;
-  // zip สมุดขายผู้ป่วยนอกใบละวันสำหรับนำเข้าโปรแกรม GL (ตาราง TB1) ; fetch แทน <a download> เพื่อแสดง error ได้
-  const exportGl = async () => {
-    setGl({ month, busy: true });
-    const res = await fetch(`/api/fund/ar-gl?${new URLSearchParams({ month })}`).catch(() => null);
-    if (res?.ok) {
-      const url = URL.createObjectURL(await res.blob());
-      Object.assign(document.createElement("a"), { href: url, download: `gl-sales-op-${month}.zip` }).click();
-      URL.revokeObjectURL(url);
-      setGl({ month, busy: false });
-    } else {
-      const body = await res?.json().catch(() => null);
-      setGl({ month, busy: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` });
-    }
-  };
   const account =(code: string | null, name: string) => (
     <>
       {code ? <span className="whitespace-nowrap tabular-nums">{code}</span> : name === CASH_NAME ? null : missing} <span className="text-muted">{name}</span>
@@ -84,9 +69,7 @@ export function Journal({ month, monthText }: { month: string; monthText: string
           <GlReceiptExport key={month} month={month} monthText={monthText} />
           {data && data.lines.length > 0 && (
             <>
-              <button type="button" className={`${btn} disabled:cursor-wait disabled:opacity-60`} onClick={exportGl} disabled={gl.busy}>
-                {gl.busy ? "กำลังสร้างไฟล์ GL…" : "ส่งออก GL (สมุดขาย OP)"}
-              </button>
+              <GlBookExports month={month} />
               <a href={`/api/fund/ar-journal?${new URLSearchParams({ month, format: "xlsx" })}`} className={btn} download>
                 ส่งออก Excel
               </a>
@@ -94,7 +77,6 @@ export function Journal({ month, monthText }: { month: string; monthText: string
           )}
         </div>
       </div>
-      {glError && <Notice title={`ส่งออก GL ไม่สำเร็จ: ${glError}`} action={<button type="button" className={btn} onClick={exportGl}>ลองอีกครั้ง</button>} />}
       {error ? (
         <Notice title={`โหลดสมุดรายวันไม่สำเร็จ: ${error}`} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />
       ) : !data ? (
