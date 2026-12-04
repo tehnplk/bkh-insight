@@ -14,7 +14,7 @@ import { usePersistedFilter } from "@/lib/persisted-filter";
 import { DASHBOARD_SCHEMES, DEFAULT_DASHBOARD_SCHEME, parseDashboardScheme, schemeColor } from "@/app/api/fund/schemes/schemes";
 import { btn, focusRing, useJson, useUrlParams } from "../../_components/ui";
 
-export const TITLE = "ภาพรวมลูกหนี้รายสิทธิ";
+export const TITLE = "แนวโน้มรายสิทธิ";
 const PARAMS = ["scheme", "fy"] as const;
 
 /** การ์ดลอยบนพื้น bg-background (แบบเดียวกับหน้าแรก) */

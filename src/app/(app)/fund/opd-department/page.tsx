@@ -1,9 +1,9 @@
 import { Suspense } from "react";
 import { OpdDepartment } from "./opd-department";
 
-export const metadata = { title: "มูลค่าตามแผนก" };
+export const metadata = { title: "มูลค่า OP ตามแผนก" };
 
-const title = <h1 className="text-title text-balance">มูลค่าตามแผนก</h1>;
+const title = <h1 className="text-title text-balance">มูลค่า OP ตามแผนก</h1>;
 
 export default function Page() {
   return (
