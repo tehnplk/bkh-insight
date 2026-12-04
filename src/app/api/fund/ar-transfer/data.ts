@@ -3,7 +3,7 @@ import { insightQuery, type InsightTx } from "@/lib/db";
 import { formatBaht } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { lockHistory, receiptError } from "../ar-gl/receipt/sql";
-import { fyStartOf } from "../ar-capitation/capitation";
+import { ANYWHERE, anywhereSql, fyStartOf, isAnywhere } from "../ar-capitation/capitation";
 import { keyLabels, lateFund } from "../ar-settle/settle";
 import { loadPeriod, loadRepStates, replacedSql } from "../ar-settle/sql";
 import { LEDGER_START } from "../ar-sync/ledger";
@@ -164,12 +164,13 @@ export const closedMsg = (through: string) => `งวดถึงเดือน
 
 // ต่อบัญชีใน $1 และเดือนที่มีชุดตัดหนี้เหมาจ่าย ตั้งแต่เดือนของใบเสร็จ $2 ถึงสิ้นปีงบ ($3 = ต้นปีงบ):
 //   received = รับสะสมถึงสิ้นเดือนนั้น, used = ยอดที่ทุกชุด (รวมตัดซ้ำเดือนเดิม) ถึงเดือนนั้นใช้ตัด ; เงื่อนไขยอดรับ ปีงบ และ settle ต้องตรงกับ POOL_SQL ของ ar-capitation
-const CAPITATION_USED_SQL = `SELECT m.clear_code AS account_code, to_char(m.month, 'YYYY-MM') AS month,
+//   anywhere = pool ของเงิน OP ANYWHERE (ชุดของบัญชีนอก CUP $4) แยกจากเหมาจ่ายที่เข้า .214 เหมือนกัน
+const CAPITATION_USED_SQL = `SELECT m.clear_code AS account_code, m.anywhere, to_char(m.month, 'YYYY-MM') AS month,
   (SELECT COALESCE(SUM(t.amount), 0) FROM ar_transfer t WHERE t.cancelled_at IS NULL AND t.account_code = m.clear_code
-    AND t.receipt_date >= $3::date AND t.receipt_date < m.month + interval '1 month') AS received,
+    AND t.receipt_date >= $3::date AND t.receipt_date < m.month + interval '1 month' AND ${anywhereSql("t")} = m.anywhere) AS received,
   (SELECT COALESCE(-SUM(l.amount), 0) FROM ar_capitation_batch b JOIN ar_ledger l ON l.capitation_batch_id = b.id
-    WHERE l.kind = 'settle' AND b.clear_code = m.clear_code AND b.month >= $3::date AND b.month <= m.month) AS used
-FROM (SELECT DISTINCT clear_code, month FROM ar_capitation_batch
+    WHERE l.kind = 'settle' AND b.clear_code = m.clear_code AND b.month >= $3::date AND b.month <= m.month AND (b.account_code = ANY($4::text[])) = m.anywhere) AS used
+FROM (SELECT DISTINCT clear_code, month, account_code = ANY($4::text[]) AS anywhere FROM ar_capitation_batch
   WHERE clear_code = ANY($1::text[]) AND month >= date_trunc('month', $2::date) AND month < $3::date + interval '1 year') m
 ORDER BY m.clear_code, m.month`;
 
@@ -204,19 +205,23 @@ const cents = (v: string | number) => Math.round(Number(v) * 100);
  */
 export async function receiptLock(tx: InsightTx, removed: (SettleKeys & { account_code: string; amount: string | number })[], date: string, through: string | null): Promise<string | null> {
   if (through && date.slice(0, 7) <= through) return closedMsg(through);
+  // คีย์ = บัญชี|เป็นเงิน OP ANYWHERE (pool แยกกันในบัญชีเดียวกัน)
   const out = new Map<string, number>();
+  const key = (code: string, anywhere: boolean) => `${code}|${anywhere}`;
   for (const r of removed) {
     const settled = await settledLock(tx, r);
     if (settled) return settled;
-    out.set(r.account_code, (out.get(r.account_code) ?? 0) + cents(r.amount));
+    const k = key(r.account_code, isAnywhere(r));
+    out.set(k, (out.get(k) ?? 0) + cents(r.amount));
   }
-  const accounts = [...out.keys()].filter((code) => out.get(code)! > 0);
+  const accounts = [...new Set([...out].filter(([, c]) => c > 0).map(([k]) => k.split("|")[0]))];
   if (!accounts.length) return null;
-  const months = await tx<{ account_code: string; month: string; received: string; used: string }>(CAPITATION_USED_SQL, [accounts, date, fyStartOf(date.slice(0, 7))]);
+  const months = await tx<{ account_code: string; anywhere?: boolean; month: string; received: string; used: string }>(CAPITATION_USED_SQL, [accounts, date, fyStartOf(date.slice(0, 7)), ANYWHERE.accounts]);
   // เดือนที่เงินเหลือน้อยที่สุดของบัญชีเป็นตัวจำกัด
-  const tight = months.map((m) => ({ ...m, left: cents(m.received) - cents(m.used) })).sort((a, b) => a.left - b.left).find((m) => out.get(m.account_code)! > m.left);
+  const tight = months.map((m) => ({ ...m, k: key(m.account_code, !!m.anywhere), left: cents(m.received) - cents(m.used) })).sort((a, b) => a.left - b.left)
+    .find((m) => (out.get(m.k) ?? 0) > 0 && out.get(m.k)! > m.left);
   return tight
-    ? `เงินของบัญชี ${tight.account_code} ใช้ตัดหนี้เหมาจ่ายถึงเดือน ${formatThaiDate(`${tight.month}-01`).slice(2)} ไปแล้ว ครั้งนี้จะลดยอดรับ ${formatBaht(out.get(tight.account_code)! / 100)} บาท แต่ลดได้อีกไม่เกิน ${formatBaht(Math.max(0, tight.left) / 100)} บาท `
+    ? `เงินของบัญชี ${tight.account_code}${tight.anywhere ? " (OP ANYWHERE)" : ""} ใช้ตัดหนี้เหมาจ่ายถึงเดือน ${formatThaiDate(`${tight.month}-01`).slice(2)} ไปแล้ว ครั้งนี้จะลดยอดรับ ${formatBaht(out.get(tight.k)! / 100)} บาท แต่ลดได้อีกไม่เกิน ${formatBaht(Math.max(0, tight.left) / 100)} บาท `
       + "ถ้ามีเงินจริงของบัญชีนี้ที่รอลงรับ และใบเสร็จอยู่ในปีงบเดียวกันไม่เกินเดือนนั้น ให้ลงรับก่อนแล้วลองใหม่ ถ้าไม่มี ให้ถามหัวหน้าการเงิน ห้ามเพิ่มรายการหรือเปลี่ยนวันที่เพื่อให้ทำได้"
     : null;
 }
