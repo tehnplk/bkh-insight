@@ -34,6 +34,15 @@ test("income match, fund filter, reasons for REP-only", () => {
   assert.deepEqual(r.itemStats, [{ icode: "A", vns: 1, paid: 1 }, { icode: "C", vns: 1, paid: 0 }]);
 });
 
+test("opts: limit ตัดรายต่อรายการ, both คืนรายที่ตรงกัน (ค่าเริ่มต้นไม่คืน)", () => {
+  const [d] = checkRules([rule({ incomes: ["02"] })], items, new Map(), rep, [], visits);
+  assert.equal(d.bothCases, undefined);
+  const [r] = checkRules([rule({ incomes: ["02"] })], items, new Map(), rep, [], visits, { limit: 1, both: true });
+  assert.deepEqual(r.bothCases, [{ vn: "1", his: 100.1, rep: 80 }]);
+  assert.equal(r.repOnly.vns, 3);
+  assert.equal(r.repOnly.cases.length, 1);
+});
+
 test("icd prefix, range, pdx scope", () => {
   assert.equal(icdMatch("E119", ["E11"]), true);
   assert.equal(icdMatch("C509", ["C00-C96"]), true);

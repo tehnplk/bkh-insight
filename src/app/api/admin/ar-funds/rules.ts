@@ -59,6 +59,8 @@ export type RuleCheck = {
   his: { vns: number; amount: number };
   rep: { vns: number; amount: number };
   both: number;
+  /** ราย both (เฉพาะเมื่อเรียกด้วย opts.both ใช้กับตารางรายของ /api/admin/ar-funds/cases) */
+  bothCases?: CheckCase[];
   /** เข้าเกณฑ์ใน HOSxP แต่ REP ไม่จ่ายกองทุนนี้ */
   hisOnly: { vns: number; amount: number; cases: CheckCase[] };
   /** REP จ่ายกองทุนนี้แต่ visit ไม่เข้าเกณฑ์ พร้อมเหตุผล */
@@ -72,6 +74,14 @@ export type RuleCheck = {
 };
 
 export const CASE_LIMIT = 200;
+/** ตารางรายของกติกาเดียว (/api/admin/ar-funds/cases) */
+export type CaseStatus = "match" | "unpaid" | "outside";
+export const CASE_STATUS_LABEL: Record<CaseStatus, string> = { match: "ตรงกัน", unpaid: "เข้าเกณฑ์แต่ REP ไม่จ่าย", outside: "REP จ่ายแต่ไม่เข้าเกณฑ์" };
+export type CaseRow = {
+  vn: string; hn: string | null; date: string | null; name: string | null; pttype: string | null; pttype_name: string | null; fund: string | null;
+  /** ยอดเข้าเกณฑ์ / REP จ่าย (บาท) ไม่มี = null */
+  his: number | null; rep: number | null; status: CaseStatus; reason: string | null;
+};
 export const REASON = {
   noVisit: "ไม่พบ visit ใน HOSxP",
   rights: "สิทธิไม่อยู่ในเงื่อนไข",
@@ -202,6 +212,7 @@ const groupByVn = (items: ItemRow[]) => {
 /**
  * เทียบทุกกติกา
  * - visits: สิทธิของ visit ที่ REP จ่าย (เหตุผลของราย REP จ่ายแต่ไม่เข้าเกณฑ์)
+ * - opts.limit: จำนวนรายสูงสุดต่อรายการ (ค่าเริ่มต้น CASE_LIMIT) ; opts.both: คืนรายที่ตรงกันใน bothCases ด้วย
  */
 export function checkRules(
   rules: FundRule[],
@@ -210,7 +221,9 @@ export function checkRules(
   rep: RepRow[],
   totals: VisitTotal[] = [],
   visits: Map<string, VisitInfo> = new Map(),
+  opts: { limit?: number; both?: boolean } = {},
 ): RuleCheck[] {
+  const limit = opts.limit ?? CASE_LIMIT;
   const itemsByVn = groupByVn(items);
 
   return rules.map((rule) => {
@@ -247,7 +260,7 @@ export function checkRules(
       }));
       const amount = cases.reduce((s, c) => s + Math.round((c.his + c.rep) * 100), 0) / 100;
       cases.sort((a, b) => b.his + b.rep - (a.his + a.rep) || a.vn.localeCompare(b.vn));
-      return { vns: cases.length, amount, cases: cases.slice(0, CASE_LIMIT) };
+      return { vns: cases.length, amount, cases: cases.slice(0, limit) };
     };
     const total = (m: Map<string, number>) => ({ vns: m.size, amount: [...m.values()].reduce((s, c) => s + c, 0) / 100 });
 
@@ -269,9 +282,12 @@ export function checkRules(
       his: total(his),
       rep: total(paid),
       both: [...his.keys()].filter((vn) => paid.has(vn)).length,
+      ...(opts.both && {
+        bothCases: [...his.keys()].filter((vn) => paid.has(vn)).map((vn) => ({ vn, his: (his.get(vn) ?? 0) / 100, rep: (paid.get(vn) ?? 0) / 100 })),
+      }),
       hisOnly: side(his, paid, false),
       repOnly: side(paid, his, true),
-      missingRequired: { vns: missing.length, cases: missing.slice(0, CASE_LIMIT) },
+      missingRequired: { vns: missing.length, cases: missing.slice(0, limit) },
       itemStats: [...stats.values()].sort((a, b) => b.vns - a.vns || a.icode.localeCompare(b.icode)),
       activityVns,
     };
