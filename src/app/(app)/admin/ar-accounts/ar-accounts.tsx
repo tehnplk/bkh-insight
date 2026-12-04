@@ -5,7 +5,7 @@ import { formatBaht, formatCount } from "@/lib/number-format";
 import { THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "@/app/(app)/fund/_components/ui";
 import { HeldCases } from "@/app/(app)/fund/_components/held-cases";
-import { LOCS, LOC_LABEL, MISSING_RULE, backfillStart, failedRunRule, ledgerMonths, mayHaveSaved, mergeHeld, movedText, recomputeError, recomputeView, type HeldLog, type Loc, type PatientType } from "@/app/api/fund/ar-sync/ledger";
+import { LOCS, LOC_LABEL, MISSING_RULE, arrearsSummary, backfillStart, failedRunRule, ledgerMonths, mayHaveSaved, mergeHeld, movedText, recomputeError, recomputeView, type HeldLog, type Loc, type PatientType } from "@/app/api/fund/ar-sync/ledger";
 import type { ArAccount, ArAccountsData, Edited, RuleRow, Unassigned } from "@/app/api/admin/ar-accounts/route";
 import type { RecomputeResult, SyncLog } from "@/app/api/fund/ar-sync/sync";
 import { AccountPicker } from "@/components/account-picker/account-picker";
@@ -84,7 +84,7 @@ function Backfill() {
       const n = (k: string) => formatCount(c[k] ?? 0);
       update({
         status: "done", log,
-        text: `OPD ${n("opd_set")} ราย · IPD ${n("ipd_set")} ราย · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))} · พักไว้ ${formatCount(log.held?.total ?? 0)} ราย · คงการแยกเดิม ${formatCount((c.opd_split_kept ?? 0) + (c.ipd_split_kept ?? 0))} ราย${c.opd_cancel_touched ? ` · ใบยกเลิกลดหนี้ที่ตัดหรือปรับด้วยมือแล้ว ${n("opd_cancel_touched")} ใบ ตรวจคงเหลือที่ติดลบก่อนตัดหนี้` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกเดือน ${n("opd_outside_set")} ใบ` : ""}${c.opd_missing ? ` · ใบที่ HOSxP ไม่ส่งมาแล้ว ${n("opd_missing")} ใบ ${MISSING_RULE}` : ""}${c.opd_moved ? ` · ${movedText(n("opd_moved"))}` : ""}${c.opd_changed ? ` · ข้ามเพราะสมุดเปลี่ยน ${n("opd_changed")} visit ให้ดึงเดือนนี้ใหม่` : ""}`,
+        text: `OPD ${n("opd_set")} ราย · IPD ${n("ipd_set")} ราย · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))} · พักไว้ ${formatCount(log.held?.total ?? 0)} ราย · คงการแยกเดิม ${formatCount((c.opd_split_kept ?? 0) + (c.ipd_split_kept ?? 0))} ราย${c.opd_cancel_touched ? ` · ใบยกเลิกลดหนี้ที่ตัดหรือปรับด้วยมือแล้ว ${n("opd_cancel_touched")} ใบ ตรวจคงเหลือที่ติดลบก่อนตัดหนี้` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกเดือน ${n("opd_outside_set")} ใบ` : ""}${c.opd_missing ? ` · ใบที่ HOSxP ไม่ส่งมาแล้ว ${n("opd_missing")} ใบ ${MISSING_RULE}` : ""}${c.opd_moved ? ` · ${movedText(n("opd_moved"))}` : ""}${c.opd_changed ? ` · ข้ามเพราะสมุดเปลี่ยน ${n("opd_changed")} visit ให้ดึงเดือนนี้ใหม่` : ""}${arrearsSummary(c, formatCount)}`,
       });
     }
     setRunning(false);

@@ -16,7 +16,7 @@ import { HeldCases } from "../_components/held-cases";
 import { AdjustRequestForm, AdjustRequests, CashReceiptForm, Journal, TrialBalance } from "./ar-ledger-extras";
 import { ReceiptBatch } from "./receipt-batch";
 import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
-import { CASE_REGISTER_FAILED, KIND_LABEL, MISSING_RULE, failedRunRule, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
+import { CASE_REGISTER_FAILED, KIND_LABEL, MISSING_RULE, arrearsSummary, failedRunRule, isArrearsRef, mayHaveSaved, movedText } from "@/app/api/fund/ar-sync/ledger";
 import { REP_ACCOUNTS, stmOnlyText } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
@@ -50,7 +50,7 @@ function groupByFiscalYear(months: string[]) {
 function syncResult(log: SyncLog) {
   const c = log.counts;
   const n = (k: string) => formatCount(c[k] ?? 0);
-  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกช่วงที่ดึง ${n("opd_outside_set")} ใบ (รวมในตั้งหนี้ใหม่ OPD แล้ว)` : ""}${log.held ? ` · พักไว้ ${formatCount(log.held.total)} ราย` : ""}`;
+  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกช่วงที่ดึง ${n("opd_outside_set")} ใบ (รวมในตั้งหนี้ใหม่ OPD แล้ว)` : ""}${arrearsSummary(c, formatCount)}${log.held ? ` · พักไว้ ${formatCount(log.held.total)} ราย` : ""}`;
 }
 
 function SyncButton({ onDone }: { onDone: (log: SyncLog | null, error?: string) => void }) {
@@ -175,6 +175,8 @@ const detailTitle = (r: LedgerEntry) => (
 /** repSettle = บัญชีที่ตัดรายตัวด้วย REP (อปท.) แทนการบันทึกรับเงินเอง */
 /** capitation = บัญชีตัดเหมาจ่าย (clear_code) บันทึกรับเงินเองไม่ได้ */
 function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResync }: { row: LedgerEntry; account: ReactNode; canReceive: boolean; repSettle: boolean; capitation: boolean; onResync: () => void }) {
+  // ค้างชำระของผู้ป่วย: รับชำระมาจากใบเสร็จ HOSxP ไม่มีบันทึกรับเงิน/ขอปรับปรุง และยอดตั้งไม่ใช่ลูกหนี้สิทธิ จึงไม่เทียบส่วนต่าง
+  const arrears = isArrearsRef(row.ref);
   return (
     <div className="text-sm">
       <Facts>
@@ -195,16 +197,16 @@ function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResyn
       <CaseResync vn={row.patient_type === "OP" ? row.vn : null} an={row.patient_type === "IP" ? row.an : null} onDone={onResync} />
       {(row.vn || row.an) && (
         // ยอดของ adjust/cancel/reverse ไม่ใช่ยอดหนี้ทั้งก้อน จึงเทียบส่วนต่างเฉพาะแถวตั้งหนี้
-        <DebtorItems vn={row.vn} an={row.an} debtor={row.kind === "set" ? Number(row.amount) : undefined} />
+        <DebtorItems vn={row.vn} an={row.an} debtor={row.kind === "set" && !arrears ? Number(row.amount) : undefined} />
       )}
-      {canReceive && !stmOnlyText(row.hipdata_code) && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} onDone={onResync} />}
-      {canReceive && stmOnlyText(row.hipdata_code) && (
+      {canReceive && !arrears && !stmOnlyText(row.hipdata_code) && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} onDone={onResync} />}
+      {canReceive && !arrears && stmOnlyText(row.hipdata_code) && (
         <p className="mt-4 border-t border-line pt-4 text-muted">
           {stmOnlyText(row.hipdata_code)} ·{" "}
           <Link href="/fund/ar-settle" className={`rounded text-foreground underline underline-offset-2 ${focusRing}`}>ไปหน้าตัดลูกหนี้</Link>
         </p>
       )}
-      {capitation && (
+      {capitation && !arrears && (
         <p className="mt-4 border-t border-line pt-4 text-muted">
           ลูกหนี้บัญชีนี้ตัดด้วยเหมาจ่ายสิ้นเดือน บันทึกรับเงินเองไม่ได้ ·{" "}
           <Link href="/fund/ar-capitation" className={`rounded text-foreground underline underline-offset-2 ${focusRing}`}>ไปหน้าตัดหนี้เหมาจ่าย</Link>
@@ -216,7 +218,7 @@ function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResyn
           <Link href="/fund/ar-settle?doc=rep" className={`rounded text-foreground underline underline-offset-2 ${focusRing}`}>ไปหน้าตัดลูกหนี้ (REP อปท.)</Link>
         </p>
       )}
-      <AdjustRequestForm patientType={row.patient_type} debtRef={row.ref} />
+      {!arrears && <AdjustRequestForm patientType={row.patient_type} debtRef={row.ref} />}
     </div>
   );
 }

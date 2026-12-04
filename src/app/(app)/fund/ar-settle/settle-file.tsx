@@ -614,7 +614,6 @@ export function SettleFile({ doc, id, scheme, patientType, onChanged }: {
           detailInColumn="ref"
           renderFooter={(d) => <SettleForm key={formKey} s={d.summary} onChanged={onChanged} />}
           exportPlacement="summary"
-          searchSize="compact"
           fitScreen
           pinColumns={2}
         />
