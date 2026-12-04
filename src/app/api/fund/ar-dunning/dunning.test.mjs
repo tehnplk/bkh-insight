@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  addMonths, bankLines, debtState, envelopeAddress, fillText, groupPatients, imageMime, keyOf, letterIntro, orgLines, parseAgency, parseIssue, parseSetting, planLetters,
+  addMonths, bankLines, debtState, envelopeAddress, fillText, groupPatients, imageMime, keyOf, letterIntro, letterForm, orgLines, parseAgency, parseIssue, parseSetting, planLetters,
   thaiBaht, thaiDigits, thaiLongDate, thaiMonthYear,
 } from "./dunning.ts";
 
@@ -124,6 +124,14 @@ test("ข้อความบนหนังสือ: วันที่ไม
   const many = letterIntro([op, op], "โรงพยาบาลตัวอย่าง");
   assert.equal(many.table, true);
   assert.equal(many.text, "ตามที่ท่าน ได้เข้ารับการรักษาที่โรงพยาบาลตัวอย่าง และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล ตามรายการดังนี้");
+  // แบบ 2: ตารางเสมอแม้รายการเดียว ; ค่า form ที่ไม่รู้จักเป็นแบบ 1
+  assert.deepEqual(letterIntro([op], "โรงพยาบาลตัวอย่าง", "2"), {
+    text: "ตามที่ท่านได้เข้ารับการรักษาพยาบาลที่โรงพยาบาลตัวอย่าง และยังมีค่ารักษาพยาบาลค้างชำระ ตามรายการดังนี้",
+    table: true,
+  });
+  assert.equal(letterForm("2"), "2");
+  assert.equal(letterForm(null), "1");
+  assert.equal(letterForm("9"), "1");
 
   assert.equal(fillText("กรุณาติดต่อ {หน่วยงาน} {โรงพยาบาล} โทร 055", { issuer_unit: "งานการเงิน", org_name: "โรงพยาบาลตัวอย่าง" }), "กรุณาติดต่อ งานการเงิน โรงพยาบาลตัวอย่าง โทร ๐๕๕");
   assert.equal(fillText("ติดต่อ {หน่วยงาน} {โรงพยาบาล} ทราบ", { issuer_unit: "", org_name: "รพ." }), "ติดต่อ รพ. ทราบ");

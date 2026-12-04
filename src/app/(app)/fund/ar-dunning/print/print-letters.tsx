@@ -2,13 +2,16 @@
 
 import { useLayoutEffect, useRef } from "react";
 import { Sarabun } from "next/font/google";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Printer } from "lucide-react";
 import { Segmented } from "@/app/(app)/quality/pending/segmented";
 import {
-  ENVELOPES, bankLines, envelopeAddress, fillText, itemDate, letterIntro, lines, orgLines, printUrl, thaiBaht, thaiDigits, thaiMonthYear,
+  ENVELOPES, LETTER_FORMS, bankLines, envelopeAddress, fillText, itemDate, letterForm, letterIntro, lines, orgLines, printUrl, thaiBaht, thaiDigits,
+  thaiMonthYear, type LetterForm,
 } from "@/app/api/fund/ar-dunning/dunning";
 import type { PrintPayload } from "@/app/api/fund/ar-dunning/letters/route";
+import { usePersistedFilter } from "@/lib/persisted-filter";
+import { SELECT } from "../../fwf-card/shared";
 import { Notice, Skeleton, btn, useJson } from "../../_components/ui";
 import { fitLine } from "./fit-line";
 
@@ -27,7 +30,7 @@ type L = Data["letters"][number];
  * หน้าเดียว (ค้างราว 8 รายการ): ส่วนท้ายชิดล่างของหน้า ; เกินหน้า: ส่วนท้ายต่อจากเนื้อหาบนหน้าสุดท้าย (min-height หลายหน้าดันเกินไปอีกหน้าเพราะช่องว่างตอนตัดหน้า)
  */
 const css = (doc: Doc, env: { w: number; h: number }) => `
-.dun-paper { color-scheme: light; --surface: #ffffff; --foreground: #18201b; --line: #c9cfc6; --muted: #5c665f;
+.dun-paper { color-scheme: light; --surface: #ffffff; --foreground: #18201b; --line: #c9cfc6; --muted: #5c665f; --danger: #b42318;
   background: var(--surface); color: var(--foreground); font-size: 12.5pt; line-height: 1.3; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
 .dun-letter { width: 210mm; min-height: 297mm; padding: 15mm 20mm 10mm 30mm; display: flex; flex-direction: column; }
 .dun-env { width: ${env.w}mm; height: ${env.h}mm; padding: 10mm 14mm; position: relative; }
@@ -50,6 +53,7 @@ const css = (doc: Doc, env: { w: number; h: number }) => `
 
 const img = (data: Data, kind: string) => (data.images.includes(kind) ? `/api/fund/ar-dunning/image?kind=${kind}` : null);
 const QR = { width: "2.6cm", height: "2.6cm", objectFit: "contain" } as const;
+const FORM_KEYS = ["form"] as const;
 
 /** บรรทัดเดียวเสมอ: ย่อตัวอักษรให้พอดีพื้นที่พิมพ์ (วัดใหม่เมื่อฟอนต์โหลดเสร็จและก่อนพิมพ์) */
 function FitLine({ children, style }: { children: string; style?: React.CSSProperties }) {
@@ -66,10 +70,54 @@ function FitLine({ children, style }: { children: string; style?: React.CSSPrope
   return <p ref={ref} className="dun-fit" style={style}>{children}</p>;
 }
 
-function Letter({ data, l }: { data: Data; l: L }) {
+/** แบบ 2 ต่างจากแบบ 1: ตารางเสมอ (letterIntro) และ QR Line ย้ายลงซ้ายล่างเหนือหน่วยงาน, QR ชำระเงินมีข้อความกำกับสีแดง */
+function Letter({ data, l, form }: { data: Data; l: L; form: LetterForm }) {
   const s = data.setting;
   const logo = img(data, "logo"), sign = img(data, "signature"), qrPay = img(data, "qr_pay"), qrLine = img(data, "qr_line");
-  const intro = letterIntro(l.items, s.org_name);
+  const intro = letterIntro(l.items, s.org_name, form);
+  const two = form === "2";
+  const lineQr = qrLine && (
+    <>
+      <p>{thaiDigits(s.line_caption)}</p>
+      {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+      <img src={qrLine} alt="" style={QR} />
+    </>
+  );
+  const closing = (
+    <>
+      <p className="dun-indent" style={{ marginTop: "4pt" }}>{fillText(s.body_closing, s)}</p>
+      {s.banks.length > 0 && (
+        <div style={{ marginTop: "4pt", textAlign: "center", fontWeight: 700 }}>
+          {s.banks.flatMap((b, i) => bankLines(b, !!qrLine).map((x, j) => <p key={`${i}-${j}`}>{x}</p>))}
+        </div>
+      )}
+    </>
+  );
+  const signature = (
+    <div style={{ textAlign: "center" }}>
+      <p>ขอแสดงความนับถือ</p>
+      {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+      {sign ? <img src={sign} alt="" style={{ height: "1.4cm", margin: "2pt auto" }} /> : <div style={{ height: "1.6cm" }} />}
+      {s.signer_name && <p>({s.signer_name})</p>}
+      {lines(s.signer_position).map((p, i) => <p key={i}>{thaiDigits(p)}</p>)}
+    </div>
+  );
+  const contact = (
+    <>
+      {s.issuer_unit && <p>{s.issuer_unit}</p>}
+      {s.phone && <p>โทร. {thaiDigits(s.phone)}</p>}
+      {s.fax && <p>โทรสาร {thaiDigits(s.fax)}</p>}
+    </>
+  );
+  // eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login
+  const payQr = qrPay && <img src={qrPay} alt="" style={QR} />;
+  const notes = [s.footer_note, s.slogan1, s.slogan2].some(Boolean) && (
+    <div style={{ textAlign: "center", marginTop: "4pt", fontWeight: 700 }}>
+      {s.footer_note && <FitLine style={{ fontStyle: "italic" }}>{thaiDigits(s.footer_note)}</FitLine>}
+      {s.slogan1 && <p>{thaiDigits(s.slogan1)}</p>}
+      {s.slogan2 && <p>{thaiDigits(s.slogan2)}</p>}
+    </div>
+  );
   return (
     <section className="dun-paper dun-letter">
       <div style={{ textAlign: "center" }}>
@@ -113,50 +161,45 @@ function Letter({ data, l }: { data: Data; l: L }) {
           </tbody>
         </table>
       )}
-      <div className="dun-keep">
-        <p className="dun-indent" style={{ marginTop: "4pt" }}>{fillText(s.body_closing, s)}</p>
-        {s.banks.length > 0 && (
-          <div style={{ marginTop: "4pt", textAlign: "center", fontWeight: 700 }}>
-            {s.banks.flatMap((b, i) => bankLines(b, !!qrLine).map((x, j) => <p key={`${i}-${j}`}>{x}</p>))}
+      {two ? (
+        <>
+          {/* ลายเซ็นขวาต่อจากเนื้อหาเหมือนแบบ 1 ; QR Line + หน่วยงาน (ซ้าย) และ QR ชำระเงิน (ขวา) ชิดล่างของพื้นที่ที่เหลือ */}
+          <div className="dun-keep" style={{ flex: "1 0 auto", display: "flex", flexDirection: "column" }}>
+            {closing}
+            <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "auto 1fr", marginTop: "8pt" }}>
+              <div style={{ gridRow: "span 2", alignSelf: "end" }}>
+                {lineQr && <div style={{ marginBottom: "4pt" }}>{lineQr}</div>}
+                {contact}
+              </div>
+              {signature}
+              {qrPay && (
+                <div style={{ alignSelf: "end", justifySelf: "end", display: "flex", alignItems: "center", gap: "6pt" }}>
+                  <p style={{ color: "var(--danger)", fontWeight: 700, whiteSpace: "nowrap" }}>scan เพื่อชำระเงิน</p>
+                  {payQr}
+                </div>
+              )}
+            </div>
           </div>
-        )}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "start", marginTop: "8pt" }}>
-          <div>
-            {qrLine && (
-              <>
-                <p>{thaiDigits(s.line_caption)}</p>
-                {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-                <img src={qrLine} alt="" style={QR} />
-              </>
-            )}
+          {notes && <div className="dun-keep" style={{ paddingTop: "6pt" }}>{notes}</div>}
+        </>
+      ) : (
+        <>
+          <div className="dun-keep">
+            {closing}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "start", marginTop: "8pt" }}>
+              <div>{lineQr}</div>
+              {signature}
+            </div>
           </div>
-          <div style={{ textAlign: "center" }}>
-            <p>ขอแสดงความนับถือ</p>
-            {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-            {sign ? <img src={sign} alt="" style={{ height: "1.4cm", margin: "2pt auto" }} /> : <div style={{ height: "1.6cm" }} />}
-            {s.signer_name && <p>({s.signer_name})</p>}
-            {lines(s.signer_position).map((p, i) => <p key={i}>{thaiDigits(p)}</p>)}
+          <div className="dun-keep" style={{ marginTop: "auto", paddingTop: "6pt" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "1cm" }}>
+              <div>{contact}</div>
+              {payQr}
+            </div>
+            {notes}
           </div>
-        </div>
-      </div>
-      <div className="dun-keep" style={{ marginTop: "auto", paddingTop: "6pt" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "1cm" }}>
-          <div>
-            {s.issuer_unit && <p>{s.issuer_unit}</p>}
-            {s.phone && <p>โทร. {thaiDigits(s.phone)}</p>}
-            {s.fax && <p>โทรสาร {thaiDigits(s.fax)}</p>}
-          </div>
-          {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-          {qrPay && <img src={qrPay} alt="" style={QR} />}
-        </div>
-        {[s.footer_note, s.slogan1, s.slogan2].some(Boolean) && (
-          <div style={{ textAlign: "center", marginTop: "4pt", fontWeight: 700 }}>
-            {s.footer_note && <FitLine style={{ fontStyle: "italic" }}>{thaiDigits(s.footer_note)}</FitLine>}
-            {s.slogan1 && <p>{thaiDigits(s.slogan1)}</p>}
-            {s.slogan2 && <p>{thaiDigits(s.slogan2)}</p>}
-          </div>
-        )}
-      </div>
+        </>
+      )}
     </section>
   );
 }
@@ -186,6 +229,10 @@ export function PrintLetters() {
   const sp = useSearchParams();
   const ids = (sp.get("ids") ?? "").split(",").filter(Boolean);
   const doc: Doc = sp.get("doc") === "envelope" ? "envelope" : "letter";
+  const form = letterForm(sp.get("form"));
+  const router = useRouter();
+  const pathname = usePathname();
+  usePersistedFilter("fund/ar-dunning/print", FORM_KEYS);
   const { data, error, loading } = useJson<PrintPayload>(`/api/fund/ar-dunning/letters?ids=${ids.join(",")}`);
   if (!ids.length) return <Notice title="ยังไม่ได้เลือกหนังสือ" detail="ออกหนังสือจากหน้าหนังสือทวงถามก่อน" />;
   if (loading) return <Skeleton rows={8} />;
@@ -201,6 +248,22 @@ export function PrintLetters() {
           value={doc}
           onChange={(v) => window.location.replace(printUrl(ids, v))}
         />
+        {doc === "letter" && (
+          <label className="flex items-center gap-2 text-sm">
+            <span className="text-muted">แบบฟอร์ม</span>
+            <select
+              value={form}
+              onChange={(e) => {
+                const next = new URLSearchParams(sp.toString());
+                next.set("form", e.target.value);
+                router.replace(`${pathname}?${next}`, { scroll: false });
+              }}
+              className={SELECT}
+            >
+              {LETTER_FORMS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+            </select>
+          </label>
+        )}
         <button type="button" onClick={() => window.print()} className={btn}>
           <Printer aria-hidden="true" className="mr-1.5 size-4" />
           พิมพ์
@@ -208,7 +271,7 @@ export function PrintLetters() {
         {data.address_error && doc === "envelope" && <p role="alert" className="text-sm text-danger">อ่านที่อยู่จาก HOSxP ไม่ได้ ซองจะไม่มีที่อยู่ผู้รับ</p>}
       </div>
       <div className="dun-stack flex flex-col items-center gap-6 overflow-x-auto">
-        {data.letters.map((l) => (doc === "letter" ? <Letter key={l.id} data={data} l={l} /> : <Envelope key={l.id} data={data} l={l} />))}
+        {data.letters.map((l) => (doc === "letter" ? <Letter key={l.id} data={data} l={l} form={form} /> : <Envelope key={l.id} data={data} l={l} />))}
       </div>
     </div>
   );

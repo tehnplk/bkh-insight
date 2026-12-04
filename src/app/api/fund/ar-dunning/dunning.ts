@@ -18,6 +18,14 @@ export const IMAGE_KINDS = { logo: "ตราครุฑ/โลโก้", sign
 export type ImageKind = keyof typeof IMAGE_KINDS;
 export const MAX_IMAGE_BYTES = 1024 * 1024;
 export const MAX_ISSUE_HNS = 200;
+/** แบบฟอร์มหนังสือที่เลือกได้ในหน้าพิมพ์ (URL `form`) ; แบบใหม่เพิ่มที่นี่ แล้วแยกส่วนที่ต่างใน print-letters.tsx และ letterIntro */
+export const LETTER_FORMS = [
+  { id: "1", label: "ทวงถามค้างชำระ 1" },
+  { id: "2", label: "ทวงถามค้างชำระ 2" },
+] as const;
+export type LetterForm = (typeof LETTER_FORMS)[number]["id"];
+/** ค่า `form` จาก URL ; ไม่รู้จัก/ไม่มี = แบบ 1 */
+export const letterForm = (v: string | null): LetterForm => LETTER_FORMS.find((f) => f.id === v)?.id ?? "1";
 export const printUrl = (ids: string[], doc: "letter" | "envelope") => `/fund/ar-dunning/print?doc=${doc}&ids=${ids.join(",")}`;
 
 /** หนี้ .106/.107 ที่คงเหลือ > 0 พร้อม HN จาก HOSxP (null = ไม่พบ VN/AN) */
@@ -170,11 +178,13 @@ type LetterLine = { patient_type: PatientType; ref_date: string; service_date: s
 export const itemDate = (i: LetterLine) =>
   i.patient_type === "IP" ? `${thaiLongDate(i.service_date) || "–"} – ${thaiLongDate(i.ref_date)}` : thaiLongDate(i.service_date ?? i.ref_date);
 /**
- * ย่อหน้าแรก: ค้างรายการเดียวเป็นร้อยแก้ว (วันที่และยอดในประโยค) ; หลายรายการลงท้าย "ตามรายการดังนี้" แล้วตาราง (table = true)
- * IP รายการเดียวใช้วัน admit (ไม่มีใช้วันจำหน่าย)
+ * ย่อหน้าแรก: แบบ 1 ค้างรายการเดียวเป็นร้อยแก้ว (วันที่และยอดในประโยค) ; หลายรายการลงท้าย "ตามรายการดังนี้" แล้วตาราง (table = true)
+ * IP รายการเดียวใช้วัน admit (ไม่มีใช้วันจำหน่าย) ; แบบ 2 เป็นตารางเสมอแม้รายการเดียว
  */
-export function letterIntro(items: LetterLine[], orgName: string) {
-  const head = `ตามที่ท่าน ได้เข้ารับการรักษาที่${orgName.trim() || "โรงพยาบาล"}`;
+export function letterIntro(items: LetterLine[], orgName: string, form: LetterForm = "1") {
+  const org = orgName.trim() || "โรงพยาบาล";
+  if (form === "2") return { text: `ตามที่ท่านได้เข้ารับการรักษาพยาบาลที่${org} และยังมีค่ารักษาพยาบาลค้างชำระ ตามรายการดังนี้`, table: true };
+  const head = `ตามที่ท่าน ได้เข้ารับการรักษาที่${org}`;
   if (items.length !== 1) return { text: `${head} และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล ตามรายการดังนี้`, table: true };
   const i = items[0];
   return {
