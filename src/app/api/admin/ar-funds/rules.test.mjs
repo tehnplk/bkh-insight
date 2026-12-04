@@ -5,7 +5,7 @@ import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCode
 
 const rule = (o) => ({
   code: "X", name: "x", match_mode: "items", hipdata_codes: ["UCS"], pttypes: [], incomes: [], icodes: [], icd10: [], icd_scope: "any", required_icodes: [], adp_types: [], exclude_icodes: [],
-  rep_keys: ["K"], account_op: null, account_ip: null, updated_by: null, updated_at: "", activities: [], ...o,
+  rep_keys: ["K"], rep_sub_funds: [], account_op: null, account_ip: null, updated_by: null, updated_at: "", activities: [], ...o,
 });
 const it = (vn, icode, income, amount, o = {}) => ({ vn, icode, income, pttype: "89", fund: "UCS", amount, ...o });
 const items = [
@@ -110,6 +110,23 @@ test("repPay, ruleSide, filter values", () => {
   const funds = new Map([["1", [{ code: "INST", rep: "paid" }, { code: "PP", rep: "none" }]]]);
   assert.deepEqual(subfundFilterValues(["1", "2"], funds), [{ k: "1", v: "INST:paid" }, { k: "1", v: "PP:none" }, { k: "2", v: "" }]);
   assert.equal(subfundFilterLabel("INST:unpaid"), "INST · REP ไม่จ่าย");
+});
+
+test("rep_sub_funds: REP คอลัมน์ปน (DRUG) นับว่าจ่ายเฉพาะแถวที่ sub_fund ตรง ทั้ง checkRules และ repPay", () => {
+  const herb = rule({ icodes: ["A"], rep_keys: ["DRUG"], rep_sub_funds: ["HERB_FS", "CLOPIDOGREL_DRUG"] });
+  const rep = [
+    { vn: "1", key: "DRUG", amount: "60", sub_fund: ["CLOPIDOGREL_DRUG", "TELEMED"] },
+    { vn: "9", key: "DRUG", amount: "80", sub_fund: ["OPAE-DRUG"] }, // DRUG ของ AE ไม่ใช่กองทุนนี้
+    { vn: "8", key: "DRUG", amount: "20", sub_fund: null },
+  ];
+  const [r] = checkRules([herb], items, new Map(), rep);
+  assert.deepEqual([r.rep.vns, r.rep.amount, r.both], [1, 60, 1]);
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, herb.rep_sub_funds, ["OPAE-DRUG"]), { rep: "unpaid", rep_amount: 0 });
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, herb.rep_sub_funds, ["HERB_FS", "HERB_GB"]), { rep: "paid", rep_amount: 80 });
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 0 }, herb.rep_sub_funds, ["HERB_FS"]), { rep: "unpaid", rep_amount: 0 });
+  assert.deepEqual(repPay(["DRUG"], undefined, herb.rep_sub_funds, null), { rep: "none", rep_amount: null });
+  // ไม่กำหนด = ไม่ดู sub_fund
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, [], null), { rep: "paid", rep_amount: 80 });
 });
 
 test("ADP type: expands to icodes minus exclusions, exclusions also drop income matches", () => {

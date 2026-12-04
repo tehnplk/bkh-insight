@@ -238,7 +238,10 @@ function Rules({ data, reload }: { data: ArFundsData; reload: () => void }) {
               {r.required_icodes.length > 0 && <span className="block">รายการจำเป็น {formatCount(r.required_icodes.length)} รหัส</span>}
               {r.activities.length > 0 && <span className="block">กิจกรรมย่อย {formatCount(r.activities.filter((a) => a.active).length)} / {formatCount(r.activities.length)} {muted("(ใช้แทนเงื่อนไขรายการ)")}</span>}
             </td>
-            <td className={`${TD} min-w-48`}>{r.rep_keys.length ? r.rep_keys.map((k) => <span key={k} className="block">{k}</span>) : muted("–")}</td>
+            <td className={`${TD} min-w-48`}>
+              {r.rep_keys.length ? r.rep_keys.map((k) => <span key={k} className="block">{k}</span>) : muted("–")}
+              {r.rep_sub_funds.length > 0 && <span className="block text-xs text-muted">เฉพาะ sub fund {r.rep_sub_funds.join(", ")}</span>}
+            </td>
             <td className={TD}>
               <span className="block">{account(r.account_op)}</span>
               <span className="block">{account(r.account_ip)}</span>

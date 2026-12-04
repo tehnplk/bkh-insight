@@ -162,7 +162,7 @@ export type SettlePreviewPage = GridPage<PreviewRow> & { summary: SettleSummary 
 export type StmLine = {
   id: string; patient_type: PatientType; rep_no: string; tran_id: string | null; hn: string | null;
   vn: string | null; an: string | null; paid_total: string | number; done: boolean;
-  /** ส่วนของ paid_total ที่ STM จ่ายค่าพาหนะส่งต่อ (UC IP: fund_amounts AE) ให้หนี้ CR (.217) ก่อน ; ไม่มี = แบ่งตามคงเหลือ */
+  /** ส่วนของ paid_total ที่ให้หนี้ CR ก่อน (UC IP: ค่าพาหนะ AE → .217 ; UC OP: HC + HC_DRUG + INST → .216 "<debt_id>:CR") ; ไม่มี = แบ่งตามคงเหลือ */
   cr_paid?: string | number | null;
   /** ใช้กับ UC ผู้ป่วยในเท่านั้น: ส่วนของไฟล์, ยอดรายกองทุน, กองทุนที่ตัดแล้ว ("" = แถว settle แบบเดิม ตัดแล้วทั้งบรรทัด) */
   section?: string; fund_amounts?: Record<string, string | number> | null; done_keys?: string[];
@@ -448,7 +448,7 @@ function baseRow(item: Item, paid: number, lead?: Debt) {
 
 /**
  * แบ่งเงินของเอกสารที่ตัดทั้งบรรทัด (amount ลบ = เรียกคืน) ; debts = สำเนาหลังตัด
- * หนี้ CR (ref "<an>:CR" ของ ar-sync) รับส่วนค่าพาหนะ (cr_paid) ก่อน ไม่เกินคงเหลือ ; ที่เหลือแบ่งให้หนี้หลัก (ไม่มีหนี้หลักที่ตัดได้ = หนี้ CR)
+ * หนี้ CR (ref ":CR" ของ ar-sync: IP ค่าพาหนะ, OP HC_DRUG/INST) รับ cr_paid ก่อน ไม่เกินคงเหลือ ; ที่เหลือแบ่งให้หนี้หลัก (ไม่มีหนี้หลักที่ตัดได้ = หนี้ CR)
  * คงเหลือเท่ากัน: เงินรับเรียง ref ที่ isBlocked ก่อน เรียกคืนเรียงทีหลัง ไม่งั้นผลพักขึ้นกับเลขที่ ref (คงเหลือ 0 ไม่ได้เงินตามลำดับ ส่วนเกินลง ref สุดท้าย)
  */
 function linePlan(item: Item): { debts: Debt[]; allocs: Alloc[] } {

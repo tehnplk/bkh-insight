@@ -4,7 +4,7 @@ import { hisQuery, insightQuery } from "@/lib/db";
 import { todayIso } from "@/lib/thai-date";
 import { OPI_BY_DATE, inList, loadLookups } from "@/app/api/fund/_lib/fund";
 import { REP_SQL, itemNames, loadFundRules, withAdpIcodes } from "../sql";
-import { monthBounds } from "../rules";
+import { monthBounds, repSubFundOk, type RepRow } from "../rules";
 
 export type SuggestItem = { icode: string; name: string; income: string | null; vns: number; share: number; unpaidShare: number | null };
 /**
@@ -52,7 +52,9 @@ export async function GET(request: NextRequest) {
 
   const rule = (await withAdpIcodes(await loadFundRules())).find((r) => r.code === code);
   if (!rule) return Response.json({ error: "ไม่พบกติกา" }, { status: 404 });
-  const paidVns = rule.rep_keys.length ? [...new Set((await insightQuery<{ vn: string }>(REP_SQL, [bounds.start, bounds.next, rule.rep_keys])).map((r) => r.vn))] : [];
+  const paidVns = rule.rep_keys.length
+    ? [...new Set((await insightQuery<RepRow>(REP_SQL, [bounds.start, bounds.next, rule.rep_keys])).filter((r) => repSubFundOk(rule.rep_sub_funds, r.sub_fund)).map((r) => r.vn))]
+    : [];
 
   const acts = rule.activities.filter((a) => a.active);
   const incomes = [...new Set([...rule.incomes, ...acts.flatMap((a) => a.incomes)])];
