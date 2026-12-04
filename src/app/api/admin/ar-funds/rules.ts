@@ -33,6 +33,8 @@ export type FundRule = {
   /** icode ที่ไม่นับแม้ตรงหมวดรายรับ/icode/ADP type */
   exclude_icodes: string[];
   rep_keys: string[];
+  /** REP จ่ายกองทุนนี้เฉพาะแถวที่ rep_row.sub_fund มีค่าใดค่าหนึ่งในนี้ (ว่าง = ไม่ดู sub_fund) ใช้เมื่อคอลัมน์ใน rep_keys ปนหลายกองทุน เช่น DRUG */
+  rep_sub_funds: string[];
   account_op: string | null;
   account_ip: string | null;
   updated_by: string | null;
@@ -47,7 +49,7 @@ export type VisitTotal = { vn: string; pttype: string | null; fund: string; amou
 /** สิทธิของ visit จาก HOSxP (ovst) ใช้บอกเหตุผลของราย REP จ่ายแต่ไม่เข้าเกณฑ์ ; ไม่มีใน map = ไม่พบ visit */
 export type VisitInfo = { pttype: string | null; fund: string };
 export type Diag = { icd10: string; pdx: boolean };
-export type RepRow = { vn: string; key: string; amount: string | number };
+export type RepRow = { vn: string; key: string; amount: string | number; sub_fund?: string[] | null };
 export type CheckCase = { vn: string; his: number; rep: number; reason?: string };
 export type ItemStat = { icode: string; vns: number; paid: number };
 export type RuleCheck = {
@@ -87,6 +89,8 @@ export function monthBounds(month: string, today: string): { start: string; end:
   return { start: `${month}-01`, end: iso(new Date(Date.UTC(y, m, 0))), next: iso(new Date(Date.UTC(y, m, 1))) };
 }
 const cents = (v: string | number) => Math.round(Number(v) * 100);
+/** แถว REP นับเป็นของกติกา: ไม่กำหนด rep_sub_funds หรือ sub_fund ของแถวมีค่าที่กำหนด */
+export const repSubFundOk = (need: string[], subs: string[] | null | undefined) => !need.length || need.some((s) => subs?.includes(s));
 const activeActs = (r: Pick<FundRule, "activities">) => r.activities.filter((a) => a.active);
 /** กติกามีเงื่อนไขพอจะนับฝั่ง HOSxP ได้ */
 export const ruleReady = (r: Pick<FundRule, "match_mode" | "incomes" | "icodes" | "icd10" | "activities" | "adp_types">) =>
@@ -223,7 +227,7 @@ export function checkRules(
     for (const m of matched.values()) for (const a of m.acts) activityVns[a] = (activityVns[a] ?? 0) + 1;
 
     const paid = new Map<string, number>();
-    for (const r of rep) if (keys.has(r.key)) paid.set(r.vn, (paid.get(r.vn) ?? 0) + cents(r.amount));
+    for (const r of rep) if (keys.has(r.key) && repSubFundOk(rule.rep_sub_funds, r.sub_fund)) paid.set(r.vn, (paid.get(r.vn) ?? 0) + cents(r.amount));
 
     const reasonOf = (vn: string): string => {
       const v = visits.get(vn);
@@ -326,10 +330,15 @@ export function classifyVisits(rules: FundRule[], items: ItemRow[], diags: Map<s
   return out;
 }
 
-/** เทียบกับ REP ล่าสุดของแถว: amounts = fund_amounts ของ REP (ไม่มี REP = undefined) ; keys = rep_keys ของกติกา */
-export function repPay(keys: string[], amounts: Record<string, unknown> | null | undefined): Pick<SubFund, "rep" | "rep_amount"> {
+/**
+ * เทียบกับ REP ล่าสุดของแถว: amounts = fund_amounts ของ REP (ไม่มี REP = undefined) ; keys = rep_keys ของกติกา
+ * need/subs = rep_sub_funds ของกติกากับ sub_fund ของ REP: ไม่ตรง = ไม่จ่าย (ยอด 0) ; ตรง = ยอดของ keys ทั้งคอลัมน์ ซึ่งอาจรวมกองทุนอื่นที่อยู่คอลัมน์เดียวกัน
+ */
+export function repPay(
+  keys: string[], amounts: Record<string, unknown> | null | undefined, need: string[] = [], subs: string[] | null = null,
+): Pick<SubFund, "rep" | "rep_amount"> {
   if (amounts === undefined) return { rep: "none", rep_amount: null };
-  const c = keys.reduce((s, k) => s + (cents(Number(amounts?.[k] ?? 0)) || 0), 0);
+  const c = repSubFundOk(need, subs) ? keys.reduce((s, k) => s + (cents(Number(amounts?.[k] ?? 0)) || 0), 0) : 0;
   return { rep: c > 0 ? "paid" : "unpaid", rep_amount: c / 100 };
 }
 

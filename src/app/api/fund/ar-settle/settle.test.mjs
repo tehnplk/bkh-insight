@@ -656,6 +656,14 @@ test("ลำดับหนี้จากฐานไม่เปลี่ย�
   assert.equal(out(ds.toReversed()), out(ds));
 });
 
+test("UC OP: เงิน HC_DRUG/INST (cr_paid) ลง :CR ก่อนไม่เกินคงเหลือ แม้หนี้หลัก .216 คงเหลือมากกว่า ; ไม่มี cr_paid = แบ่งตามคงเหลือเหมือนเดิม", () => {
+  const ds = [opDebt("2", "500.00"), opDebt("1:CR", "100.00")];
+  const refs = (l) => plan([opLine(l)], ds).map((e) => [e.ref, e.amount]);
+  assert.deepEqual(refs({ paid_total: "300.00", cr_paid: "150.00" }), [["1:CR", "-100.00"], ["2", "-200.00"]]);
+  assert.deepEqual(refs({ paid_total: "300.00", cr_paid: "0" }), [["2", "-300.00"]]);
+  assert.deepEqual(refs({ paid_total: "300.00" }), [["2", "-300.00"]]);
+});
+
 test("UC IP หลายใบเสร็จ: ติดลบจากใบก่อนหน้าของไฟล์เดียวกันยังอยู่ในช่องติ๊กทุกรายตอนใบสุดท้าย ; มีการตัดอื่นปน กดยืนยันซ้ำ หรือยอดที่ควรได้เป็น 0 = ไม่ติ๊กและเตือน", () => {
   const main = (balance, owed, o = {}) => [debt("A1", balance, { owed, settled: true, touched: true, ...o })];
   const second = (o = {}) => ucLine({ IP: 1200, AE: 50 }, {}, { done_keys: ["IP"], settled: "1200.00", ...o });

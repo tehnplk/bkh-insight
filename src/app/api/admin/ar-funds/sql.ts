@@ -4,7 +4,8 @@ import type { SqlValue } from "@/lib/column-filter-sql";
 import { OPI_BY_DATE, inList } from "@/app/api/fund/_lib/fund";
 import { expandAdpTypes, type FundActivity, type FundRule } from "./rules";
 // แถวล่าสุดของแต่ละ VN (tran_id มากสุด) เหมือน /fund/claim-errors เฉพาะ REP UC (visit ที่ส่งใหม่เป็นสิทธิอื่นทีหลังจะหลุดไป)
-export const REP_SQL = `SELECT r.seq_no AS vn, k.key, k.value AS amount
+// sub_fund ใช้กับกติกาที่กำหนด rep_sub_funds (repSubFundOk)
+export const REP_SQL = `SELECT r.seq_no AS vn, k.key, k.value AS amount, r.sub_fund
 FROM rep_row r CROSS JOIN LATERAL jsonb_each_text(r.fund_amounts) k
 WHERE r.scheme = 'UCS' AND r.patient_type = 'OP' AND r.seq_no IS NOT NULL AND r.admit_at >= $1::date AND r.admit_at < $2::date AND k.key = ANY($3)
   AND NOT EXISTS (SELECT 1 FROM rep_row n WHERE n.seq_no = r.seq_no AND n.patient_type = 'OP' AND n.tran_id::bigint > r.tran_id::bigint)`;
@@ -47,7 +48,7 @@ export async function byChunks<T>(values: string[], sql: (n: number) => string, 
   return out;
 }
 
-const RULE_COLS = `code, name, match_mode, hipdata_codes, pttypes, incomes, icodes, icd10, icd_scope, required_icodes, adp_types, exclude_icodes, rep_keys, account_op, account_ip,
+const RULE_COLS = `code, name, match_mode, hipdata_codes, pttypes, incomes, icodes, icd10, icd_scope, required_icodes, adp_types, exclude_icodes, rep_keys, rep_sub_funds, account_op, account_ip,
   updated_by, to_char(updated_at, 'YYYY-MM-DD HH24:MI') AS updated_at`;
 
 /** กติกาทั้งหมดพร้อมกิจกรรมย่อย (เรียงตามรหัส / ลำดับที่เพิ่ม) */
