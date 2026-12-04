@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { Sarabun } from "next/font/google";
+import localFont from "next/font/local";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Printer } from "lucide-react";
 import { Segmented } from "@/app/(app)/quality/pending/segmented";
@@ -15,9 +15,17 @@ import { SELECT } from "../../fwf-card/shared";
 import { Notice, Skeleton, btn, useJson } from "../../_components/ui";
 import { fitLine } from "./fit-line";
 
-// หนังสือราชการ: ต้นแบบใช้ TH Sarabun PSK 16pt ซึ่งตัวเล็กกว่า Sarabun มาก จึงใช้ Sarabun 12.5pt ให้ตาเห็นเท่ากัน
+// หนังสือราชการ: TH SarabunIT๙ 16pt ตามระเบียบงานสารบรรณ (ฟอนต์แห่งชาติของ DIP/SIPA แจกจ่ายได้ ห้ามขายแยก)
+// line-height 1.13 = ascent+descent+lineGap ของฟอนต์ (hhea 850/250/30) ใกล้ระยะ single ของ Word ; แถวตาราง 1 ให้ค้าง 8 รายการยังพอดีหน้า A4
 // (ข้อยกเว้นของ type scale ใน globals.css เพราะเป็นกระดาษ ไม่ใช่ UI)
-const sarabun = Sarabun({ subsets: ["thai", "latin"], weight: ["400", "700"], style: ["normal", "italic"] });
+const sarabunIT = localFont({
+  src: [
+    { path: "./fonts/THSarabunIT9-Regular.ttf", weight: "400", style: "normal" },
+    { path: "./fonts/THSarabunIT9-Italic.ttf", weight: "400", style: "italic" },
+    { path: "./fonts/THSarabunIT9-Bold.ttf", weight: "700", style: "normal" },
+    { path: "./fonts/THSarabunIT9-BoldItalic.ttf", weight: "700", style: "italic" },
+  ],
+});
 
 type Doc = "letter" | "envelope";
 type Data = PrintPayload;
@@ -31,10 +39,10 @@ type L = Data["letters"][number];
  */
 const css = (doc: Doc, env: { w: number; h: number }) => `
 .dun-paper { color-scheme: light; --surface: #ffffff; --foreground: #18201b; --line: #c9cfc6; --muted: #5c665f; --danger: #b42318;
-  background: var(--surface); color: var(--foreground); font-size: 12.5pt; line-height: 1.3; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+  background: var(--surface); color: var(--foreground); font-size: 16pt; line-height: 1.13; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
 .dun-letter { width: 210mm; min-height: 297mm; padding: 15mm 20mm 10mm 30mm; display: flex; flex-direction: column; }
 .dun-env { width: ${env.w}mm; height: ${env.h}mm; padding: 10mm 14mm; position: relative; }
-.dun-paper table { border-collapse: collapse; width: 100%; line-height: 1.25; }
+.dun-paper table { border-collapse: collapse; width: 100%; line-height: 1; }
 .dun-paper th, .dun-paper td { border: 1px solid var(--foreground); padding: 0 6pt; }
 .dun-paper tr, .dun-keep { break-inside: avoid; }
 .dun-indent { text-indent: 2.5cm; }
@@ -166,7 +174,7 @@ function Letter({ data, l, form }: { data: Data; l: L; form: LetterForm }) {
           {/* ลายเซ็นขวาต่อจากเนื้อหาเหมือนแบบ 1 ; QR Line + หน่วยงาน (ซ้าย) และ QR ชำระเงิน (ขวา) ชิดล่างของพื้นที่ที่เหลือ */}
           <div className="dun-keep" style={{ flex: "1 0 auto", display: "flex", flexDirection: "column" }}>
             {closing}
-            <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "auto 1fr", marginTop: "8pt" }}>
+            <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gridTemplateRows: "auto 1fr", marginTop: "4pt" }}>
               <div style={{ gridRow: "span 2", alignSelf: "end" }}>
                 {lineQr && <div style={{ marginBottom: "4pt" }}>{lineQr}</div>}
                 {contact}
@@ -186,7 +194,7 @@ function Letter({ data, l, form }: { data: Data; l: L; form: LetterForm }) {
         <>
           <div className="dun-keep">
             {closing}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "start", marginTop: "8pt" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "start", marginTop: "4pt" }}>
               <div>{lineQr}</div>
               {signature}
             </div>
@@ -211,10 +219,10 @@ function Envelope({ data, l }: { data: Data; l: L }) {
   const blank = <p aria-hidden="true">..............................................</p>;
   return (
     <section className="dun-paper dun-env">
-      <div style={{ fontSize: "11pt" }}>
+      <div style={{ fontSize: "16pt" }}>
         {orgLines(s).map((x, i) => <p key={i}>{x}</p>)}
       </div>
-      <div style={{ position: "absolute", left: "45%", top: "50%", fontSize: "13pt" }}>
+      <div style={{ position: "absolute", left: "45%", top: "50%", fontSize: "18pt" }}>
         <p>เรียน&nbsp;&nbsp;{a?.display_name?.trim() || l.name || ""}</p>
         {/* ช่องที่ HOSxP ไม่มีค่าเว้นเส้นให้เขียนเอง */}
         {e?.street ? <p>{thaiDigits(e.street)}</p> : blank}
@@ -239,7 +247,7 @@ export function PrintLetters() {
   if (error || !data) return <Notice title="โหลดหนังสือไม่สำเร็จ" detail={error} />;
   const env = ENVELOPES[data.setting.envelope] ?? ENVELOPES.DL;
   return (
-    <div className={`dun-wrap flex flex-col gap-4 ${sarabun.className}`}>
+    <div className={`dun-wrap flex flex-col gap-4 ${sarabunIT.className}`}>
       <style>{css(doc, env)}</style>
       <div className="flex flex-wrap items-center gap-3 font-sans print:hidden">
         <Segmented
