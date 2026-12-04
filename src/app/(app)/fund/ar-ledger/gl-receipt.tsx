@@ -8,6 +8,7 @@ import { formatThaiDate } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
 import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
 import { GL_RECEIPT_START } from "@/app/api/fund/ar-gl/gl";
+import { GL_EARLY_ID } from "./gl-books";
 import type { GlExportPage, GlExportRow } from "@/app/api/fund/ar-gl/receipt/history";
 import { MAX_NOTE } from "@/app/api/fund/ar-transfer/transfer";
 
@@ -52,11 +53,11 @@ export function GlReceiptExport({ month, monthText }: { month: string; monthText
 
   return (
     <>
-      <button type="button" className={`${btn} ${early ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={exportFiles} disabled={early || busy} aria-describedby={early ? "gl-early" : undefined}>
+      <button type="button" className={`${btn} ${early ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={exportFiles} disabled={early || busy} aria-describedby={early ? GL_EARLY_ID : undefined}>
         {busy ? "กำลังเทียบ SMT และสร้างไฟล์…" : "ส่งออก GL (สมุดเงินรับ)"}
       </button>
       {!early && <button type="button" className={btn} onClick={() => setOpen(true)}>ประวัติส่งออก GL</button>}
-      {early && <p id="gl-early" className="order-last basis-full text-sm text-muted">สมุดเงินรับส่งออกได้ตั้งแต่งวด ต.ค. 2569 เพราะก่อนนั้นลง GL ตามหลักเดิมแล้ว</p>}
+      {early && <p id={GL_EARLY_ID} className="order-last basis-full text-sm text-muted">ส่งออก GL ได้ตั้งแต่งวด ต.ค. 2569 เพราะก่อนนั้นการเงินลง GL ด้วยวิธีเดิมแล้ว</p>}
       {result && (
         <p role={result.ok ? "status" : "alert"} className={`order-last basis-full text-sm ${result.ok ? "text-success" : "text-danger"}`}>
           {result.text}
