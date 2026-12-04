@@ -78,11 +78,11 @@ const isPpfs = (t: GlTransfer) => {
   const p = ppPeriod(t);
   return !!p && p >= "6810" && p <= "6909" && t.account_code === PRIOR_YEAR_ACCOUNT.code;
 };
-/** เงินเรียกคืน .202 ที่บัญชีตรงกับที่ receiptAccount คิดจาก smt_key (.231 ปีเดียวกัน, 3102010102.201 ข้ามปี) ; ส่งบัญชีว่างเพื่อไม่ให้ได้ค่าที่บันทึกไว้กลับมา */
+/** เงินเรียกคืน UC IP (ทุกกองทุน ตาม isIpRecall) ที่บัญชีตรงกับที่ receiptAccount คิดจาก smt_key (.231 ปีเดียวกัน, 3102010102.201 ข้ามปี) ; ส่งบัญชีว่างเพื่อไม่ให้ได้ค่าที่บันทึกไว้กลับมา */
 const isRecall = (t: GlTransfer) =>
   isIpRecall(t) && t.account_code === receiptAccount({ smt_key: t.smt_key, account_code: "", amount: t.amount, edited: false }, t.receipt_date ?? "", { accounts: new Set(), ledgerStart: LEDGER_START });
 const isOther201 = (t: GlTransfer) => t.account_code === PRIOR_YEAR_ACCOUNT.code && !isPpfs(t) && !isRecall(t);
-/** เงิน UC ผู้ป่วยในที่ยืนยันวิธีลงแล้ว: ลูกหนี้งวดเปล่าๆ ตั้งแต่เริ่มสมุด (ยอดตัดตรวจแยก), P&P (PPFS หรือ .223 ของงวดตั้งแต่ 6910) และเงินเรียกคืน .202 */
+/** เงิน UC ผู้ป่วยในที่ยืนยันวิธีลงแล้ว: ลูกหนี้งวดเปล่าๆ ตั้งแต่เริ่มสมุด (ยอดตัดตรวจแยก), P&P (PPFS หรือ .223 ของงวดตั้งแต่ 6910) และเงินเรียกคืนทุกกองทุน */
 const ipConfirmed = (t: GlTransfer) =>
   (t.settles_by_stm && !unsettledIp(t.ref_doc_no, LEDGER_START)) || isPpfs(t) || ((ppPeriod(t) ?? "") >= "6910" && t.account_code === "4301020105.223") || isRecall(t);
 
@@ -96,8 +96,8 @@ const HOLD_RULES: { q: string | null; manual?: true; text: string; transfer?: (t
     q: "3, 8", text: `เงิน UC ผู้ป่วยนอกที่ลงลูกหนี้หรือ ${PRIOR_YEAR_ACCOUNT.code}`,
     transfer: (t) => isUc(t) && sideOf(t) === "OP" && (t.settles_by_stm || isOther201(t)),
   },
-  // ข้อ 9: การเงินตอบเฉพาะเงินเรียกคืน .202 (isRecall) ; อุทธรณ์ DMIS/อื่นๆ และเงินผู้ป่วยในที่ลงรายได้ (เช่น .228) ยังไม่มีคำตอบ
-  { q: "9", text: "เงิน UC ผู้ป่วยในที่ยังไม่ยืนยันวิธีลงบัญชี (เช่น อุทธรณ์ หรือลงรายได้ .228)", transfer: (t) => isUc(t) && sideOf(t) === "IP" && !ipConfirmed(t) },
+  // ข้อ 11 (หน้าคำถาม 3 ธ.ค. 2569 ; เดิมข้อ 9.1): เงินเรียกคืนทุกกองทุนตอบแล้ว (isRecall, ข้อ 12) ; อุทธรณ์ยอดบวกและเงินผู้ป่วยในที่ลงรายได้ (เช่น .228) ยังไม่มีคำตอบ
+  { q: "11", text: "เงิน UC ผู้ป่วยในที่ยังไม่ยืนยันวิธีลงบัญชี (เช่น อุทธรณ์ยอดบวก หรือลงรายได้ .228)", transfer: (t) => isUc(t) && sideOf(t) === "IP" && !ipConfirmed(t) },
   // ข้อ 2, 13, 14 (การเงินตอบ 2 ธ.ค. 2569): สมุดของเราคงกติกาเดิมของปีงบ 2569 ไว้ตรวจความถูกต้องเท่านั้น GL ปีงบ 2569 ทำด้วยโปรแกรมอื่นแล้ว
   //   หนี้ UC IP ก่อน 1 ต.ค. 2569 (รวมเลนส์ ซึ่ง GL ปีงบ 2569 ลงใน .202) ทั้งตัดหนี้และปิดส่วนต่าง ; หนี้เลนส์ปีงบ 2570 ขึ้นไป GL ตั้งใน .217 แล้ว จึงปล่อย
   //   อปท. ไม่ใช้ เพราะ GL ปีงบ 2570 ตัดหนี้เก่า ± 3102010102.102 ตรงกับเราทุก REP

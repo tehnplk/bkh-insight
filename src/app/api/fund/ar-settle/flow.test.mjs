@@ -26,7 +26,8 @@ const { trialBalance } = await import("../ar-trial-balance/trial-balance.ts");
 const { fiscalYearOf } = await import("../uc-dashboard/dashboard.ts");
 const { cutOf, keyTotals, pickReceipt, planSettle, previewRows, receiptParts, receiptReason, repDebts, repGate, summarize } = await import("./settle.ts");
 
-const BANK = "1101030102.10105", MAIN = "1102050101.202", CR = "1102050101.217", PRIOR_DIFF = "3102010102.102", LABOR = "4301020105.265";
+// ส่วนต่างของหนี้ UC ปีงบก่อนลง 3102010102.201 (การเงิน 3 ธ.ค. 2569 ข้อ 9) ชื่อเดิมคงไว้
+const BANK = "1101030102.10105", MAIN = "1102050101.202", CR = "1102050101.217", PRIOR_DIFF = "3102010102.201", LABOR = "4301020105.265";
 const KEYS = ["IP", "DMIS", "AE", "HC_DRUG", "INST"];
 // บัญชีตาม migration ; ทุกตัว settles_by_stm
 const ACCOUNTS = {
@@ -274,7 +275,7 @@ test("ไหลครบ 14 ไฟล์: ตัดทุกใบทั้ง�
       const n = net(book);
       assert.equal(n.cash, moved(book), label);
       assert.equal(n[LABOR] ?? 0, f.deduction, label);
-      for (const code of ["4301020105.228", "3102010102.201"]) assert.equal(n[code], undefined, label);
+      assert.equal(n["4301020105.228"], undefined, label); // เงินโอนไม่ลง .228/.201 (ตรวจที่ book.transfers ในเทสต์ก่อนหน้า) ; .201 มีได้จากส่วนต่างหนี้ปีงบก่อน
       // ส่วนต่างลงวันที่ใบล่าสุดของกองทุนที่รายนั้นมี แล้วเทียบปีงบกับวันจำหน่าย
       const last = (keys) => f.receipts.filter((r) => r[2].some((k) => keys.includes(k))).map((r) => r[0]).sort().at(-1);
       const want = [[a, -8712, ["DMIS"]], [b, sum([100000.25, f.totals.AE, f.totals.HC_DRUG]) - 200000, ["IP", "AE", "HC_DRUG"]], [x, 100, f.totals.INST ? ["IP", "INST"] : ["IP"]]];
@@ -371,14 +372,15 @@ test(".265 ไฟล์ 6810 หลาย AN และมีรายที่�
 
 // ---------- 6 ----------
 
-test("ข้ามปีงบ: หนี้ ก.ย. 2569 ตัดด้วยใบเสร็จ ต.ค. 2569 ส่วนต่างลง 3102010102.102 ทั้งขาดและเกิน ; หนี้ปีเดียวกันลง .231/.232 ; เงินโอนงบปีเก่าไม่ลง 3102010102.201", () => {
+test("ข้ามปีงบ: หนี้ ก.ย. 2569 ตัดด้วยใบเสร็จ ต.ค. 2569 ส่วนต่างลง 3102010102.201 ทั้งขาดและเกิน ; หนี้ปีเดียวกันลง .231/.232 ; เงินโอนงบปีเก่าไม่ลง 3102010102.201", () => {
   for (const [date, want] of [["2026-09-30", [PRIOR_DIFF, PRIOR_DIFF]], ["2026-10-01", ["4301020105.231", "4301020105.232"]]]) {
     const lines = [stmLine("1", "690000001", { IP: 900 }), stmLine("2", "690000002", { IP: 1100 })];
     const b = openBook({ hisRows: [his("690000001", "1000.00", date), his("690000002", "1000.00", date)], lines, transfers: transfersFor("6909_IP_08", lines, [["2026-10-20", "0100", ["IP"]]]) });
     assert.deepEqual(b.transfers.map((t) => [t.account_code, t.receipt_no]), [[MAIN, "40485/0100"]]);
     cut(b, "2026-10-20|0100");
     assert.deepEqual(diffs(b).sort(), [[MAIN, want[1], 100], [want[0], MAIN, 100]].sort(), date);
-    assert.deepEqual([net(b).cash, net(b)["3102010102.201"]], [2000, undefined]);
+    // เงินโอนไม่ลง .201 ; ส่วนต่างขาดกับเกินของหนี้ปีงบก่อนหักกันเป็น 0 ใน .201
+    assert.deepEqual([net(b).cash, net(b)["3102010102.201"] ?? 0, b.transfers.map((t) => t.account_code)], [2000, 0, [MAIN]]);
   }
 });
 
@@ -436,8 +438,8 @@ for (const [key, moph, fund, total, date, account, period = "6907_IP_07"] of [
   ["IP", MAIN, "010201", -20529.31, "2026-10-15", "3102010102.201"],
   ["IP", MAIN, "010201", -100, "2025-11-05", "3102010102.201", "6809_IP_03"],
   ["IP", MAIN, "010201", 20529.31, "2026-09-15", MAIN],
-  ["AE", "1102050101.222", "010401", -500, "2026-09-15", CR],
-  ["DMIS", "1102050101.222", "010402", -9800, "2026-09-15", CR],
+  ["AE", "1102050101.222", "010401", -500, "2026-09-15", "4301020105.231"], // ทุกกองทุน (ข้อ 12 วันที่ 3 ธ.ค. 2569)
+  ["DMIS", "1102050101.222", "010402", -9800, "2026-09-15", "4301020105.231"],
   ["DMIS", "4301020105.228", "010406", 9800, "2026-09-15", "4301020105.228"],
 ])
   test(`เงินอุทธรณ์/เรียกคืน UC ${period} ${key} ${total} โอน ${date} ลง ${account} ไม่ลงซ้ำตอนตัด`, () => {

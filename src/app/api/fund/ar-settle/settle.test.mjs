@@ -224,7 +224,7 @@ test("A6: ใบ 1 มี .201 เปิด 2,000 และ CR 0, CR ใบ 3 �
   assert.deepEqual(brief(plan([l], ds("0", "100.00", false), () => true)), [["3:CR", "settle", "-100.00", null], ["1:CR", "settle", "-400.00", null]]);
   for (const x of [...preview([l], ds("0", "100.00", false), [], "OP"), ...preview([{ ...l, done: true }], ds("-400.00", "0", true), [], "OP")]) {
     assert.deepEqual([x.status, x.remaining, x.closable, x.close_default, x.close_warn], ["over", -400, false, false, "empty"]);
-    assert.match(closeWarnText(x), /รวมของใบยังเป็นบวก.*คำถามข้อ 20/);
+    assert.match(closeWarnText(x), /รวมของใบยังเป็นบวก.*ใบที่ HOSxP ยกเลิก/);
     assert.deepEqual(summarize([x]).locked, { n: 1, amount: -400 });
   }
   assert.deepEqual(plan([{ ...l, done: true }], ds("-400.00", "0", true), () => true), []);
@@ -249,6 +249,28 @@ test("คงเหลือรวมยังเป็นบวกแต่เ�
   const [x] = preview([opLine({ paid_total: "500.00" })], ds, [], "OP");
   assert.deepEqual([x.status, x.remaining, x.closable, x.close_warn], ["mixed", 400, false, "gone"]);
   assert.deepEqual(plan([opLine({ paid_total: "500.00" })], ds, () => true).map((e) => [e.ref, e.kind, e.amount]), [["3", "settle", "-500.00"]]);
+});
+
+test("OP gone/empty ที่รู้เหตุ (การเงิน 3 ธ.ค. 2569 ข้อ 1): ทุกหนี้ที่ยอดที่ควรได้ ≤ 0 ปรับลดด้วยมือหรือกลับรายการเพราะ admit และไม่มีใบที่ HOSxP ยกเลิก = ติ๊กเองได้พร้อมคำเตือน ; ไม่งั้นยังล็อก", () => {
+  const run = (zero, other = {}) => {
+    const [x] = preview([opLine({ paid_total: "1000.00" })], [opDebt("3", "0", { owed: "0", ...zero }), opDebt("1", "900.00", other)], [], "OP");
+    return [x.remaining, x.closable, x.close_default, x.close_warn];
+  };
+  assert.deepEqual(run({ admit_reversed: true }), [-100, true, false, "gone"]);
+  for (const [zero, other] of [[{}, {}], [{ admit_reversed: true, cancelled: true }, {}], [{ admit_reversed: true }, { cancelled: true }]])
+    assert.deepEqual(run(zero, other), [-100, false, false, "gone"], JSON.stringify([zero, other]));
+  const [locked] = preview([opLine({ paid_total: "1000.00" })], [opDebt("3", "0", { owed: "0" }), opDebt("1", "900.00")], [], "OP");
+  assert.match(closeWarnText(locked), /ใบที่ HOSxP ยกเลิก.*ปรับลดด้วยมือหรือการ admit/);
+  // ปรับลดเป็น 0 ด้วยมือ แล้วปิดยอดที่รับเกินภายหลังจากแถวที่ตัดแล้ว (ไม่มีเงินใหม่ จึงไม่พักด้วย hold_adjusted)
+  const done = [opDebt("3", "0", { owed: "0", manual: "-500.00", touched: true }), opDebt("1", "-100.00", { owed: "900.00", settled: true, touched: true })];
+  const [x] = preview([opLine({ paid_total: "1000.00", done: true, settled: "1000.00" })], done, [], "OP");
+  assert.deepEqual([x.remaining, x.closable, x.close_warn], [-100, true, "gone"]);
+  const [c] = preview([opLine({ paid_total: "1000.00", done: true, settled: "1000.00" })], [{ ...done[0], cancelled: true }, done[1]], [], "OP");
+  assert.deepEqual([c.closable, c.close_warn], [false, "gone"]); // ใบที่ HOSxP ยกเลิกยังล็อกแม้ปรับลดด้วยมือ
+  assert.deepEqual(plan([opLine({ paid_total: "1000.00", done: true, settled: "1000.00" })], done, () => true).map((e) => [e.ref, e.kind, e.amount]), [["1", "diff", "100.00"]]);
+  // mixed ยังล็อกเสมอ
+  const [m] = preview([opLine({ paid_total: "500.00" })], [opDebt("3", "0", { owed: "0", admit_reversed: true }), opDebt("1:CR", "900.00")], [], "OP");
+  assert.deepEqual([m.status, m.closable], ["mixed", false]);
 });
 
 test("ใบเสร็จถัดไปของไฟล์เดียวกันที่ยอดตรงพอดี: อยู่ในช่องติ๊กทุกราย (IP) เมื่อ ref ที่ติดลบมียอดที่ควรได้ ; ref ที่ไม่มียอดที่ควรได้ = empty (IP ติ๊กเองได้ OP ปิดไม่ได้)", () => {
@@ -1221,9 +1243,9 @@ const journal = (es) => journalLines(es.map((e) => ({
   revenue_code: null, diff_under_code: DIFF_UNDER[e.account_code] ?? null, diff_over_code: null, n: 1, amount: e.amount,
 })));
 
-test("UC OP PP ล้วน หนี้ .216: ไม่ติ๊ก = ไม่มีแถว ; ติ๊ก = diff อย่างเดียวทั้งยอดคงเหลือ Dr .258 (ปีงบก่อน .102) / Cr .216 ไม่มีเงินฝาก ; กดซ้ำไม่มีแถว", () => {
+test("UC OP PP ล้วน หนี้ .216: ไม่ติ๊ก = ไม่มีแถว ; ติ๊ก = diff อย่างเดียวทั้งยอดคงเหลือ Dr .258 (ปีงบก่อน 3102010102.201 ตามข้อ 9 วันที่ 3 ธ.ค. 2569) / Cr .216 ไม่มีเงินฝาก ; กดซ้ำไม่มีแถว", () => {
   const lines = withPp(UCS_OP, [ppLine("150.00", { PP: 150 })]);
-  for (const [ref_date, dr] of [["2026-10-05", "4301020105.258"], ["2026-09-30", "3102010102.102"]]) {
+  for (const [ref_date, dr] of [["2026-10-05", "4301020105.258"], ["2026-09-30", "3102010102.201"]]) {
     const debts = [opDebt("11", "200.25", { ref_date }), opDebt("12", "50.00", { ref_date })];
     const [r] = preview(lines, debts, [], "OP");
     assert.deepEqual([r.group, r.status, r.paid, r.pp, r.closable, r.close_default, r.close_amount], ["pp", "pp", 0, 150, true, false, -250.25]);

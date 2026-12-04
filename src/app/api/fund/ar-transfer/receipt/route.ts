@@ -6,7 +6,7 @@ import { locked } from "../../ar-sync/sync";
 import { closedThrough } from "../../ar-trial-balance/trial-balance";
 import { notMigrated } from "../../ar-settle/sql";
 import { STM_SHARED_ACCOUNTS } from "../../ar-settle/settle";
-import { KEEP_PENDING, closedMsg, exportError, exportLock, lateReasons, loadDebtorRule, loadFundMap, lockExports, receiptLock, receiptText, usedReceipts, type SettleKeys } from "../data";
+import { KEEP_PENDING, capLateAccounts, closedMsg, exportError, exportLock, lateReasons, loadDebtorRule, loadFundMap, lockExports, receiptLock, receiptText, usedReceipts, type SettleKeys } from "../data";
 import { manualDebtorError, parseReceiptAction, receiveAccount, rowSide, sameReceipt, settleRef, type Seen } from "../transfer";
 
 /** response ของ POST /api/fund/ar-transfer/receipt */
@@ -65,7 +65,7 @@ function checkSeen(rows: { amount: string }[], seen: Seen, what: string, action:
  * ลงรับ { action: "receive", transfer_date, batch | id, n, amount, receipt_no, receipt_date }: ทุกแถวที่ยังรอออกใบเสร็จของชุดโอน (หรือแถวเดียว)
  *   จำนวนหรือยอดไม่เท่าที่ผู้ใช้เห็นก่อนกด = 409 ไม่ลงรับเลย ; เดือนใบเสร็จตัดหนี้เหมาจ่ายไปแล้วก็รับได้ เงินเป็นวงเงินของรอบที่ยังไม่ตัดในปีงบเดียวกัน
  *   ชุดโอน UC ที่ใช้ตัดหนี้แล้วต้องใช้ใบเสร็จเดิม (1 ชุดโอน = 1 ใบเสร็จ) ; REP อปท. ไม่กัน เพราะเงินของ REP เดียวมาคนละชุดโอน/ใบเสร็จได้ (repGate ใช้ใบล่าสุด)
- *   บัญชีของแถวใดขึ้นกับ mapping ที่ยังไม่มี (receiveAccount คืน null) = 409 ไม่ลงรับเลย
+ *   บัญชีของแถวใดขึ้นกับ mapping ที่ยังไม่มี (receiveAccount คืน null) = 409 ไม่ลงรับเลย ; เงินเหมาจ่ายติดลบหลังตัดเดือนแล้วลง .229 (capLateAccounts)
  *   แถวเพิ่มเองที่อยู่บัญชีลูกหนี้ที่ตัดรายตัว = 409 (manualDebtorError)
  *   มีเงินที่มาหลังตัดหนี้ หรือ อปท. ที่ไม่พบบรรทัดของ REP (lateReasons) = 409 LateReceipt ไม่ลงรับเลย ; ผู้ใช้ยืนยันรับเฉพาะที่เหลือแล้วส่ง ids มาใหม่ ซึ่งคำนวณใหม่ใน lock
  *     และ ids ต้องเป็นแถวที่รับได้ทั้งหมดของชุดพอดี ไม่งั้น 409 จึงไม่มีการข้ามแถวเอง และไม่มีทางรับแถวที่ติดเหตุผลเหล่านี้
@@ -116,6 +116,8 @@ export async function POST(request: Request) {
       }));
       if (unmapped.size)
         throw new ReceiptError(`ยังไม่ได้ลงรับรายการใด เพราะต้องรู้บัญชีที่จับคู่ของกองทุน ${[...unmapped].join(", ")} แต่ยังไม่ได้จับคู่หรือตั้งเป็นไม่ใช้ ให้ผู้ดูแลจับคู่ที่ตาราง "กองทุนใน SMT" แล้วลงรับอีกครั้ง`, 409);
+      const capped = await capLateAccounts(tx, rows.map((r, i) => ({ ...r, account_code: updates[i].account_code })), body.receipt_date);
+      capped.forEach((code, i) => (updates[i].account_code = code));
       const denied = rows.map((r, i) => manualDebtorError(r.smt_key, updates[i].account_code!, rule.accounts, STM_SHARED_ACCOUNTS)).find(Boolean);
       if (denied) throw new ReceiptError(denied, 409);
       const late = await lateReasons(tx, rows.filter((_, i) => rule.accounts.has(updates[i].account_code!)));

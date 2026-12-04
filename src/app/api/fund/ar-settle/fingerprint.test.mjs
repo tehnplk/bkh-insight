@@ -70,3 +70,14 @@ test("ใบเสร็จของเงินโอน: เลขที่ �
   const different = [uc(), uc(undefined, "2026-11-30"), uc((x) => (x.ip.amount = 999)), uc((x) => (x.ip.receipt.receipt_no = "2")), uc((x) => (x.ip.deduction = 5)), uc((x) => (x.ip.keys = ["IP", "HC_DRUG"])), uc((x) => (x.ip.status = "cancelled"))];
   assert.equal(new Set(different).size, different.length);
 });
+
+test("OP: สถานะยกเลิก/กลับรายการเพราะ admit ของหนี้ที่ยอดที่ควรได้เป็น 0 เปลี่ยนว่าปิดได้ไหม จึงเปลี่ยนลายนิ้วมือ", () => {
+  const op = (zero) => settleFingerprint({
+    file: { id: "8", scheme: "UCS", patient_type: "OP" }, labor: 0, open_from: null,
+    lines: [{ ...line("1", null, "1000.00"), patient_type: "OP", vn: "V" }],
+    debts: [debt("3", null, "0", { source: "rcpt_debt", vn: "V", patient_type: "OP", account_code: "1102050101.216", owed: "0", ...zero }), debt("1", null, "900.00", { source: "rcpt_debt", vn: "V", patient_type: "OP", account_code: "1102050101.216" })],
+  });
+  assert.notEqual(op({ admit_reversed: true }), op({}));
+  assert.notEqual(op({ admit_reversed: true }), op({ admit_reversed: true, cancelled: true }));
+  assert.equal(op({}), op({ cancelled: true })); // ล็อกอยู่แล้วทั้งคู่ ผลเหมือนกัน
+});

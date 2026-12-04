@@ -97,7 +97,7 @@ test("capitation: settle Dr clear_code (รายได้) / Cr ลูกหน
   ]);
 });
 
-test("diff ตอนรับเงินของบริการปีงบก่อน (prior_year): บัญชีคู่ 3102010102.102 equity ทั้งสองทิศ ; ปีเดียวกันใช้ diff_under/over เดิม ; Dr = Cr", () => {
+test("diff ตอนรับเงินของบริการปีงบก่อน (prior_year): ลูกหนี้ UC ลง 3102010102.201 บัญชีอื่น 3102010102.102 equity ทั้งสองทิศ ; ปีเดียวกันใช้ diff_under/over เดิม ; Dr = Cr", () => {
   const stm = { source: "stm" };
   const lines = journalLines([
     g("diff", "-200", { ...stm, prior_year: true }),
@@ -107,10 +107,23 @@ test("diff ตอนรับเงินของบริการปีงบ
     g("diff", "40", stm),
   ]);
   assert.deepEqual(lines.map((l) => [l.dr_type, l.dr_code, l.cr_type, l.cr_code, l.amount]), [
-    ["ar", "1102050101.202", "equity", "3102010102.102", 50],
+    ["ar", "1102050101.202", "equity", "3102010102.201", 50],
     ["ar", "1102050101.202", "diff_over", "4301020105.232", 40],
-    ["equity", "3102010102.102", "ar", "1102050101.202", 210],
+    ["equity", "3102010102.201", "ar", "1102050101.202", 210],
     ["diff_under", "4301020105.231", "ar", "1102050101.202", 30],
+  ]);
+  // การเงิน 3 ธ.ค. 2569 ข้อ 9: UC = .201 .202 .203 .209 .216 .217 .222 ; สิทธิอื่น (อปท./กรมบัญชีกลาง/UC บัญชีอื่น) คง .102
+  const other = (account_code) => journalLines([g("diff", "-5", { ...stm, prior_year: true, account_code })])[0].dr_code;
+  for (const x of ["201", "202", "203", "209", "216", "217", "222"]) assert.equal(other(`1102050101.${x}`), "3102010102.201", x);
+  for (const code of ["1102050101.204", "1102050101.401", "1102050102.801", "1102050101.701", null]) assert.equal(other(code), "3102010102.102", String(code));
+});
+
+test("transfer เงินเรียกคืน .231 และเหมาจ่ายติดลบหลังตัด .229 เป็น diff_under ชื่อตามบัญชี ไม่ใช่รายได้", () => {
+  const o = { account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "transfer" };
+  const lines = journalLines([g("transfer", "500", { ...o, account_code: "4301020105.229" }), g("transfer", "20", { ...o, account_code: "4301020105.231" })]);
+  assert.deepEqual(lines.map((l) => [l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.amount]), [
+    ["diff_under", "4301020105.229", "ส่วนต่างค่ารักษาที่สูงกว่าเหมาจ่ายรายหัว", "cash", 500],
+    ["diff_under", "4301020105.231", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", "cash", 20],
   ]);
 });
 

@@ -1,7 +1,7 @@
 import "server-only";
 import type { InsightTx } from "@/lib/db";
 import { formatBaht } from "@/lib/number-format";
-import type { PatientType } from "../ar-sync/ledger";
+import { ADMIT_NOTE, type PatientType } from "../ar-sync/ledger";
 import { stmKey } from "../smt-reconcile/reconcile";
 import {
   REP_ACCOUNTS, keyTotals, noReceiptReason, receiptParts, repDebts, repGate, stmCuts, stmDebts, withPp,
@@ -34,16 +34,20 @@ FROM stm_row r JOIN stm_file f ON f.id = r.stm_file_id
 LEFT JOIN rep_row rr ON rr.tran_id = r.tran_id AND rr.scheme = f.scheme
 WHERE r.stm_file_id = $1
 ORDER BY r.id`;
-// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans) ; diff_under_code/diff_over_code ใช้กันปิดส่วนต่างของบัญชีที่ยังไม่กำหนดบัญชีส่วนต่าง (closeBlock, 3 ธ.ค. 2569 ยังไม่ได้ prove) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้ ; touched = มีแถวจาก source อื่นแล้ว (ar-sync ไม่แยกหนี้ย่อยเพิ่ม)
+// S3 หนี้ของ VN/AN ($1 = vns, $2 = ans, $3 = ADMIT_NOTE) ; diff_under_code/diff_over_code ใช้กันปิดส่วนต่างของบัญชีที่ยังไม่กำหนดบัญชีส่วนต่าง (closeBlock, 3 ธ.ค. 2569 ยังไม่ได้ prove) ยอดคงเหลือรวม HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน ; settles_by_stm ให้ route กรองบัญชีที่ตัดได้ ; touched = มีแถวจาก source อื่นแล้ว (ar-sync ไม่แยกหนี้ย่อยเพิ่ม)
 //   settled = กติกาเดียวกับ REF_AGG ของ ar-sync ; owed = ยอดที่ควรได้ (แถว HOSxP รวม diff ตามเพดาน + ปรับด้วยมือ) ไม่นับแถวที่ settled นับ : balance = owed + แถวเหล่านั้น ; manual = ผลรวมเฉพาะแถวปรับด้วยมือที่ลดหนี้ (< 0 = เคยปรับลด แม้เพิ่มกลับแล้ว ; ไม่นับการบันทึกรับเงินเอง)
+//   cancelled = HOSxP ยกเลิกใบ (kind cancel แบบ RefState ของ ar-sync) ; admit_reversed = ar-sync กลับรายการเพราะ admit (reverse ที่ note = ADMIT_NOTE) ใช้กับ explainedZero
 const DEBTS_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart,
-  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, a.diff_under_code, a.diff_over_code, b.balance, b.touched, b.settled, b.owed, b.manual
+  s.account_code, COALESCE(a.settles_by_stm, false) AS settles_by_stm, a.diff_under_code, a.diff_over_code, b.balance, b.touched, b.settled, b.owed, b.manual,
+  b.cancelled, b.admit_reversed
 FROM ar_ledger s
 LEFT JOIN ar_account a ON a.code = s.account_code
 CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance, bool_or(x.source <> s.source) AS touched,
     COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled,
     COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source OR x.kind NOT IN ('settle', 'diff')), 0) AS owed,
-    COALESCE(SUM(x.amount) FILTER (WHERE x.source = 'manual' AND x.kind NOT IN ('settle', 'diff') AND x.amount < 0), 0) AS manual
+    COALESCE(SUM(x.amount) FILTER (WHERE x.source = 'manual' AND x.kind NOT IN ('settle', 'diff') AND x.amount < 0), 0) AS manual,
+    COALESCE(bool_or(x.kind = 'cancel'), false) AS cancelled,
+    COALESCE(bool_or(x.source = s.source AND x.kind = 'reverse' AND x.note = $3), false) AS admit_reversed
   FROM ar_ledger x
   WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt')
@@ -143,7 +147,7 @@ export async function loadFile(q: Query, id: string): Promise<{ file: FileInfo; 
   const lines = withPp(file, await q<StmLine>(LINES_SQL, [id]));
   const ids = (k: "vn" | "an") => [...new Set(lines.map((l) => l[k]).filter((v): v is string => !!v))];
   const [vns, ans] = file.patient_type === "OP" ? [ids("vn"), []] : [[], ids("an")];
-  const debts = stmDebts(file.scheme, vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans]) : []);
+  const debts = stmDebts(file.scheme, vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans, ADMIT_NOTE]) : []);
   if (file.scheme !== "UCS" || file.patient_type !== "IP") return { file, lines, debts };
   const transfers = await q<TransferRow>(TRANSFERS_SQL, [stmKey(file)]);
   const [cancelled] = await q<{ n: number }>(CANCELLED_SQL, [stmKey(file)]);
@@ -241,7 +245,7 @@ export async function loadRep(q: Query, repNo: string): Promise<{ file: FileInfo
   ]);
   const ids = (k: "vn" | "an") => [...new Set(lines.map((l) => l[k]).filter((v): v is string => !!v))];
   const [vns, ans] = file.patient_type === "OP" ? [ids("vn"), []] : [[], ids("an")];
-  const debts = vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans]) : [];
+  const debts = vns.length || ans.length ? await q<DebtRow>(DEBTS_SQL, [vns, ans, ADMIT_NOTE]) : [];
   return { file, lines, debts: repDebts(file.scheme, debts), gate: repGate(file.net_total, agg) };
 }
 

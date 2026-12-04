@@ -797,8 +797,12 @@ for (const [name, doc] of Object.entries(DOCS)) {
     assert.equal(await doc.gate(), 0);
     assert.equal((await edit("2", { amount: 999 })).status, 200);
     assert.equal(await doc.gate(), 0);
+    assert.equal((await exclude("2")).status, 409); // ยังอยู่ใน SMT = เงินเข้าจริง ต้องลงรับ (ข้อ 15)
+    const smt = db.smt;
+    db.smt = []; // คีย์หายจาก SMT แล้วจึงไม่นำมาลงบัญชีได้
     assert.equal((await exclude("2")).status, 200);
     assert.equal(await doc.gate(), 2);
+    db.smt = smt;
     assert.equal((await restore("2")).status, 200);
     assert.equal(await doc.gate(), 0);
   });
