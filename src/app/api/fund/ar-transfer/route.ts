@@ -14,7 +14,7 @@ import {
   type SettleKeys, type TransferRow,
 } from "./data";
 import { SMT_SOURCES, fetchSmt, smtErrorText } from "./smt";
-import { MAX_NOTE, SOURCE_LABEL, STATUS_LABEL, keyQuery, manualDebtorError, parseReceiptFields, parseTransferInput, parseTransferPatch, restoreAmount, sameOriginal, smtKey } from "./transfer";
+import { LIVE_IN_SMT, MAX_NOTE, SOURCE_LABEL, STATUS_LABEL, keyQuery, liveInSmt, manualDebtorError, parseReceiptFields, parseTransferInput, parseTransferPatch, restoreAmount, sameOriginal, smtKey } from "./transfer";
 
 /** response ของ GET /api/fund/ar-transfer?fy= (สัญญา DataGrid) */
 export type ArTransferPage = GridPage<TransferRow>;
@@ -214,8 +214,26 @@ async function restore(id: string, reason: string, name: string): Promise<Respon
 }
 
 /**
+ * ไม่นำแถว SMT มาลงบัญชีได้เฉพาะเมื่อคีย์ไม่อยู่ใน SMT สถานะโอนแล้ว (liveInSmt) ; ดึงไม่ได้ = 502 ไม่ยกเลิก ; แถวเพิ่มเองไม่ตรวจ
+ * ถาม SMT ก่อนถือ lock (ช้าได้ถึง 20 วินาที) ; smt_key แก้ไม่ได้จึงอ่านก่อน lock ได้ ส่วนสถานะแถวตรวจใน lock ตามเดิม
+ */
+async function cancelBlock(id: string): Promise<Response | null> {
+  const [row] = await insightQuery<{ smt_key: string | null }>("SELECT smt_key FROM ar_transfer WHERE id = $1 AND cancelled_at IS NULL", [id]);
+  const key = row?.smt_key;
+  if (!key) return null; // ไม่พบ (ตอบ 404 ใน lock) หรือเพิ่มเอง
+  const q = keyQuery(key);
+  const source = SMT_SOURCES.find((s) => s === q.source);
+  if (!source) return fail("ยังไม่ได้ยกเลิก: ตรวจแหล่งเงินของรายการนี้กับ SMT ไม่ได้ ให้แจ้งทีมพัฒนา", 409);
+  try {
+    return liveInSmt(key, await fetchSmt(q.fy, todayIso(), source)) ? fail(LIVE_IN_SMT, 409) : null;
+  } catch (e) {
+    return fail(`ยังไม่ได้ยกเลิก: ${smtErrorText(e as Error)}`, 502);
+  }
+}
+
+/**
  * แก้ { id, action: "edit", transfer_date, account_code, amount, note, original } (original = สี่ค่านี้และใบเสร็จตอนเปิดฟอร์ม ไม่ตรงกับแถวที่ล็อก = 409 stale ไม่เขียน ; smt_amount คงเดิม), ไม่นำมาลงบัญชี { id, action: "cancel", reason }
- *   หรือนำที่ยกเลิกกลับมา { id, action: "restore", reason } (restore ด้านบน) ; ผู้ที่ login ทุกคน บันทึกชื่อและเหตุผล
+ *   หรือนำที่ยกเลิกกลับมา { id, action: "restore", reason } (restore ด้านบน) ; ผู้ที่ login ทุกคน บันทึกชื่อและเหตุผล ; ไม่นำมาลงบัญชีตรวจ SMT ก่อน (cancelBlock)
  * แถวรอออกใบเสร็จยังไม่ลงบัญชี แก้ยอด/บัญชีหรือยกเลิกได้ ; แถวที่รับแล้วยกเลิกไม่ได้จนกว่าจะยกเลิกการรับ ส่วนแก้ยอด/บัญชีต้องผ่าน receiptLock ของค่าเดิม (งวดปิดของวันที่ใบเสร็จ, ใช้ตัดหนี้รายตัวแล้ว, ยอดที่ลดเกินเงินเหมาจ่ายที่เหลือ)
  *   ย้ายบัญชีตรวจทั้งบัญชีเดิมและบัญชีใหม่: ยอดบวกเข้าบัญชีใหม่ได้เพราะเป็นวงเงินของรอบที่ยังไม่ตัด ส่วนยอดติดลบลดวงเงิน จึงต้องไม่เกินเงินที่เหลือเหมือนการถอน
  *   แถวเพิ่มเองเปลี่ยนเข้าบัญชีลูกหนี้ที่ตัดรายตัวไม่ได้ทุกสถานะ (manualDebtorError) ; ไม่เปลี่ยนบัญชีไม่ตรวจ แถวเดิมจึงยังแก้หมายเหตุหรือย้ายออกได้
@@ -231,6 +249,8 @@ export async function PATCH(request: Request) {
   if ("error" in body) return fail(body.error);
   const name = session.user.name ?? "ไม่ทราบชื่อ";
   if (body.action === "restore") return restore(body.id, body.reason, name);
+  const blocked = body.action === "cancel" ? await cancelBlock(body.id) : null;
+  if (blocked) return blocked;
   try {
     await locked(async (tx) => {
       // ค่าเดิมจากฟอร์มเทียบกับแถวที่ล็อกแล้ว (sameOriginal) จึงใช้ตัดสินก่อนล็อกแถวได้ว่าต้องถือ lock ประวัติ GL ไหม

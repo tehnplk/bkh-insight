@@ -417,17 +417,20 @@ test("unsettledIp: แถว IP ที่ไม่ใช่งวดเปล่
 /** แถวเรียกคืนค่ารักษา UC IP ของจริงแบบย่อ */
 const recallRow = (extra) => row({ refDocNo: "6907_IP_07_อุทธรณ์", mophId: "1102050101.202", mouGrpCode: "69010201", postingDate: "25690915", batchNo: "R1", total: -20529.31, ...extra });
 
-test("isIpRecall: งวดอุทธรณ์ IP กองทุนฐาน .202 ยอดติดลบเท่านั้น ไม่ขึ้นกับ account_code", () => {
+test("isIpRecall: งวดอุทธรณ์ IP ยอดติดลบ ทุกกองทุนที่ mophId เป็นลูกหนี้/รายได้ UC (ข้อ 12 วันที่ 3 ธ.ค. 2569) ไม่ขึ้นกับ account_code", () => {
   const is = (extra) => {
     const r = recallRow(extra);
     return isIpRecall({ smt_key: smtKey(r), ref_doc_no: r.refDocNo, amount: r.total, account_code: "x" });
   };
   assert.equal(is(), true);
   assert.equal(isIpRecall({ smt_key: smtKey(recallRow()), ref_doc_no: "6907_IP_07_อุทธรณ์", amount: "-0.01" }), true); // ยอดจากฐานเป็น string
+  // AE/INST/DMIS/เลนส์: กองทุนอื่นของ .202, .217, .222 และรายได้ .228
+  for (const yes of [{ mouGrpCode: "69010401" }, { mouGrpCode: "69010402", mophId: "1102050101.222" }, { mophId: "4301020105.228", mouGrpCode: "69010406" }, { mophId: "1102050101.217", mouGrpCode: "69010403" }])
+    assert.equal(is(yes), true, JSON.stringify(yes));
   for (const no of [
     { total: 20529.31 }, { total: 0 }, { refDocNo: "6907_IP_07" }, { refDocNo: "6907_OP_07_อุทธรณ์" }, { refDocNo: "6913_IP_07_อุทธรณ์" }, { refDocNo: "6907_IP_07_อุทธรณ์(D1)" },
-    { mouGrpCode: "69010401" }, { mouGrpCode: "69010402", mophId: "1102050101.222" }, { mophId: "4301020105.228", mouGrpCode: "69010406" }, { mophId: "2103010103.101" }, { budgetSource: "LGO" },
-  ]) assert.equal(is(no), false, JSON.stringify(no));
+    { mophId: "2103010103.101" }, { budgetSource: "LGO" }, { mophId: "4301020105.223", mouGrpCode: "69160301" }, { mophId: "4301020105.217", mouGrpCode: "70160301" },
+  ]) assert.equal(is(no), false, JSON.stringify(no)); // P&P ยังรอการเงิน (กฎเดิม)
   assert.equal(isIpRecall({ smt_key: null, ref_doc_no: "6907_IP_07_อุทธรณ์", amount: -1 }), false); // เพิ่มเอง
 });
 
@@ -460,7 +463,7 @@ test("เงินเรียกคืน UC IP: ปีงบของงวด
   assert.equal(p.counts.kept, 3);
 });
 
-test("migration 1520 ขั้น C: เงื่อนไขแถวตรงกับ isIpRecall รวมงวดก่อนเริ่มสมุด (ไม่มีเดือนเริ่ม)", () => {
+test("migration 1520 ขั้น C: ทุกแถวที่ย้ายเป็นเงินเรียกคืนตาม isIpRecall รวมงวดก่อนเริ่มสมุด (ไม่มีเดือนเริ่ม) ; isIpRecall กว้างกว่าตั้งแต่ 3 ธ.ค. 2569 (ทุกกองทุน)", () => {
   const sql = readFileSync(new URL("../../../../../db/migrations/202612011520_ar_transfer_cataract.sql", import.meta.url), "utf8").split("-- 4)")[1];
   const pick = (re) => sql.match(re)[1];
   const period = new RegExp(pick(/ref_doc_no ~ '([^']+)'/));
@@ -471,7 +474,9 @@ test("migration 1520 ขั้น C: เงื่อนไขแถวตรง�
       for (const mophId of ["1102050101.202", "1102050101.222"])
         for (const total of [-1, 1]) {
           const r = recallRow({ refDocNo, mouGrpCode: `69${f}`, mophId, total });
-          assert.equal(period.test(refDocNo) && f === fund && mophId === moph && total < 0, isIpRecall({ smt_key: smtKey(r), ref_doc_no: refDocNo, amount: total }), smtKey(r));
+          const migrated = period.test(refDocNo) && f === fund && mophId === moph && total < 0;
+          assert.equal(isIpRecall({ smt_key: smtKey(r), ref_doc_no: refDocNo, amount: total }), period.test(refDocNo) && total < 0, smtKey(r));
+          if (migrated) assert.ok(isIpRecall({ smt_key: smtKey(r), ref_doc_no: refDocNo, amount: total }), smtKey(r));
         }
 });
 

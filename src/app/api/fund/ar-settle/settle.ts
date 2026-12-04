@@ -174,6 +174,8 @@ export type StmLine = {
 /** หนี้ของ VN/AN (SQL S3) balance = บาท รวมทุก source ของหนี้ (HOSxP + stm + manual) ; touched = มีแถวจาก source อื่น (ตัดหรือปรับด้วยมือ) ; settled = ตัดหรือปิดส่วนต่างแล้ว ; owed = ยอดที่ควรได้ไม่รวมแถวที่ settled นับ ; manual = ผลรวมเฉพาะแถวปรับด้วยมือที่ลดหนี้ (ไม่หักกับแถวที่เพิ่ม) < 0 = เคยปรับลด */
 export type DebtRow = Omit<RefState, "balance" | "cancelled"> & {
   settles_by_stm: boolean; balance: string | number; owed: string | number; manual: string | number;
+  /** HOSxP ยกเลิกใบ / ar-sync กลับรายการเพราะ admit (DEBTS_SQL ; ไม่ส่ง = false จึงยังล็อก) ใช้กับ explainedZero */
+  cancelled?: boolean; admit_reversed?: boolean;
   /** บัญชีส่วนต่างของ account_code (ar_account) ; ปิดส่วนต่างต้องมีบัญชีของฝั่งที่ลง (closeBlock) ; ไม่ส่ง = ไม่ตรวจ (เทสต์เก่า) */
   diff_under_code?: string | null; diff_over_code?: string | null;
   /** STM ของสิทธินี้ยังไม่กำหนดบัญชีลูกหนี้ (stmDebts) */
@@ -230,16 +232,21 @@ export const CLOSE_WARN = {
 } as const;
 export type CloseWarn = keyof typeof CLOSE_WARN;
 /**
- * OP ปิดไม่ได้: gone/empty จนกว่าการเงินตอบข้อ 20 (เห็นคำเตือนแล้วก็ยังแยกใบแทนกับรับเกินจริงไม่ได้ ปิดไปแล้วใบแทนจะค้างทั้งที่รับเงินแล้ว)
+ * OP ที่ทุกหนี้ของ VN ซึ่งยอดที่ควรได้ ≤ 0 รู้เหตุ: ปรับลดด้วยมือ (manual < 0) หรือ ar-sync กลับรายการเพราะ admit และไม่มีใบใดที่ HOSxP ยกเลิก
+ * ใบค้างหลัง admit และใบที่เหลือค่าบริการ 50 บาทปรับเป็น 0 ได้ (การเงิน 3 ธ.ค. 2569 ข้อ 1) เงินจึงไม่ใช่ของใบแทน ; ใบที่ยกเลิกอาจมีใบแทนที่ยังไม่เข้าสมุด จึงไม่นับ
+ */
+const explainedZero = (item: Item) => !item.all.some((d) => d.cancelled) && item.all.every((d) => d.owed > 0 || d.manual < 0 || !!d.admit_reversed);
+/**
+ * OP ปิดไม่ได้: gone/empty ที่ไม่ใช่ explainedZero (แยกใบแทนกับรับเกินจริงไม่ได้ ปิดไปแล้วใบแทนจะค้างทั้งที่รับเงินแล้ว) ; explainedZero ปิดได้หลังติ๊กเองพร้อมคำเตือนแบบ IP
  * และ mixed ทุกกรณี (ปิดแล้วล้างหนี้ที่ยังค้างด้วย) ; แถวที่คงเหลือรวม 0 ปิดไม่ได้ทั้ง OP และ IP
  */
-const isLocked = (pt: PatientType, warn: CloseWarn | undefined) => pt === "OP" && !!warn && warn !== "left";
+const isLocked = (item: Item, warn: CloseWarn | undefined, mixed: boolean) => item.pt === "OP" && !!warn && warn !== "left" && (mixed || warn === "mixed" || !explainedZero(item));
 export const LOCK_REASON = {
   gone: "มีใบลูกหนี้หรือ AN ที่ยอดที่ควรได้รวมหนี้ย่อยเป็น 0 หรือติดลบ",
   empty: "มีหนี้ติดลบ และหนี้นั้นหรือหนี้อื่นที่เงินนี้อาจเป็นของมันไม่มียอดที่ควรได้ แม้ยอดที่ควรได้รวมของใบยังเป็นบวก",
   mixed: "มีทั้งหนี้ที่ติดลบและหนี้ที่ยังค้าง",
 } as const;
-export const CLOSE_LOCKED = "ยังปิดส่วนต่างไม่ได้ รอการเงินตอบคำถามข้อ 20 เพราะอาจมีใบแทนที่ยังไม่เข้าสมุด เงินที่รับลงสมุดได้ แต่ยอดที่เกินจะแสดงติดลบ แม้เป็นการรับเกินจริง ตรวจใบเดิม ใบแทน และการ admit แล้วแจ้งการเงินพร้อม VN และยอดตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
+export const CLOSE_LOCKED = "ยังปิดส่วนต่างไม่ได้ เพราะมีใบที่ HOSxP ยกเลิก มีหนี้ที่ยอดที่ควรได้เป็น 0 หรือติดลบโดยไม่ได้มาจากการปรับลดด้วยมือหรือการ admit หรือมีทั้งหนี้ที่ติดลบและหนี้ที่ยังค้าง จึงอาจมีใบแทนที่ยังไม่เข้าสมุดหรือล้างหนี้ที่ยังค้าง เงินที่รับลงสมุดได้ แต่ยอดที่เกินจะแสดงติดลบ แม้เป็นการรับเกินจริง ตรวจใบเดิม ใบแทน และการ admit แล้วแจ้งการเงินพร้อม VN และยอดตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
 export const MIXED_LOCKED = "ปิดส่วนต่างไม่ได้ เพราะอาจล้างหนี้ที่ยังค้างและย้อนไม่ได้ เงินที่รับลงสมุดได้ ตรวจคงเหลือของแต่ละหนี้กับเอกสารจ่ายเงินและ HOSxP แล้วแจ้งการเงินพร้อม VN/AN และยอดตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
 /** ท้ายตัวอย่าง: รวมรายที่ปิดไม่ได้ทุกเหตุ (เหตุของแต่ละราย = closeWarnText) */
 export const LOCKED_NOTE = "ยังปิดส่วนต่างไม่ได้ เงินที่รับลงสมุดได้ แต่ยอดที่ขาดยังค้างเป็นหนี้ และยอดที่เกินจะแสดงติดลบ แม้เป็นการรับเกินจริง จนกว่าการเงินจะกำหนดวิธีแก้หรือบัญชีส่วนต่าง ดูเหตุผลและสิ่งที่ต้องตรวจในช่องปิดส่วนต่างหรือรายละเอียดของแต่ละราย แล้วแจ้งการเงินตามช่องทางที่กำหนด ห้ามปรับหนี้เพื่อให้ยอดเป็น 0";
@@ -508,12 +515,12 @@ function rowOf(item: Item, plan?: CutPlan): PreviewRow {
   const warn = closing.length ? closeWarn(item, after, pending.length > 0) : undefined;
   return {
     ...base, group, status, balance: balance / 100, remaining: remaining / 100,
-    ...closeResult(closing, remaining !== 0 && !isLocked(item.pt, warn), warn), ...(mixed && { refs: refsOf(after) }),
+    ...closeResult(closing, remaining !== 0 && !isLocked(item, warn, mixed), warn), ...(mixed && { refs: refsOf(after) }),
   };
 }
 /**
  * ปิดส่วนต่างต้องมีบัญชีส่วนต่างของบัญชีลูกหนี้ฝั่งที่ลง (คงเหลือบวก = ได้รับต่ำกว่า diff_under_code, ติดลบ = ได้รับสูงกว่า diff_over_code)
- * ไม่งั้นสมุดรายวันมีบรรทัด "ยังไม่กำหนด" ; ตรวจทุกปีงบแม้หนี้ปีงบก่อนลง PRIOR_DIFF_ACCOUNT เพราะตอนดูตัวอย่างยังไม่รู้วันที่ใบเสร็จ ; undefined = ปิดได้
+ * ไม่งั้นสมุดรายวันมีบรรทัด "ยังไม่กำหนด" ; ตรวจทุกปีงบแม้หนี้ปีงบก่อนลงบัญชีทุน (journalLines) เพราะตอนดูตัวอย่างยังไม่รู้วันที่ใบเสร็จ ; undefined = ปิดได้
  */
 export function closeBlock(closing: (Pick<DebtRow, "account_code" | "diff_under_code" | "diff_over_code"> & { balance: number })[]): string | undefined {
   const missing = closing.filter((d) => (d.balance > 0 ? d.diff_under_code : d.diff_over_code) === null);

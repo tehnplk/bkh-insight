@@ -66,6 +66,8 @@ beforeEach(() => {
       return db.batches.filter((b) => (batch !== null && b.smt_batch === batch) || (rep !== null && b.rep_no === rep && b.rep_scheme === scheme));
     }
     if (sql.includes("ar_period_close")) return [{ through: db.through }];
+    // ชุดตัดเหมาจ่ายของ capLateAccounts ($1 บัญชี, $2 ต้นปีงบ, $3 วันที่ใบเสร็จ, $4 ส่วนต่าง)
+    if (sql.includes("clear_short_code = $4")) return (db.cuts ?? []).filter((c) => params[0].includes(c.clear_code) && c.clear_short_code === params[3] && c.month >= params[1] && c.month <= params[2]);
     // เงินเหมาจ่ายที่ยังถอนได้ { บัญชี: { เดือนที่มีชุด: ยอด } } ; คำนวณจริงใน ar-capitation/route.test.mjs
     if (sql.includes("ar_capitation_batch")) {
       const [codes, date, fyStart] = params, end = `${+fyStart.slice(0, 4) + 1}${fyStart.slice(4, 7)}`;
@@ -296,7 +298,17 @@ test("ลงรับ: ไม่มี mapping ยังรับแถวที
 
 /* ---------- ไม่นำมาลงบัญชี และนำกลับมา ---------- */
 
-const patch = (action, reason = " ผิด ") => PATCH(req({ id: 1, action, reason }));
+/** ไม่นำมาลงบัญชีทำได้เมื่อคีย์ไม่อยู่ใน SMT แล้วเท่านั้น (ข้อ 15) จึงจำลองว่าคีย์หายระหว่างเรียก ; กรณีคีย์ยังอยู่ทดสอบแยก */
+async function patch(action, reason = " ผิด ") {
+  if (action !== "cancel") return PATCH(req({ id: 1, action, reason }));
+  const smt = db.smt;
+  db.smt = smt.filter((r) => [r.budgetSource, r.postingDate, r.batchNo, r.refDocNo, r.mouGrpCode, r.mophId].join("|") !== db.row?.smt_key);
+  try {
+    return await PATCH(req({ id: 1, action, reason }));
+  } finally {
+    db.smt = smt;
+  }
+}
 const NO_RECEIPT = { receipt_no: null, receipt_date: null, received_by: null, received_at: null };
 const ACTIVE = { cancelled_by: null, cancelled_at: null, cancel_reason: null };
 
@@ -366,6 +378,56 @@ test("ไม่นำมาลงบัญชี: แถวที่รับแ
   globalThis.log = [];
   for (const action of ["cancel", "restore"]) assert.equal((await patch(action, " ")).status, 400);
   assert.equal(globalThis.log.length, 0);
+});
+
+test("ไม่นำมาลงบัญชี (ข้อ 15): คีย์ยังอยู่ใน SMT สถานะโอนแล้ว = 409 ต้องลงรับ ; SMT ล่ม = 502 ; ถาม SMT ก่อน lock ; รอโอน/คีย์หาย/เพิ่มเองยกเลิกได้", async () => {
+  for (const source of [UC, LGO]) {
+    statefulRow(source);
+    globalThis.log = [];
+    const res = await PATCH(req({ id: 1, action: "cancel", reason: "ผิด" }));
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).error, "ยังไม่ได้ยกเลิก: รายการนี้ยังอยู่ใน SMT แปลว่าเงินเข้าจริง ต้องลงรับ");
+    assert.equal(writes(), 0);
+    assert.deepEqual(globalThis.log.map(([sql]) => sql.split(" ")[0]), ["SELECT", "SMT"]); // ไม่ถือ lock ระหว่างรอ SMT
+    assert.deepEqual(globalThis.log[1][1].filter((_, i) => i !== 1), [2570, source.smt_key.split("|")[0]]);
+  }
+  statefulRow();
+  const fetchSmt = globalThis.fetchSmt;
+  globalThis.fetchSmt = async () => { throw new Error("SMT ตอบ HTTP 503"); };
+  const down = await PATCH(req({ id: 1, action: "cancel", reason: "ผิด" }));
+  assert.deepEqual([down.status, (await down.json()).error], [502, "ยังไม่ได้ยกเลิก: ดึงข้อมูล SMT ไม่สำเร็จ: SMT ตอบ HTTP 503"]);
+  assert.equal(db.row.cancelled_at, null);
+  globalThis.fetchSmt = fetchSmt;
+  db.smt = db.smt.map((r) => ({ ...r, pmntStts: "W" }));
+  assert.equal((await PATCH(req({ id: 1, action: "cancel", reason: "ผิด" }))).status, 200);
+  statefulRow({ smt_key: null, ref_doc_no: null });
+  globalThis.log = [];
+  assert.equal((await PATCH(req({ id: 1, action: "cancel", reason: "ผิด" }))).status, 200);
+  assert.ok(!globalThis.log.some(([sql]) => sql === "SMT"));
+});
+
+test("เงินเหมาจ่ายติดลบ (ข้อ 14): ใบเสร็จในหรือหลังเดือนที่ตัดแล้วในปีงบเดียวกัน = .229 ; ก่อนเดือนที่ตัด ปีงบก่อน ยอดบวก หรือ pool ที่ส่วนต่างไม่ใช่ .229 = บัญชีเดิม", async () => {
+  const C = "4301020105.214", L = "4301020105.229";
+  const cut = (month, clear_short_code = L) => ({ clear_code: C, clear_short_code, month });
+  for (const [amount, receipt_date, cuts, want] of [
+    ["-50.00", "2026-11-28", [cut("2026-11-01")], L],
+    ["-50.00", "2026-12-01", [cut("2026-10-01")], L],
+    ["-50.00", "2026-10-31", [cut("2026-11-01")], C],
+    ["-50.00", "2026-11-28", [cut("2026-09-01")], C],
+    ["50.00", "2026-11-28", [cut("2026-11-01")], C],
+    ["-50.00", "2026-11-28", [cut("2026-11-01", "4301020105.257")], C],
+  ]) {
+    db.cuts = cuts;
+    db.pending = [{ id: "1", smt_key: null, ref_doc_no: null, fund_key: null, fund_name: null, account_code: C, amount, transfer_date: "2026-10-20", edited: false }];
+    globalThis.log = [];
+    const res = await POST(req({ action: "receive", id: 1, n: 1, amount: Number(amount), receipt_no: "1/1", receipt_date }));
+    assert.equal(res.status, 200, `${amount} ${receipt_date}`);
+    const [, params] = globalThis.log.find(([sql]) => sql.startsWith("UPDATE ar_transfer t SET receipt_no"));
+    assert.deepEqual(JSON.parse(params[0]), [{ id: "1", account_code: want }], `${amount} ${receipt_date}`);
+    const q = globalThis.log.find(([sql]) => sql.includes("clear_short_code = $4"));
+    if (amount.startsWith("-")) assert.deepEqual(q[1], [[C], "2026-10-01", receipt_date, L]);
+    else assert.equal(q, undefined); // ยอดบวกไม่ถาม
+  }
 });
 
 test("นำกลับมา: จากรอออกใบเสร็จและจากแถวที่เคยรับแล้ว ล้างการยกเลิกและใบเสร็จทุกช่อง เก็บของเดิมครบ ไม่แตะคีย์/บัญชี/ยอด/ผู้แก้ ; lock ก่อนแถว", async () => {

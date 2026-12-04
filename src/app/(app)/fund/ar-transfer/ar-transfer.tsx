@@ -354,6 +354,7 @@ function ExcludeRow({ row, onDone }: { row: TransferRow; onDone: (msg: string) =
         <p>ถ้าเลขที่หรือวันที่ใบเสร็จผิด ไม่ต้องใช้ส่วนนี้ ให้ลงรับด้วยเลขที่และวันที่ที่ถูกต้อง</p>
         <ul className="list-disc space-y-1 pl-5 text-muted">
           <li>เงิน {formatBaht(row.amount)} บาทจะไม่ลงบัญชีและใช้ตัดหนี้ไม่ได้ สถานะเปลี่ยนเป็น “{STATUS_LABEL.cancelled}”</li>
+          {row.source === "smt" && <li>ระบบตรวจกับ SMT ก่อน ถ้ารายการนี้ยังอยู่ใน SMT แปลว่าเงินเข้าจริง ยกเลิกไม่ได้ ต้องลงรับ</li>}
           {row.source === "smt" && <li>ยอดของชุดโอน {row.batch} จะไม่ตรงกับ SMT</li>}
           {row.source === "smt" && <li>ถ้าเป็นเงินของงวด UC ผู้ป่วยในหรือ REP อปท. จะตัดหนี้และปิดส่วนต่างของทั้งงวดหรือทั้ง REP ไม่ได้ จนกว่าจะนำรายการแบบนี้กลับมาครบทุกรายการ</li>}
           {row.source === "smt" && <li>ดึงจาก SMT อีกครั้งจะไม่นำรายการนี้กลับมา</li>}

@@ -134,11 +134,15 @@ test("เงินโอนงบปีก่อน (equity 3102010102.201) เ�
   assert.equal(tb.missing, 0);
 });
 
-test("ส่วนต่างหนี้ปีงบก่อน (prior_year) ลง equity 3102010102.102 ยกมาข้ามปีงบ ไม่เข้าผลสะสมปีงบก่อน ; Dr = Cr", () => {
+test("ส่วนต่างหนี้ปีงบก่อน (prior_year) ลง equity ยกมาข้ามปีงบ ไม่เข้าผลสะสมปีงบก่อน (UC 3102010102.201, อื่น .102) ; Dr = Cr", () => {
   const p = { source: "stm", prior_year: true };
-  const tb = trialBalance([g("prior", "set", "1000"), g("ytd", "settle", "-700"), g("ytd", "diff", "-300", p), g("month", "diff", "-20", { source: "stm" })]);
-  assert.equal(row(tb, "equity", "3102010102.102").opening_dr, 300);
-  assert.equal(row(tb, "equity", "3102010102.102").closing_dr, 300);
+  const tb = trialBalance([
+    g("prior", "set", "1000"), g("ytd", "settle", "-700"), g("ytd", "diff", "-300", p), g("month", "diff", "-20", { source: "stm" }),
+    g("prior", "set", "50", { account_code: "1102050102.801" }), g("ytd", "diff", "-50", { ...p, account_code: "1102050102.801" }),
+  ]);
+  assert.equal(row(tb, "equity", "3102010102.201").opening_dr, 300);
+  assert.equal(row(tb, "equity", "3102010102.201").closing_dr, 300);
+  assert.equal(row(tb, "equity", "3102010102.102").closing_dr, 50);
   assert.equal(row(tb, "diff_under", UNDER).dr, 20);
   assert.equal(tb.rows.filter((r) => r.type === "retained").length, 1); // แค่รายได้ตั้งหนี้ปีก่อน
   assert.equal(tb.totals.opening_dr, tb.totals.opening_cr);

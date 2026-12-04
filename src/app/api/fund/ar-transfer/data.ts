@@ -8,7 +8,7 @@ import { keyLabels, lateFund } from "../ar-settle/settle";
 import { loadPeriod, loadRepStates, replacedSql } from "../ar-settle/sql";
 import { LEDGER_START } from "../ar-sync/ledger";
 import { fiscalYearOf, parseFiscalYear } from "../uc-dashboard/dashboard";
-import { PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch, fundOfKey, ipPeriod, keyBudgetYear, mapKey, receiptBatches, settleRef, type DebtorRule, type FundMapEntry, type FundSide, type PendingLine, type ReceiptBatch, type UsedReceipt } from "./transfer";
+import { CAP_LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch, fundOfKey, ipPeriod, keyBudgetYear, mapKey, receiptBatches, settleRef, type DebtorRule, type FundMapEntry, type FundSide, type PendingLine, type ReceiptBatch, type UsedReceipt } from "./transfer";
 
 /** การยกเลิกรายการที่นำกลับแล้ว (cancel_history) ; receipt_* = ใบเสร็จที่มีอยู่ตอนยกเลิก เวลาเป็น ISO เวลาไทย */
 export type CancelRecord = {
@@ -124,9 +124,9 @@ export function parseFy(params: URLSearchParams): number | null {
 
 export const loadFunds = () => insightQuery<FundMapRow>(FUNDS_SQL);
 
-/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน/เงินเรียกคืน + บัญชีที่ SMT แนะนำ (ชื่อจาก SMT) + บัญชีที่จับคู่ใน mapping */
+/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน/เงินเรียกคืน/เหมาจ่ายติดลบหลังตัด + บัญชีที่ SMT แนะนำ (ชื่อจาก SMT) + บัญชีที่จับคู่ใน mapping */
 export async function loadAccounts(funds: FundMapRow[]): Promise<AccountOption[]> {
-  const out = new Map([PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
+  const out = new Map([PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, CAP_LATE_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
   // ชื่อจาก SMT เป็นชื่อของบัญชีใน fund_key เท่านั้น ใช้กับบัญชีที่จับคู่ต่างจากนั้นไม่ได้
   const named = [...funds.map((f) => [f.fund_key.split("|")[1], f.smt_account_name]), ...funds.map((f) => [f.account_code, null])];
   for (const [code, name] of named) {
@@ -260,6 +260,23 @@ export async function lateReasons(tx: InsightTx, rows: (SettleKeys & { id: strin
       : `แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด (${funds}) และงวด ${period} ตัดหนี้ไปแล้วบางกองทุน ต้องให้การเงินตรวจ ${LATE_NOTE}`);
   }
   return out;
+}
+
+// clear_code ($1) ที่มีชุดตัดเหมาจ่ายซึ่งใช้ส่วนต่าง $4 ตั้งแต่ต้นปีงบ ($2) ถึงวันที่ใบเสร็จ ($3 ; month เป็นวันที่ 1 จึงรวมเดือนของใบเสร็จ)
+const CAP_CUT_SQL = `SELECT DISTINCT clear_code FROM ar_capitation_batch
+WHERE clear_code = ANY($1::text[]) AND clear_short_code = $4 AND month >= $2::date AND month <= $3::date`;
+
+/**
+ * บัญชีตอนลงรับหลังปรับเงินเหมาจ่ายติดลบ (การเงิน 3 ธ.ค. 2569 ข้อ 14): ยอดติดลบเข้า clear_code ที่ตัดหนี้เหมาจ่ายเดือนของใบเสร็จหรือเดือนก่อนในปีงบเดียวกันแล้ว
+ * = CAP_LATE_ACCOUNT ไม่ลด pool ของรอบที่ตัดไปแล้ว ; เฉพาะ pool ที่ชุดตัดใช้ส่วนต่าง CAP_LATE_ACCOUNT (.214) เพราะการเงินตอบเฉพาะบัญชีนี้ ; ยอดบวกและบัญชีอื่นคงเดิม
+ * เรียกใต้ lock ของ ar_ledger เดียวกับการยืนยันตัดเหมาจ่าย
+ */
+export async function capLateAccounts<T extends { account_code: string | null; amount: string | number }>(tx: InsightTx, rows: T[], receiptDate: string): Promise<(string | null)[]> {
+  const neg = (r: T) => r.account_code !== null && Number(r.amount) < 0;
+  const codes = [...new Set(rows.filter(neg).map((r) => r.account_code!))];
+  if (!codes.length) return rows.map((r) => r.account_code);
+  const cut = new Set((await tx<{ clear_code: string }>(CAP_CUT_SQL, [codes, fyStartOf(receiptDate.slice(0, 7)), receiptDate, CAP_LATE_ACCOUNT.code])).map((r) => r.clear_code));
+  return rows.map((r) => (neg(r) && cut.has(r.account_code!) ? CAP_LATE_ACCOUNT.code : r.account_code));
 }
 
 /* ---------- ประวัติส่งออก GL (สมุดเงินรับ) ---------- */
