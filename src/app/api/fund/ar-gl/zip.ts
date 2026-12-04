@@ -22,3 +22,14 @@ export async function zipResponse(zip: JSZip, filename: string) {
     headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${filename}"` },
   });
 }
+
+const BUILD_TIMEOUT_MS = 30_000;
+export class BuildTimeout extends Error {}
+/** exceljs ค้างแทนการแจ้ง error ได้เมื่อ zip ภายในล้ม: หมดเวลา = throw ให้ ROLLBACK คืน lock และ connection ; ผลที่มาทีหลังถูกทิ้ง ; งานข้างในห้ามใช้ tx */
+export function buildInTime<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BuildTimeout()), BUILD_TIMEOUT_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}

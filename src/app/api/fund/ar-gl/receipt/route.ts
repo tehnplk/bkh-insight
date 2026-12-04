@@ -6,26 +6,11 @@ import { badRequest, unauthorized } from "../../_lib/fund";
 import { monthRange } from "../../ar-sync/ledger";
 import { SMT_SOURCES, fetchSmt, smtErrorText } from "../../ar-transfer/smt";
 import { GL_RECEIPT_START, exportKey, glReceipts, missingExports, smtCheck, smtYears, type GlState, type SmtResult } from "../receipt";
-import { addVoucher, xlsxBuffer, zipResponse } from "../zip";
-import { beginSnapshot, loadReceipts, lockHistory, receiptError } from "./sql";
+import { addVoucher, buildInTime, xlsxBuffer, zipResponse } from "../zip";
+import { INSERT_SQL, beginSnapshot, loadReceipts, lockHistory, receiptError } from "./sql";
 import { SUMMARY_COLUMNS, filePath, summaryRows, type SummaryRow } from "./summary";
 
-// ($1 = ใบที่ปล่อยครั้งแรก jsonb, $2 = ชื่อผู้ส่งออก) คำสั่งเดียว = บันทึกครบทุกใบหรือไม่บันทึกเลย
-const INSERT_SQL = `INSERT INTO gl_receipt_export (kind, key, smt_batch, doc_date, hash, lines, dr, cr, file_name, exported_by)
-SELECT x.kind, x.key, x.smt_batch, x.doc_date, x.hash, x.lines, x.dr, x.cr, x.file_name, $2
-FROM jsonb_to_recordset($1::jsonb) AS x(kind text, key text, smt_batch text, doc_date date, hash text, lines jsonb, dr numeric, cr numeric, file_name text)`;
 const NONE = { error: "ไม่มีใบเสร็จรับเงินโอนในงวดนี้" };
-
-const BUILD_TIMEOUT_MS = 30_000;
-class BuildTimeout extends Error {}
-/** exceljs ค้างแทนการแจ้ง error ได้เมื่อ zip ภายในล้ม: หมดเวลา = throw ให้ ROLLBACK คืน lock และ connection ; ผลที่มาทีหลังถูกทิ้ง */
-function buildInTime<T>(work: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new BuildTimeout()), BUILD_TIMEOUT_MS);
-  });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
 
 /** "2026-12-01 14:05" เวลาไทย */
 const now = () => new Date().toLocaleString("sv-SE", { timeZone: "Asia/Bangkok" }).slice(0, 16);
@@ -93,7 +78,6 @@ export async function POST(request: Request) {
       return response;
     });
   } catch (e) {
-    if (e instanceof BuildTimeout) return Response.json({ error: "สร้างไฟล์ไม่เสร็จในเวลาที่กำหนด ครั้งนี้ยังไม่ได้บันทึกประวัติ กดส่งออกใหม่" }, { status: 503 });
     return receiptError(e);
   }
 }
