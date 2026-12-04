@@ -1,5 +1,6 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import { Sarabun } from "next/font/google";
 import { useSearchParams } from "next/navigation";
 import { Printer } from "lucide-react";
@@ -9,6 +10,7 @@ import {
 } from "@/app/api/fund/ar-dunning/dunning";
 import type { PrintPayload } from "@/app/api/fund/ar-dunning/letters/route";
 import { Notice, Skeleton, btn, useJson } from "../../_components/ui";
+import { fitLine } from "./fit-line";
 
 // หนังสือราชการ: ต้นแบบใช้ TH Sarabun PSK 16pt ซึ่งตัวเล็กกว่า Sarabun มาก จึงใช้ Sarabun 12.5pt ให้ตาเห็นเท่ากัน
 // (ข้อยกเว้นของ type scale ใน globals.css เพราะเป็นกระดาษ ไม่ใช่ UI)
@@ -21,6 +23,7 @@ type L = Data["letters"][number];
 /**
  * กระดาษเป็นสีสว่างเสมอ (ค่าเดียวกับ :root ใน globals.css) แม้หน้าจอเปิดธีมมืด ; ตอนพิมพ์ซ่อน sidebar/topbar แบบ ar-report
  * ตอนพิมพ์หนังสือใช้ขอบของ @page แทน padding ทุกหน้าที่ตารางไหลต่อจึงมีขอบเท่ากัน
+ * ตอนพิมพ์ตัวห่อเป็น block ธรรมดา (ไม่ใช้ flex/overflow:auto ที่ทำให้การตัดหน้าของ Chrome ไม่แน่นอน) และตัดหน้าหลังฉบับที่ไม่ใช่ฉบับสุดท้ายเท่านั้น กันหน้าท้ายว่าง
  * หน้าเดียว (ค้างราว 8 รายการ): ส่วนท้ายชิดล่างของหน้า ; เกินหน้า: ส่วนท้ายต่อจากเนื้อหาบนหน้าสุดท้าย (min-height หลายหน้าดันเกินไปอีกหน้าเพราะช่องว่างตอนตัดหน้า)
  */
 const css = (doc: Doc, env: { w: number; h: number }) => `
@@ -32,19 +35,36 @@ const css = (doc: Doc, env: { w: number; h: number }) => `
 .dun-paper th, .dun-paper td { border: 1px solid var(--foreground); padding: 0 6pt; }
 .dun-paper tr, .dun-keep { break-inside: avoid; }
 .dun-indent { text-indent: 2.5cm; }
+.dun-fit { display: block; white-space: nowrap; }
 @media print {
   @page { size: ${doc === "letter" ? "A4 portrait; margin: 15mm 20mm 10mm 30mm" : `${env.w}mm ${env.h}mm; margin: 0`}; }
   html, body { height: auto !important; background: #ffffff !important; }
   :has(> #main) > :not(#main), :has(> aside + div > #main) > aside { display: none !important; }
   :has(> #main), :has(> aside + div > #main) { display: block !important; height: auto !important; overflow: visible !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
   #main { overflow: visible !important; padding: 0 !important; }
-  .dun-stack { gap: 0 !important; }
-  .dun-paper { box-shadow: none; break-after: page; }
-  .dun-letter { width: auto; padding: 0; min-height: 270mm; }
+  .dun-wrap, .dun-stack { display: block !important; overflow: visible !important; }
+  .dun-paper { box-shadow: none; }
+  .dun-paper:not(:last-child) { break-after: page; }
+  .dun-letter { width: auto; padding: 0; min-height: 268mm; }
 }`;
 
 const img = (data: Data, kind: string) => (data.images.includes(kind) ? `/api/fund/ar-dunning/image?kind=${kind}` : null);
 const QR = { width: "2.6cm", height: "2.6cm", objectFit: "contain" } as const;
+
+/** บรรทัดเดียวเสมอ: ย่อตัวอักษรให้พอดีพื้นที่พิมพ์ (วัดใหม่เมื่อฟอนต์โหลดเสร็จและก่อนพิมพ์) */
+function FitLine({ children, style }: { children: string; style?: React.CSSProperties }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => fitLine(el);
+    fit();
+    void document.fonts.ready.then(fit);
+    window.addEventListener("beforeprint", fit);
+    return () => window.removeEventListener("beforeprint", fit);
+  }, [children]);
+  return <p ref={ref} className="dun-fit" style={style}>{children}</p>;
+}
 
 function Letter({ data, l }: { data: Data; l: L }) {
   const s = data.setting;
@@ -131,7 +151,7 @@ function Letter({ data, l }: { data: Data; l: L }) {
         </div>
         {[s.footer_note, s.slogan1, s.slogan2].some(Boolean) && (
           <div style={{ textAlign: "center", marginTop: "4pt", fontWeight: 700 }}>
-            {s.footer_note && <p style={{ fontStyle: "italic" }}>{thaiDigits(s.footer_note)}</p>}
+            {s.footer_note && <FitLine style={{ fontStyle: "italic" }}>{thaiDigits(s.footer_note)}</FitLine>}
             {s.slogan1 && <p>{thaiDigits(s.slogan1)}</p>}
             {s.slogan2 && <p>{thaiDigits(s.slogan2)}</p>}
           </div>
@@ -172,7 +192,7 @@ export function PrintLetters() {
   if (error || !data) return <Notice title="โหลดหนังสือไม่สำเร็จ" detail={error} />;
   const env = ENVELOPES[data.setting.envelope] ?? ENVELOPES.DL;
   return (
-    <div className={`flex flex-col gap-4 ${sarabun.className}`}>
+    <div className={`dun-wrap flex flex-col gap-4 ${sarabun.className}`}>
       <style>{css(doc, env)}</style>
       <div className="flex flex-wrap items-center gap-3 font-sans print:hidden">
         <Segmented
