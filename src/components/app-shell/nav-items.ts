@@ -154,6 +154,7 @@ export const navItems: NavItem[] = [
     step: 8,
     children: [
       { label: "ตัดลูกหนี้", href: "/fund/ar-settle", art: "settle", desc: "ตัดหนี้รายตัวด้วย STM หรือ REP อปท.", tags: ["STM", "REP"], keywords: "stm rep อปท ปิดส่วนต่าง" },
+      { label: "ตัดหนี้ประกันสังคม", href: "/fund/ar-sss", art: "settle", desc: "ตัดหนี้ประกันสังคมรายเดือนตามหนังสือจัดสรรของคู่สัญญาหลัก", tags: ["ประกันสังคม"], keywords: "sss ปกส รพ.พุทธ adjrw หนังสือจัดสรร" },
       { label: "ตัดหนี้เหมาจ่าย", href: "/fund/ar-capitation", art: "capitation", desc: "ตัดหนี้เหมาจ่ายสิ้นเดือนด้วยเงินโอนที่ลงรับ", tags: ["UC"] },
       { label: "บัตรประกันสุขภาพต่างด้าว", href: "/fund/fwf-card", art: "passport", desc: "ทะเบียนบัตร เงินรับล่วงหน้า และตัดหนี้สิ้นเดือน", tags: ["ต่างด้าว"] },
       { label: "ทะเบียนรายที่พัก", href: "/fund/ar-cases", art: "held", desc: "หนี้ที่ระบบพักไว้ ผู้รับผิดชอบ และผลตรวจ", tags: ["สมุดลูกหนี้"], teams: true },
