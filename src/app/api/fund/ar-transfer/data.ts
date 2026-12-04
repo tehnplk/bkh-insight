@@ -274,10 +274,11 @@ WHERE clear_code = ANY($1::text[]) AND clear_short_code = $4 AND month >= $2::da
 /**
  * บัญชีตอนลงรับหลังปรับเงินเหมาจ่ายติดลบ (การเงิน 3 ธ.ค. 2569 ข้อ 14): ยอดติดลบเข้า clear_code ที่ตัดหนี้เหมาจ่ายเดือนของใบเสร็จหรือเดือนก่อนในปีงบเดียวกันแล้ว
  * = CAP_LATE_ACCOUNT ไม่ลด pool ของรอบที่ตัดไปแล้ว ; เฉพาะ pool ที่ชุดตัดใช้ส่วนต่าง CAP_LATE_ACCOUNT (.214) เพราะการเงินตอบเฉพาะบัญชีนี้ ; ยอดบวกและบัญชีอื่นคงเดิม
+ * เงิน OP ANYWHERE (isAnywhere) เข้า .214 เหมือนกันแต่เป็น pool แยกที่ไม่ลงส่วนต่างอัตโนมัติ ยอดติดลบจึงคงบัญชีเดิมให้ลด pool ของตัวเอง
  * เรียกใต้ lock ของ ar_ledger เดียวกับการยืนยันตัดเหมาจ่าย
  */
-export async function capLateAccounts<T extends { account_code: string | null; amount: string | number }>(tx: InsightTx, rows: T[], receiptDate: string): Promise<(string | null)[]> {
-  const neg = (r: T) => r.account_code !== null && Number(r.amount) < 0;
+export async function capLateAccounts<T extends { account_code: string | null; amount: string | number; smt_key: string | null; ref_doc_no: string | null }>(tx: InsightTx, rows: T[], receiptDate: string): Promise<(string | null)[]> {
+  const neg = (r: T) => r.account_code !== null && Number(r.amount) < 0 && !isAnywhere(r);
   const codes = [...new Set(rows.filter(neg).map((r) => r.account_code!))];
   if (!codes.length) return rows.map((r) => r.account_code);
   const cut = new Set((await tx<{ clear_code: string }>(CAP_CUT_SQL, [codes, fyStartOf(receiptDate.slice(0, 7)), receiptDate, CAP_LATE_ACCOUNT.code])).map((r) => r.clear_code));

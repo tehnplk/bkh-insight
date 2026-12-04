@@ -428,6 +428,13 @@ test("เงินเหมาจ่ายติดลบ (ข้อ 14): ใบ
     if (amount.startsWith("-")) assert.deepEqual(q[1], [[C], "2026-10-01", receipt_date, L]);
     else assert.equal(q, undefined); // ยอดบวกไม่ถาม
   }
+  // เงิน OP ANYWHERE ติดลบ: pool แยก ไม่ไป .229 แม้มีชุดเหมาจ่ายที่ใช้ .229 แล้ว
+  db.cuts = [cut("2026-11-01")];
+  db.pending = [{ id: "1", smt_key: "UC|2026-10-20|1|OP ANYWHERE 6910|x|4301020105.214", ref_doc_no: "OP ANYWHERE 6910", fund_key: null, fund_name: null, account_code: C, amount: "-50.00", transfer_date: "2026-10-20", edited: true }];
+  globalThis.log = [];
+  assert.equal((await POST(req({ action: "receive", id: 1, n: 1, amount: -50, receipt_no: "1/1", receipt_date: "2026-11-28" }))).status, 200);
+  const [, params] = globalThis.log.find(([sql]) => sql.startsWith("UPDATE ar_transfer t SET receipt_no"));
+  assert.deepEqual(JSON.parse(params[0]), [{ id: "1", account_code: C }]);
 });
 
 test("นำกลับมา: จากรอออกใบเสร็จและจากแถวที่เคยรับแล้ว ล้างการยกเลิกและใบเสร็จทุกช่อง เก็บของเดิมครบ ไม่แตะคีย์/บัญชี/ยอด/ผู้แก้ ; lock ก่อนแถว", async () => {
