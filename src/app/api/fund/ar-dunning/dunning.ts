@@ -8,8 +8,8 @@ export const DUNNING_ACCOUNTS = ["1102050102.106", "1102050102.107"] as const;
 
 export type Bank = { bank: string; account_no: string; account_name: string };
 export type Setting = {
-  doc_prefix: string; org_address: string; postcode: string; phone: string; fax: string; issuer_unit: string; banks: Bank[];
-  signer_name: string; signer_position: string; slogan1: string; slogan2: string; body_intro: string; body_closing: string;
+  doc_prefix: string; org_name: string; org_address: string; postcode: string; phone: string; fax: string; issuer_unit: string; banks: Bank[];
+  signer_name: string; signer_position: string; slogan1: string; slogan2: string; body_closing: string; line_caption: string; footer_note: string;
   wait_days: number; interval_months: number; max_rounds: number; envelope: Envelope;
 };
 export const ENVELOPES = { DL: { label: "DL 110 × 220 มม.", w: 220, h: 110 }, C5: { label: "C5 162 × 229 มม.", w: 229, h: 162 } } as const;
@@ -154,6 +154,45 @@ export function thaiLongDate(iso: string | null | undefined) {
 /** เงินบาท 2 ตำแหน่งเป็นเลขไทย "๑,๒๓๔.๕๐" */
 export const thaiBaht = (n: Num) =>
   thaiDigits(Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+/** วันที่บนหนังสือ: เดือนเต็ม + ปี พ.ศ. ไม่มีวัน (งานบริหารเติมวันเองตอนออกเลข) */
+export const thaiMonthYear = (iso: string) => thaiLongDate(iso).replace(/^\S+ /, "");
+
+export const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+/** มุมขวาบนของหนังสือ/ผู้ส่งบนซอง: ชื่อโรงพยาบาล แล้วที่อยู่ทีละบรรทัด รหัสไปรษณีย์ต่อท้ายบรรทัดสุดท้าย (เว้นสองช่อง) */
+export function orgLines(s: Pick<Setting, "org_name" | "org_address" | "postcode">) {
+  const out = [s.org_name.trim(), ...lines(s.org_address)].filter(Boolean);
+  if (s.postcode.trim()) out.push(`${out.pop() ?? ""}\u00a0\u00a0${s.postcode.trim()}`.trim());
+  return out.map(thaiDigits);
+}
+
+type LetterLine = { patient_type: PatientType; ref_date: string; service_date: string | null; balance: Num };
+/** วันที่ของรายการ: OP วันรับบริการ, IP วัน admit – วันจำหน่าย */
+export const itemDate = (i: LetterLine) =>
+  i.patient_type === "IP" ? `${thaiLongDate(i.service_date) || "–"} – ${thaiLongDate(i.ref_date)}` : thaiLongDate(i.service_date ?? i.ref_date);
+/**
+ * ย่อหน้าแรก: ค้างรายการเดียวเป็นร้อยแก้ว (วันที่และยอดในประโยค) ; หลายรายการลงท้าย "ตามรายการดังนี้" แล้วตาราง (table = true)
+ * IP รายการเดียวใช้วัน admit (ไม่มีใช้วันจำหน่าย)
+ */
+export function letterIntro(items: LetterLine[], orgName: string) {
+  const head = `ตามที่ท่าน ได้เข้ารับการรักษาที่${orgName.trim() || "โรงพยาบาล"}`;
+  if (items.length !== 1) return { text: `${head} และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล ตามรายการดังนี้`, table: true };
+  const i = items[0];
+  return {
+    text: `${head} เมื่อวันที่ ${thaiLongDate(i.service_date ?? i.ref_date)} และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล เป็นจำนวนเงิน ${thaiBaht(i.balance)} บาท`,
+    table: false,
+  };
+}
+/** แทน {หน่วยงาน} {โรงพยาบาล} ในข้อความตั้งค่า แล้วเป็นเลขไทย ; ช่องว่างซ้อนจากค่าว่างยุบเหลือช่องเดียว */
+export const fillText = (text: string, s: Pick<Setting, "issuer_unit" | "org_name">) =>
+  thaiDigits(text.replaceAll("{หน่วยงาน}", s.issuer_unit.trim()).replaceAll("{โรงพยาบาล}", s.org_name.trim()).replace(/ {2,}/g, " ").trim());
+/** บล็อกบัญชีธนาคาร 2 บรรทัดต่อบัญชี ; ไม่มี QR Line ตัดวลีแนบหลักฐานทาง line */
+export function bankLines(b: Bank, hasLine: boolean): [string, string] {
+  const bank = b.bank.startsWith("ธนาคาร") ? b.bank : `ธนาคาร${b.bank}`;
+  return [
+    `*** หรือโอนเข้าบัญชี\u00a0\u00a0${bank} ชื่อบัญชี ${b.account_name}`,
+    `เลขบัญชี\u00a0\u00a0${thaiDigits(b.account_no)}${hasLine ? " และแนบหลักฐานโอนเงินที่ line ด้านล่าง" : ""} ***`,
+  ];
+}
 
 type Address = { addrpart: string | null; addr_soi: string | null; moopart: string | null; road: string | null; po_code: string | null; area: string | null };
 const clean = (v: string | null | undefined) => (v ?? "").trim();
@@ -176,8 +215,8 @@ const text = (v: unknown, max: number) => (typeof v === "string" && v.length <= 
 const int = (v: unknown, min: number, max: number) => (Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? (v as number) : null);
 
 const TEXT_FIELDS = {
-  doc_prefix: 60, org_address: 500, postcode: 10, phone: 60, fax: 60, issuer_unit: 200, signer_name: 120, signer_position: 300,
-  slogan1: 200, slogan2: 200, body_intro: 2000, body_closing: 2000,
+  doc_prefix: 60, org_name: 200, org_address: 500, postcode: 10, phone: 60, fax: 60, issuer_unit: 200, signer_name: 120, signer_position: 300,
+  slogan1: 200, slogan2: 200, body_closing: 2000, line_caption: 200, footer_note: 300,
 } as const;
 
 /** ค่าตั้งค่าทั้งก้อนจากหน้าตั้งค่า */

@@ -5,8 +5,8 @@ import { parseSetting } from "../dunning";
 export type SettingsPayload = { setting: SettingRow; images: string[]; can_configure: boolean };
 
 const UPDATE_SQL = `UPDATE ar_dunning_setting SET doc_prefix = $1, org_address = $2, postcode = $3, phone = $4, fax = $5, issuer_unit = $6, banks = $7,
-  signer_name = $8, signer_position = $9, slogan1 = $10, slogan2 = $11, body_intro = $12, body_closing = $13,
-  wait_days = $14, interval_months = $15, max_rounds = $16, envelope = $17, updated_by = $18, updated_at = now()
+  signer_name = $8, signer_position = $9, slogan1 = $10, slogan2 = $11, body_closing = $12, line_caption = $13, footer_note = $14,
+  wait_days = $15, interval_months = $16, max_rounds = $17, envelope = $18, org_name = $19, updated_by = $20, updated_at = now()
 WHERE id = 1`;
 
 export async function GET() {
@@ -26,7 +26,7 @@ export async function PUT(request: Request) {
   const s = body.value;
   await insightExecute(UPDATE_SQL, [
     s.doc_prefix, s.org_address, s.postcode, s.phone, s.fax, s.issuer_unit, JSON.stringify(s.banks), s.signer_name, s.signer_position,
-    s.slogan1, s.slogan2, s.body_intro, s.body_closing, s.wait_days, s.interval_months, s.max_rounds, s.envelope, user.name,
+    s.slogan1, s.slogan2, s.body_closing, s.line_caption, s.footer_note, s.wait_days, s.interval_months, s.max_rounds, s.envelope, s.org_name, user.name,
   ]);
   return Response.json({ ok: true });
 }

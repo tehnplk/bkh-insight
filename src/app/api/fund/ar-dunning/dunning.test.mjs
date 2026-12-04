@@ -1,7 +1,10 @@
 // รัน: node --test src/app/api/fund/ar-dunning/dunning.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMonths, debtState, envelopeAddress, groupPatients, imageMime, keyOf, parseAgency, parseIssue, parseSetting, planLetters, thaiBaht, thaiDigits, thaiLongDate } from "./dunning.ts";
+import {
+  addMonths, bankLines, debtState, envelopeAddress, fillText, groupPatients, imageMime, keyOf, letterIntro, orgLines, parseAgency, parseIssue, parseSetting, planLetters,
+  thaiBaht, thaiDigits, thaiLongDate, thaiMonthYear,
+} from "./dunning.ts";
 
 const RULES = { wait_days: 30, interval_months: 1, max_rounds: 3 };
 const debt = (ref, o = {}) => ({
@@ -87,14 +90,15 @@ test("เลขไทยและวันที่ พ.ศ. เต็ม", () =
 
 test("ตรวจ body", () => {
   const base = {
-    doc_prefix: "ที่ พล 0333.309/", org_address: "โรงพยาบาล", postcode: "65110", phone: "", fax: "", issuer_unit: "", signer_name: "", signer_position: "",
-    slogan1: "", slogan2: "", body_intro: "x", body_closing: "y", banks: [{ bank: "กรุงไทย", account_no: "1", account_name: "รพ." }, { bank: "", account_no: "", account_name: "" }],
+    doc_prefix: "ที่ พล 0333.309/", org_name: "โรงพยาบาลตัวอย่าง", org_address: "ถนนตัวอย่าง", postcode: "65110", phone: "", fax: "", issuer_unit: "", signer_name: "", signer_position: "",
+    slogan1: "", slogan2: "", body_closing: "y", line_caption: "Add Line", footer_note: "", banks: [{ bank: "กรุงไทย", account_no: "1", account_name: "รพ." }, { bank: "", account_no: "", account_name: "" }],
     wait_days: 30, interval_months: 1, max_rounds: 3, envelope: "DL",
   };
   const ok = parseSetting(base);
   assert.equal(ok.ok, true);
   assert.equal(ok.value.banks.length, 1);
   assert.equal(parseSetting({ ...base, wait_days: -1 }).ok, false);
+  assert.equal(parseSetting({ ...base, footer_note: undefined }).ok, false);
   assert.equal(parseSetting({ ...base, envelope: "A4" }).ok, false);
   assert.equal(parseIssue({ hns: [] }).ok, false);
   assert.deepEqual(parseIssue({ hns: ["1", "1"] }), { ok: true, value: ["1"] });
@@ -106,4 +110,31 @@ test("ตรวจ body", () => {
   assert.equal(imageMime(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
   assert.equal(imageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
   assert.equal(imageMime(new TextEncoder().encode("<svg")), null);
+});
+
+test("ข้อความบนหนังสือ: วันที่ไม่มีวัน, ร้อยแก้ว/ตาราง, ตัวแทน, บัญชี, หัวขวา", () => {
+  assert.equal(thaiMonthYear("2026-12-03"), "ธันวาคม ๒๕๖๙");
+  const op = { patient_type: "OP", ref_date: "2026-10-05", service_date: "2026-10-05", balance: "1234.5" };
+  assert.deepEqual(letterIntro([op], "โรงพยาบาลตัวอย่าง"), {
+    text: "ตามที่ท่าน ได้เข้ารับการรักษาที่โรงพยาบาลตัวอย่าง เมื่อวันที่ ๕ ตุลาคม ๒๕๖๙ และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล เป็นจำนวนเงิน ๑,๒๓๔.๕๐ บาท",
+    table: false,
+  });
+  // IP รายการเดียวใช้วัน admit
+  assert.match(letterIntro([{ ...op, patient_type: "IP", service_date: "2026-10-01", ref_date: "2026-10-04" }], "").text, /ที่โรงพยาบาล เมื่อวันที่ ๑ ตุลาคม/);
+  const many = letterIntro([op, op], "โรงพยาบาลตัวอย่าง");
+  assert.equal(many.table, true);
+  assert.equal(many.text, "ตามที่ท่าน ได้เข้ารับการรักษาที่โรงพยาบาลตัวอย่าง และมีค่ารักษาพยาบาลค้างชำระกับทางโรงพยาบาล ตามรายการดังนี้");
+
+  assert.equal(fillText("กรุณาติดต่อ {หน่วยงาน} {โรงพยาบาล} โทร 055", { issuer_unit: "งานการเงิน", org_name: "โรงพยาบาลตัวอย่าง" }), "กรุณาติดต่อ งานการเงิน โรงพยาบาลตัวอย่าง โทร ๐๕๕");
+  assert.equal(fillText("ติดต่อ {หน่วยงาน} {โรงพยาบาล} ทราบ", { issuer_unit: "", org_name: "รพ." }), "ติดต่อ รพ. ทราบ");
+
+  const b = { bank: "กรุงไทย", account_no: "123-4", account_name: "เงินบำรุง" };
+  assert.deepEqual(bankLines(b, true), ["*** หรือโอนเข้าบัญชี\u00a0\u00a0ธนาคารกรุงไทย ชื่อบัญชี เงินบำรุง", "เลขบัญชี\u00a0\u00a0๑๒๓-๔ และแนบหลักฐานโอนเงินที่ line ด้านล่าง ***"]);
+  assert.equal(bankLines({ ...b, bank: "ธนาคารออมสิน" }, false)[0].includes("ธนาคารธนาคาร"), false);
+  assert.equal(bankLines(b, false)[1], "เลขบัญชี\u00a0\u00a0๑๒๓-๔ ***");
+
+  assert.deepEqual(orgLines({ org_name: "โรงพยาบาลตัวอย่าง", org_address: "ถนนตัวอย่าง 1\n ตำบลตัวอย่าง \n", postcode: "65110" }), [
+    "โรงพยาบาลตัวอย่าง", "ถนนตัวอย่าง ๑", "ตำบลตัวอย่าง\u00a0\u00a0๖๕๑๑๐",
+  ]);
+  assert.deepEqual(orgLines({ org_name: "", org_address: "", postcode: "" }), []);
 });

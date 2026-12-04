@@ -34,8 +34,8 @@ ORDER BY i.patient_type, i.ref, i.round_no DESC`;
 const AGENCY_SQL = `SELECT DISTINCT ON (patient_type, ref) patient_type, ref, status, status_date::text AS status_date, note, created_by
 FROM ar_agency_status_log
 ORDER BY patient_type, ref, id DESC`;
-const SETTING_SQL = `SELECT doc_prefix, org_address, postcode, phone, fax, issuer_unit, banks, signer_name, signer_position, slogan1, slogan2,
-  body_intro, body_closing, wait_days, interval_months, max_rounds, envelope, updated_by, to_char(updated_at, 'YYYY-MM-DD HH24:MI') AS updated_at
+const SETTING_SQL = `SELECT doc_prefix, org_name, org_address, postcode, phone, fax, issuer_unit, banks, signer_name, signer_position, slogan1, slogan2,
+  body_closing, line_caption, footer_note, wait_days, interval_months, max_rounds, envelope, updated_by, to_char(updated_at, 'YYYY-MM-DD HH24:MI') AS updated_at
 FROM ar_dunning_setting WHERE id = 1`;
 
 export type SettingRow = Setting & { updated_by: string | null; updated_at: string | null };

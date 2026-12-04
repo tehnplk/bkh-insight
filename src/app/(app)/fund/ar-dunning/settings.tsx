@@ -87,7 +87,8 @@ function SettingsForm({ data }: { data: SettingsPayload }) {
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="คำนำหน้าเลขที่หนังสือ (ส่วนหลัง / เว้นว่างให้งานบริหารออกเลข)"><input {...text("doc_prefix")} maxLength={60} className={FIELD} /></Field>
           <Field label="หน่วยงานที่ออก"><input {...text("issuer_unit")} maxLength={200} className={FIELD} /></Field>
-          <Field label="ที่อยู่โรงพยาบาล (หลายบรรทัด)" wide><textarea {...text("org_address")} rows={3} maxLength={500} className={AREA} /></Field>
+          <Field label="ชื่อโรงพยาบาล"><input {...text("org_name")} maxLength={200} className={FIELD} /></Field>
+          <Field label="ที่อยู่ (2 บรรทัด รหัสไปรษณีย์ต่อท้ายให้เอง)" wide><textarea {...text("org_address")} rows={2} maxLength={500} className={AREA} /></Field>
           <Field label="รหัสไปรษณีย์"><input {...text("postcode")} maxLength={10} inputMode="numeric" className={FIELD} /></Field>
           <Field label="โทรศัพท์"><input {...text("phone")} maxLength={60} className={FIELD} /></Field>
           <Field label="โทรสาร"><input {...text("fax")} maxLength={60} className={FIELD} /></Field>
@@ -102,8 +103,9 @@ function SettingsForm({ data }: { data: SettingsPayload }) {
       <section className="flex flex-col gap-3">
         <h2 className="text-title">ข้อความ</h2>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="ย่อหน้าก่อนรายการค้างชำระ" wide><textarea {...text("body_intro")} rows={3} maxLength={2000} className={AREA} /></Field>
-          <Field label="ย่อหน้าปิดท้าย" wide><textarea {...text("body_closing")} rows={3} maxLength={2000} className={AREA} /></Field>
+          <Field label="ย่อหน้าที่สอง ({หน่วยงาน} {โรงพยาบาล} แทนด้วยค่าที่ตั้งไว้)" wide><textarea {...text("body_closing")} rows={3} maxLength={2000} className={AREA} /></Field>
+          <Field label="ข้อความเหนือ QR Line"><input {...text("line_caption")} maxLength={200} className={FIELD} /></Field>
+          <Field label="หมายเหตุท้ายหนังสือ"><input {...text("footer_note")} maxLength={300} className={FIELD} /></Field>
           <Field label="ผู้ลงนาม"><input {...text("signer_name")} maxLength={120} className={FIELD} /></Field>
           <Field label="ตำแหน่ง (หลายบรรทัด)"><textarea {...text("signer_position")} rows={2} maxLength={300} className={AREA} /></Field>
           <Field label="คำขวัญ 1"><input {...text("slogan1")} maxLength={200} className={FIELD} /></Field>
@@ -115,7 +117,7 @@ function SettingsForm({ data }: { data: SettingsPayload }) {
         <h2 className="text-title">บัญชีธนาคาร</h2>
         {s.banks.map((b, i) => (
           <div key={i} className="grid gap-3 sm:grid-cols-[1fr_1fr_1.5fr_auto] sm:items-end">
-            <Field label="ธนาคาร/สาขา"><input value={b.bank} disabled={!editable} maxLength={120} onChange={(e) => setBank(i, { bank: e.target.value })} className={FIELD} /></Field>
+            <Field label="ธนาคาร"><input value={b.bank} disabled={!editable} maxLength={120} onChange={(e) => setBank(i, { bank: e.target.value })} className={FIELD} /></Field>
             <Field label="เลขที่บัญชี"><input value={b.account_no} disabled={!editable} maxLength={30} onChange={(e) => setBank(i, { account_no: e.target.value })} className={FIELD} /></Field>
             <Field label="ชื่อบัญชี"><input value={b.account_name} disabled={!editable} maxLength={200} onChange={(e) => setBank(i, { account_name: e.target.value })} className={FIELD} /></Field>
             {editable && <button type="button" onClick={() => setS({ ...s, banks: s.banks.filter((_, j) => j !== i) })} className={btn}>ลบ</button>}

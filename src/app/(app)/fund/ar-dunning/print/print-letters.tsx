@@ -4,127 +4,139 @@ import { Sarabun } from "next/font/google";
 import { useSearchParams } from "next/navigation";
 import { Printer } from "lucide-react";
 import { Segmented } from "@/app/(app)/quality/pending/segmented";
-import { ENVELOPES, envelopeAddress, printUrl, thaiBaht, thaiDigits, thaiLongDate } from "@/app/api/fund/ar-dunning/dunning";
+import {
+  ENVELOPES, bankLines, envelopeAddress, fillText, itemDate, letterIntro, lines, orgLines, printUrl, thaiBaht, thaiDigits, thaiMonthYear,
+} from "@/app/api/fund/ar-dunning/dunning";
 import type { PrintPayload } from "@/app/api/fund/ar-dunning/letters/route";
 import { Notice, Skeleton, btn, useJson } from "../../_components/ui";
 
-// หนังสือราชการตามระเบียบงานสารบรรณ: TH Sarabun 16pt (ข้อยกเว้นของ type scale ใน globals.css เพราะเป็นกระดาษ ไม่ใช่ UI)
-const sarabun = Sarabun({ subsets: ["thai", "latin"], weight: ["400", "700"] });
+// หนังสือราชการ: ต้นแบบใช้ TH Sarabun PSK 16pt ซึ่งตัวเล็กกว่า Sarabun มาก จึงใช้ Sarabun 12.5pt ให้ตาเห็นเท่ากัน
+// (ข้อยกเว้นของ type scale ใน globals.css เพราะเป็นกระดาษ ไม่ใช่ UI)
+const sarabun = Sarabun({ subsets: ["thai", "latin"], weight: ["400", "700"], style: ["normal", "italic"] });
 
 type Doc = "letter" | "envelope";
 type Data = PrintPayload;
 type L = Data["letters"][number];
 
-/** กระดาษเป็นสีสว่างเสมอ (ค่าเดียวกับ :root ใน globals.css) แม้หน้าจอเปิดธีมมืด ; ตอนพิมพ์ซ่อน sidebar/topbar แบบ ar-report */
+/**
+ * กระดาษเป็นสีสว่างเสมอ (ค่าเดียวกับ :root ใน globals.css) แม้หน้าจอเปิดธีมมืด ; ตอนพิมพ์ซ่อน sidebar/topbar แบบ ar-report
+ * ตอนพิมพ์หนังสือใช้ขอบของ @page แทน padding ทุกหน้าที่ตารางไหลต่อจึงมีขอบเท่ากัน
+ * หน้าเดียว (ค้างราว 8 รายการ): ส่วนท้ายชิดล่างของหน้า ; เกินหน้า: ส่วนท้ายต่อจากเนื้อหาบนหน้าสุดท้าย (min-height หลายหน้าดันเกินไปอีกหน้าเพราะช่องว่างตอนตัดหน้า)
+ */
 const css = (doc: Doc, env: { w: number; h: number }) => `
 .dun-paper { color-scheme: light; --surface: #ffffff; --foreground: #18201b; --line: #c9cfc6; --muted: #5c665f;
-  background: var(--surface); color: var(--foreground); font-size: 16pt; line-height: 1.35; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
-.dun-letter { width: 210mm; min-height: 297mm; padding: 15mm 20mm 12mm 30mm; display: flex; flex-direction: column; }
+  background: var(--surface); color: var(--foreground); font-size: 12.5pt; line-height: 1.3; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+.dun-letter { width: 210mm; min-height: 297mm; padding: 15mm 20mm 10mm 30mm; display: flex; flex-direction: column; }
 .dun-env { width: ${env.w}mm; height: ${env.h}mm; padding: 10mm 14mm; position: relative; }
-.dun-paper table { border-collapse: collapse; width: 100%; }
+.dun-paper table { border-collapse: collapse; width: 100%; line-height: 1.25; }
 .dun-paper th, .dun-paper td { border: 1px solid var(--foreground); padding: 0 6pt; }
+.dun-paper tr, .dun-keep { break-inside: avoid; }
 .dun-indent { text-indent: 2.5cm; }
 @media print {
-  @page { size: ${doc === "letter" ? "A4 portrait" : `${env.w}mm ${env.h}mm`}; margin: 0; }
+  @page { size: ${doc === "letter" ? "A4 portrait; margin: 15mm 20mm 10mm 30mm" : `${env.w}mm ${env.h}mm; margin: 0`}; }
   html, body { height: auto !important; background: #ffffff !important; }
   :has(> #main) > :not(#main), :has(> aside + div > #main) > aside { display: none !important; }
   :has(> #main), :has(> aside + div > #main) { display: block !important; height: auto !important; overflow: visible !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
   #main { overflow: visible !important; padding: 0 !important; }
   .dun-stack { gap: 0 !important; }
   .dun-paper { box-shadow: none; break-after: page; }
+  .dun-letter { width: auto; padding: 0; min-height: 270mm; }
 }`;
 
-const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 const img = (data: Data, kind: string) => (data.images.includes(kind) ? `/api/fund/ar-dunning/image?kind=${kind}` : null);
+const QR = { width: "2.6cm", height: "2.6cm", objectFit: "contain" } as const;
 
 function Letter({ data, l }: { data: Data; l: L }) {
   const s = data.setting;
-  const addr = lines(s.org_address);
   const logo = img(data, "logo"), sign = img(data, "signature"), qrPay = img(data, "qr_pay"), qrLine = img(data, "qr_line");
+  const intro = letterIntro(l.items, s.org_name);
   return (
     <section className="dun-paper dun-letter">
-      <div className="grid grid-cols-[1fr_auto_1fr] items-end">
+      <div style={{ textAlign: "center" }}>
+        {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+        {logo ? <img src={logo} alt="" style={{ height: "3cm", display: "inline-block" }} /> : <div style={{ height: "3cm" }} />}
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1cm" }}>
         <p>{thaiDigits(s.doc_prefix)}</p>
-        {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-        {logo ? <img src={logo} alt="" style={{ height: "3cm" }} /> : <span style={{ width: "3cm" }} />}
-        <p className="justify-self-end" style={{ paddingLeft: "1cm" }}>
-          {addr.map((a, i) => (
-            <span key={i} className="block">{thaiDigits(i === addr.length - 1 && s.postcode ? `${a} ${s.postcode}` : a)}</span>
-          ))}
-        </p>
-      </div>
-      <p style={{ marginLeft: "50%", marginTop: "6pt" }}>{thaiLongDate(l.issued_on)}</p>
-      <p style={{ marginTop: "6pt" }}>เรื่อง&nbsp;&nbsp;ติดตามค่ารักษาพยาบาลค้างชำระ ครั้งที่ {thaiDigits(l.round_no)}</p>
-      <p style={{ marginTop: "6pt" }}>เรียน&nbsp;&nbsp;{l.name ?? "ผู้ป่วย"} (HN {thaiDigits(l.hn)})</p>
-      <p className="dun-indent" style={{ marginTop: "6pt" }}>{s.body_intro}</p>
-      <table style={{ marginTop: "6pt" }}>
-        <thead>
-          <tr>
-            <th>ลำดับ</th>
-            <th>วันที่รับบริการ</th>
-            <th>ประเภท</th>
-            <th style={{ textAlign: "right" }}>ยอดค้างชำระ (บาท)</th>
-          </tr>
-        </thead>
-        <tbody>
-          {l.items.map((i, n) => (
-            <tr key={`${i.patient_type}|${i.ref}`}>
-              <td style={{ textAlign: "center" }}>{thaiDigits(n + 1)}</td>
-              <td>{i.patient_type === "IP" ? `${thaiLongDate(i.service_date) || "–"} – ${thaiLongDate(i.ref_date)}` : thaiLongDate(i.service_date ?? i.ref_date)}</td>
-              <td>{i.patient_type === "IP" ? "ผู้ป่วยใน" : "ผู้ป่วยนอก"}</td>
-              <td style={{ textAlign: "right" }}>{thaiBaht(i.balance)}</td>
-            </tr>
-          ))}
-          <tr>
-            <td colSpan={3} style={{ textAlign: "right", fontWeight: 700 }}>รวมทั้งสิ้น</td>
-            <td style={{ textAlign: "right", fontWeight: 700 }}>{thaiBaht(l.total)}</td>
-          </tr>
-        </tbody>
-      </table>
-      {s.banks.length > 0 && (
-        <div style={{ marginTop: "6pt" }}>
-          {s.banks.map((b, i) => (
-            <p key={i} className="dun-indent">ชำระผ่าน{b.bank} เลขที่บัญชี {thaiDigits(b.account_no)} ชื่อบัญชี {b.account_name}</p>
-          ))}
-        </div>
-      )}
-      <p className="dun-indent" style={{ marginTop: "6pt" }}>{s.body_closing}</p>
-      <div style={{ marginLeft: "45%", marginTop: "12pt", textAlign: "center" }}>
-        <p>ขอแสดงความนับถือ</p>
-        {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-        {sign ? <img src={sign} alt="" style={{ height: "1.6cm", margin: "2pt auto" }} /> : <div style={{ height: "1.8cm" }} />}
-        {s.signer_name && <p>({s.signer_name})</p>}
-        {lines(s.signer_position).map((p, i) => <p key={i}>{thaiDigits(p)}</p>)}
-      </div>
-      <div className="flex items-end justify-between gap-4" style={{ marginTop: "auto", paddingTop: "12pt" }}>
         <div>
-          {s.issuer_unit && <p>{s.issuer_unit}</p>}
-          {s.phone && <p>โทร. {thaiDigits(s.phone)}</p>}
-          {s.fax && <p>โทรสาร {thaiDigits(s.fax)}</p>}
-        </div>
-        <div className="flex gap-3" style={{ textAlign: "center", fontSize: "12pt" }}>
-          {qrPay && (
-            <figure>
-              {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-              <img src={qrPay} alt="" style={{ width: "2.6cm", height: "2.6cm", objectFit: "contain" }} />
-              <figcaption>ชำระเงิน</figcaption>
-            </figure>
-          )}
-          {qrLine && (
-            <figure>
-              {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
-              <img src={qrLine} alt="" style={{ width: "2.6cm", height: "2.6cm", objectFit: "contain" }} />
-              <figcaption>Line</figcaption>
-            </figure>
-          )}
+          {orgLines(s).map((a, i) => <p key={i}>{a}</p>)}
         </div>
       </div>
-      {(s.slogan1 || s.slogan2) && (
-        <div style={{ textAlign: "center", marginTop: "6pt", fontWeight: 700 }}>
-          {s.slogan1 && <p>{thaiDigits(s.slogan1)}</p>}
-          {s.slogan2 && <p>{thaiDigits(s.slogan2)}</p>}
-        </div>
+      {/* ไม่มีวัน: งานบริหารเติมวันหน้าเดือนตอนออกเลข */}
+      <p style={{ marginLeft: "45%", marginTop: "4pt", paddingLeft: "1.5cm" }}>{thaiMonthYear(l.issued_on)}</p>
+      <p style={{ marginTop: "4pt" }}>เรื่อง&nbsp;&nbsp;ติดตามค่ารักษาพยาบาลค้างชำระ&nbsp;&nbsp;&nbsp;ครั้งที่ {thaiDigits(l.round_no)}</p>
+      <p style={{ marginTop: "4pt" }}>เรียน&nbsp;&nbsp;{l.name ?? "ผู้ป่วย"}</p>
+      <p className="dun-indent" style={{ marginTop: "4pt" }}>{intro.text}</p>
+      {intro.table && (
+        <table style={{ marginTop: "4pt" }}>
+          <thead>
+            <tr>
+              <th>ลำดับ</th>
+              <th>วันที่รับบริการ</th>
+              <th>ประเภท</th>
+              <th style={{ textAlign: "right" }}>ยอดค้างชำระ (บาท)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {l.items.map((i, n) => (
+              <tr key={`${i.patient_type}|${i.ref}`}>
+                <td style={{ textAlign: "center" }}>{thaiDigits(n + 1)}</td>
+                <td>{itemDate(i)}</td>
+                <td>{i.patient_type === "IP" ? "ผู้ป่วยใน" : "ผู้ป่วยนอก"}</td>
+                <td style={{ textAlign: "right" }}>{thaiBaht(i.balance)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={3} style={{ textAlign: "right", fontWeight: 700 }}>รวมทั้งสิ้น</td>
+              <td style={{ textAlign: "right", fontWeight: 700 }}>{thaiBaht(l.total)}</td>
+            </tr>
+          </tbody>
+        </table>
       )}
+      <div className="dun-keep">
+        <p className="dun-indent" style={{ marginTop: "4pt" }}>{fillText(s.body_closing, s)}</p>
+        {s.banks.length > 0 && (
+          <div style={{ marginTop: "4pt", textAlign: "center", fontWeight: 700 }}>
+            {s.banks.flatMap((b, i) => bankLines(b, !!qrLine).map((x, j) => <p key={`${i}-${j}`}>{x}</p>))}
+          </div>
+        )}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", alignItems: "start", marginTop: "8pt" }}>
+          <div>
+            {qrLine && (
+              <>
+                <p>{thaiDigits(s.line_caption)}</p>
+                {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+                <img src={qrLine} alt="" style={QR} />
+              </>
+            )}
+          </div>
+          <div style={{ textAlign: "center" }}>
+            <p>ขอแสดงความนับถือ</p>
+            {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+            {sign ? <img src={sign} alt="" style={{ height: "1.4cm", margin: "2pt auto" }} /> : <div style={{ height: "1.6cm" }} />}
+            {s.signer_name && <p>({s.signer_name})</p>}
+            {lines(s.signer_position).map((p, i) => <p key={i}>{thaiDigits(p)}</p>)}
+          </div>
+        </div>
+      </div>
+      <div className="dun-keep" style={{ marginTop: "auto", paddingTop: "6pt" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "1cm" }}>
+          <div>
+            {s.issuer_unit && <p>{s.issuer_unit}</p>}
+            {s.phone && <p>โทร. {thaiDigits(s.phone)}</p>}
+            {s.fax && <p>โทรสาร {thaiDigits(s.fax)}</p>}
+          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element -- รูปจาก API ที่ต้อง login */}
+          {qrPay && <img src={qrPay} alt="" style={QR} />}
+        </div>
+        {[s.footer_note, s.slogan1, s.slogan2].some(Boolean) && (
+          <div style={{ textAlign: "center", marginTop: "4pt", fontWeight: 700 }}>
+            {s.footer_note && <p style={{ fontStyle: "italic" }}>{thaiDigits(s.footer_note)}</p>}
+            {s.slogan1 && <p>{thaiDigits(s.slogan1)}</p>}
+            {s.slogan2 && <p>{thaiDigits(s.slogan2)}</p>}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -136,12 +148,10 @@ function Envelope({ data, l }: { data: Data; l: L }) {
   const blank = <p aria-hidden="true">..............................................</p>;
   return (
     <section className="dun-paper dun-env">
-      <div style={{ fontSize: "14pt" }}>
-        {lines(s.org_address).map((x, i, all) => (
-          <p key={i}>{thaiDigits(i === all.length - 1 && s.postcode ? `${x} ${s.postcode}` : x)}</p>
-        ))}
+      <div style={{ fontSize: "11pt" }}>
+        {orgLines(s).map((x, i) => <p key={i}>{x}</p>)}
       </div>
-      <div style={{ position: "absolute", left: "45%", top: "50%" }}>
+      <div style={{ position: "absolute", left: "45%", top: "50%", fontSize: "13pt" }}>
         <p>เรียน&nbsp;&nbsp;{a?.display_name?.trim() || l.name || ""}</p>
         {/* ช่องที่ HOSxP ไม่มีค่าเว้นเส้นให้เขียนเอง */}
         {e?.street ? <p>{thaiDigits(e.street)}</p> : blank}
