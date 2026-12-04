@@ -740,7 +740,7 @@ test("ประวัติ GL: ชุดโอนมาจาก smt_key แม
 
 test("ชุดโอนที่ ar-gl/receipt.ts บันทึกในประวัติส่งออก = ชุดที่ใช้กันการแก้ แม้แก้วันที่โอนแล้ว ; แถวเพิ่มเองไม่มีชุด", async () => {
   const { glReceipts, smtCheck } = await import("../ar-gl/receipt.ts");
-  const batchOf = (row) => glReceipts("2026-11", { transfers: [{ ...row, account_name: null, settles_by_stm: true }], batches: [], ledger: [], history: [], smt: smtCheck([]) })[0].smt_batch;
+  const batchOf = (row) => glReceipts("2026-11", { transfers: [{ ...row, account_name: null, settles_by_stm: true }], batches: [], ledger: [], manual: [], history: [], smt: smtCheck([]) })[0].smt_batch;
   for (const key of [uc("010201"), uc("010201", { batch: "0238", posting: "25690930" }), uc("010201", { posting: "bad" }), lgo()]) {
     db.transfers = [];
     const row = transfer("1", key, 10, { ...R, transfer_date: "2026-11-18" });

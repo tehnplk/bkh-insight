@@ -6,8 +6,14 @@ import { MAX_DECIDE_IDS } from "../../ar-adjust/adjust";
 import { MAX_NOTE } from "../../ar-transfer/transfer";
 import type { GlLine } from "../gl";
 
-export type GlExportKind = "receipt" | "diff";
-/** record ที่ยังไม่ยกเลิก ; key = เลขที่ใบเสร็จ หรือวันที่ของไฟล์ปิดส่วนต่าง ; smt_batch = ชุดโอนเดิมของ SMT (เฉพาะใบเสร็จ) ; เวลาเป็น "YYYY-MM-DD HH24:MI" เวลาไทย */
+/**
+ * receipt = ใบเสร็จเงินโอน, diff = ไฟล์ปิดส่วนต่าง, manual = รับเงินที่บันทึกเอง (สมุดเงินรับทั้งสามชนิด) ; sales/general = สมุดขาย/สมุดทั่วไป (GlBook)
+ * (migration 202612041200 เพิ่ม manual/sales/general)
+ */
+export type GlExportKind = "receipt" | "diff" | "manual" | "sales" | "general";
+/** new = ปล่อยครั้งแรก, again = เคยส่งออกยอดเดิมและยังไม่ยืนยันนำเข้า (โหลดซ้ำได้), imported = ยืนยันนำเข้าแล้ว, held = ไม่ปล่อย */
+export type GlState = "new" | "again" | "imported" | "held";
+/** record ที่ยังไม่ยกเลิก ; key = เลขที่ใบเสร็จ หรือวันที่ของไฟล์ปิดส่วนต่าง/สมุดขาย/สมุดทั่วไป ; smt_batch = ชุดโอนเดิมของ SMT (เฉพาะใบเสร็จ) ; เวลาเป็น "YYYY-MM-DD HH24:MI" เวลาไทย */
 export type GlExport = {
   id: string; kind: GlExportKind; key: string; smt_batch: string | null; doc_date: string; hash: string; lines: Omit<GlLine, "name">[];
   exported_by: string; exported_at: string; confirmed_by: string | null; confirmed_at: string | null;
@@ -36,6 +42,19 @@ export function lineChanges(old: Omit<GlLine, "name">[], now: Omit<GlLine, "name
   return [...new Set([...a.keys(), ...b.keys()])].sort().filter((k) => a.get(k) !== b.get(k))
     .map((k) => `${k} ${formatBaht((a.get(k) ?? 0) / 100)} → ${formatBaht((b.get(k) ?? 0) / 100)}`).join(", ");
 }
+
+/** เหตุที่ไม่ปล่อยเพราะต่างจากที่ส่งออกไว้ (null = เหมือนเดิม) ; changes = สิ่งที่ต่างนอกจากบรรทัดบัญชี (เช่น วันที่ ชุดโอน) */
+export function changeReason(prev: GlExport, v: { hash: string; lines: Omit<GlLine, "name">[] }, changes: string[] = []): string | null {
+  if (!changes.some(Boolean) && prev.hash === v.hash) return null;
+  const what = [...changes, lineChanges(prev.lines, v.lines)].filter(Boolean).join(", ");
+  return prev.confirmed_at
+    ? `ข้อมูลเปลี่ยนหลังนำเข้า GL แล้ว (${what}) ให้การเงินทำใบปรับใน GL เอง ระบบไม่สร้างไฟล์ใหม่`
+    : `ข้อมูลเปลี่ยนจากที่ส่งออกเมื่อ ${thaiTime(prev.exported_at)} โดย ${prev.exported_by} (${what}) ถ้ายังไม่นำเข้า GL ให้ยกเลิกประวัติแล้วส่งออกใหม่ ถ้านำเข้าแล้วให้ยืนยันนำเข้าและทำใบปรับใน GL เอง`;
+}
+
+/** ยืนยันนำเข้าแล้วและไม่เปลี่ยน = imported (เหตุอื่นยังแสดงเป็นตรวจพบภายหลัง) ; มีเหตุ = held ; เคยส่งออก = again */
+export const exportState = (prev: GlExport | null, changed: boolean, reasons: string[]): GlState =>
+  prev?.confirmed_at && !changed ? "imported" : reasons.length ? "held" : prev ? "again" : "new";
 
 export type HistoryAction = { action: "confirm"; ids: string[] } | { action: "void"; ids: string[]; reason: string; notInGl: boolean; reversed: boolean };
 

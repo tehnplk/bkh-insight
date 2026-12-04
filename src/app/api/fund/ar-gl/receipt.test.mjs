@@ -32,7 +32,7 @@ const { exportKey, glReceipts, missingExports, receiptLines, smtCheck, smtYears 
 const { actionError, glHash, lineChanges, parseHistoryAction } = await import("./receipt/history.ts");
 const { POST } = await import("./receipt/route.ts");
 const { GET: historyGET, PATCH } = await import("./receipt/history/route.ts");
-const { GET: salesGET } = await import("./route.ts");
+const { POST: bookPOST } = await import("./route.ts");
 
 const BANK = "1101030102.10105", MAIN = "1102050101.202", CR = "1102050101.217", OTHER_201 = "3102010102.201", PRIOR_DIFF = "3102010102.102";
 const ACCOUNTS = {
@@ -65,7 +65,7 @@ const row = (batch_id, kind, account_code, amount, o = {}) => ({
 /** แถว SMT สดที่ตรงกับเงินโอนในระบบ */
 const smtRows = (transfers) => transfers.filter((t) => t.smt_key).map((t) => ({ postingDate: be(t.transfer_date), batchNo: ` ${t.smt_key.split("|")[2]} `, total: Number(t.amount), pmntStts: "P" }));
 const smtOf = (transfers) => smtCheck([2569, 2570, 2571].flatMap((fy) => ["UC", "LGO"].map((source) => ({ fy, source, rows: fy === 2570 && source === "UC" ? smtRows(transfers) : [] }))));
-const run = (transfers, batches = [], ledger = [], { month = "2026-11", smt = smtOf(transfers), history = [] } = {}) => glReceipts(month, { transfers, batches, ledger, smt, history });
+const run = (transfers, batches = [], ledger = [], { month = "2026-11", smt = smtOf(transfers), history = [], manual = [] } = {}) => glReceipts(month, { transfers, batches, ledger, manual, smt, history });
 const pick = (v) => v.lines.map((l) => [l.code, l.dr, l.cr]);
 /** ใบที่ปล่อยต้องสมดุล ไม่มีบรรทัด 0/ติดลบ/สองฝั่ง และเงินฝากบรรทัดเดียวเท่าเงินเข้า */
 function released(v, state = "new") {
@@ -181,7 +181,7 @@ test("G2: ดึงไม่ได้ปีเดียวไม่กันใ�
   const vs = run([old, recent], [], [], { smt });
   held(vs[0], /ชุดโอน 30 ก\.ย\. 2569 0001 ยังเทียบยอดกับ SMT ไม่ได้ \(UC ล่ม\)/);
   released(vs[1]);
-  const data = { transfers: [old, recent], batches: [], ledger: [], history: [] };
+  const data = { transfers: [old, recent], batches: [], ledger: [], manual: [], history: [] };
   assert.deepEqual([smtYears("2026-11", data), smtYears("2026-12", data)], [[2569, 2570], []]);
   const close = { ...data, transfers: [tr("100", { transfer_date: "2026-09-30" })], batches: [cut("1", { smt_batch: "2026-09-30|0238" })], ledger: [row("1", "diff", MAIN, "-1", { entry_date: "2026-12-01" })] };
   assert.deepEqual(smtYears("2026-12", close), [2569]);
@@ -440,7 +440,7 @@ test("N1: เงินชุดเดิมที่เปลี่ยนเล�
   assert.equal(released(l).smt_batch, "2026-11-23|3477");
   held(glReceipts("2026-11", {
     transfers: [tr("10", { ...LGO, receipt_no: "40485/71" })], batches: [rep("1", "690100077", { receipt_no: "40485/71" })], ledger: [row("1", "settle", LGO.account_code, "-10")],
-    smt: smtOf([tr("10", LGO)]), history: [exported(l, CONFIRMED)],
+    smt: smtOf([tr("10", LGO)]), history: [exported(l, CONFIRMED)], manual: [],
   })[0], /ชุดโอน 23 พ\.ย\. 2569 3477 ส่งออกไปแล้วในใบเสร็จ 40485\/70/);
   // เลขที่เดิม วันเดิม ยอดเท่าเดิม แต่เป็นเงินคนละชุด = เปลี่ยน ไม่ใช่นำเข้าแล้ว
   held(run([income("100", { batch: "0300" })], [], [], { history: [exported(v, CONFIRMED)] })[0], /เปลี่ยนหลังนำเข้า GL แล้ว \(ชุดโอน 23 พ\.ย\. 2569 0238 → ชุดโอน 23 พ\.ย\. 2569 0300\)/);
@@ -563,7 +563,7 @@ test("property: สุ่มเงินโอน การตัด SMT แล�
  * ฐานจำลองแบบ REPEATABLE READ: snapshot ของประวัติเริ่มที่คำสั่งแรกที่ไม่ใช่ SET/LOCK, LOCK TABLE รอคิว, เขียนแล้วเห็นเมื่อ COMMIT, throw = ROLLBACK
  * INSERT ตรวจ unique (kind, key) และ (smt_batch) กับข้อมูลที่ commit แล้วจริง
  */
-function fakeDb({ transfers = [], batches = [], ledger = [], unlinked = [], history = [] } = {}) {
+function fakeDb({ transfers = [], batches = [], ledger = [], manual = [], unlinked = [], history = [], books = [] } = {}) {
   const tick = () => new Promise((r) => setImmediate(r));
   let queue = Promise.resolve();
   const db = {
@@ -608,6 +608,8 @@ function fakeDb({ transfers = [], batches = [], ledger = [], unlinked = [], hist
         if (sql.includes("id = ANY")) return snapshot.filter((h) => params[0].includes(h.id)).map((h) => ({ id: h.id, key: h.key, confirmed: !!h.confirmed_at, voided: !!h.void_at }));
         if (sql.includes("FROM gl_receipt_export")) return snapshot.filter((h) => !h.void_at);
         if (sql.includes("FROM ar_transfer")) return transfers;
+        if (sql.includes("l.source = 'manual'")) return manual;
+        if (sql.includes("FROM fwf_card_release")) return books;
         if (sql.includes("JOIN stm_file f ON f.id = b.stm_file_id\nWHERE b.smt_batch IS NULL")) return unlinked;
         return sql.includes("JOIN ar_ledger") ? ledger : batches;
       };
@@ -953,58 +955,101 @@ test("insightTransaction จริงกับ pool จำลอง: throw แ�
   assert.deepEqual(log, ["BEGIN", "LOCK", "ROLLBACK", "release"]);
 });
 
-// ---------- สมุดขาย OP ----------
+// ---------- สมุดขายและสมุดทั่วไป ----------
 
-test("สมุดขาย OP ได้ผลเดิม: ชื่อไฟล์ หัวคอลัมน์ ยอด และ summary", async () => {
+const bookPost = (month, book) => call(bookPOST, { month, book });
+/** zip ของคำตอบ: ไฟล์ใบ (ไม่รวม summary) และแถวของ summary.xlsx */
+async function unzip(res) {
+  const zip = await JSZip.loadAsync(await res.arrayBuffer());
+  const [head, ...rows] = await open(zip, "summary.xlsx");
+  return { files: Object.keys(zip.files).filter((f) => !zip.files[f].dir && f !== "summary.xlsx").sort(), summary: rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]))) };
+}
+const PA = { account_code: "1102050102.106", account_name: "ค้างชำระ OP", revenue_code: "4301020104.106", diff_under_code: null, diff_over_code: null };
+
+test("สมุดขาย (ข้อ 1, 3): ไฟล์เดียวต่อวัน OP แล้ว IP, ค้างชำระ .106 อยู่ด้วย, หนี้ก่อน 1 ต.ค. 2569 อยู่ใน summary ; หัวคอลัมน์ TB1 ; กันงวดก่อน ต.ค. 2569", async () => {
   const g = (kind, amount, o = {}) => ({
     entry_date: "2026-11-05", patient_type: "OP", source: "rcpt_debt", account_code: "1102050101.203", account_name: "UC นอก CUP",
-    revenue_code: "4301020105.203", diff_under_code: "4301020105.239", diff_over_code: null, kind, n: 1, amount, ...o,
+    revenue_code: "4301020105.203", diff_under_code: "4301020105.239", diff_over_code: null, prior_ref: false, kind, n: 1, amount, ...o,
   });
-  globalThis.db = { query: async () => [g("set", "1000.50"), g("diff", "-300.50"), g("set", "5", { entry_date: "2026-11-06", account_code: null, account_name: null, revenue_code: null })] };
-  const res = await salesGET({ nextUrl: new URL("http://x/?month=2026-11") });
-  assert.equal(res.headers.get("Content-Disposition"), 'attachment; filename="gl-sales-op-2026-11.zip"');
-  assert.equal(res.headers.get("Content-Type"), "application/zip");
+  const ip = { patient_type: "IP", source: "ipt", account_code: MAIN, account_name: "UC-IP", ...ACCOUNTS[MAIN] };
+  const db = fakeDb({ books: [
+    g("set", "1000.50"), g("diff", "-300.50"), g("set", "200", { ...PA, source: "arrears" }), g("settle", "-50", { ...PA, source: "arrears" }),
+    g("set", "900", ip), g("reverse", "-100", { ...ip, prior_ref: true }),
+    g("set", "5", { entry_date: "2026-11-06", account_code: null, account_name: null, revenue_code: null }),
+  ] });
+  const res = await bookPost("2026-11", "sales");
+  assert.equal(res.headers.get("Content-Disposition"), 'attachment; filename="gl-sales-2026-11.zip"');
+  assert.deepEqual([counts(res)], ["1,0,1"]);
+  assert.deepEqual(db.log.find(([sql]) => sql.includes("FROM fwf_card_release"))[1], ["2026-11-01", "2026-11-30", "2026-10-01"]);
   const zip = await JSZip.loadAsync(await res.arrayBuffer());
-  assert.deepEqual(Object.keys(zip.files).sort(), ["gl-sales-op-2026-11-05.xlsx", "summary.xlsx"]);
-  assert.deepEqual(await open(zip, "gl-sales-op-2026-11-05.xlsx"), [
+  assert.deepEqual(Object.keys(zip.files).filter((f) => !zip.files[f].dir).sort(), ["new/gl-sales-2026-11-05.xlsx", "summary.xlsx"]);
+  assert.deepEqual(await open(zip, "new/gl-sales-2026-11-05.xlsx"), [
     ["AccCode1", "AccName1", "Dr1", "Cr1"],
     ["1102050101.20301", "UC นอก CUP", 700, 0],
+    ["1102050102.106", "ค้างชำระ OP", 200, 0],
+    ["4301020104.106", "รายได้", 0, 200],
     ["4301020105.20301", "รายได้", 0, 1000.5],
     ["4301020105.239", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", 300.5, 0],
+    [MAIN, "UC-IP", 900, 0],
+    ["4301020105.202", "รายได้", 0, 900],
   ]);
   const [, ok, bad] = await open(zip, "summary.xlsx");
-  assert.deepEqual(ok, ["5 พ.ย. 2569", "2026-11-05", "3 ขาย", "4 เงินบำรุง", "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน", 3, 1000.5, 1000.5, "gl-sales-op-2026-11-05.xlsx", "พร้อมนำเข้า", ""]);
-  assert.match(bad.at(-2), /^ใช้ไม่ได้: ยังไม่กำหนดบัญชี/);
+  assert.deepEqual(ok.slice(0, 9), ["5 พ.ย. 2569", "2026-11-05", "3 ขาย", "4 เงินบำรุง", "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน", 7, 2100.5, 2100.5, "new/gl-sales-2026-11-05.xlsx"]);
+  assert.match(ok.at(-2), /^ไฟล์ใหม่ พร้อมนำเข้า · มีรายการหนี้ก่อน 1 ต.ค. 2569/);
+  assert.equal(ok.at(-1), `${MAIN} Cr 100.00, 4301020105.202 Dr 100.00`);
+  assert.match(bad.at(-2), /^ไม่ปล่อย: ยังไม่กำหนดบัญชี/);
+  assert.deepEqual(db.history.map((h) => [h.kind, h.key, h.smt_batch, h.dr, h.file_name]), [["sales", "2026-11-05", null, 2100.5, "gl-sales-2026-11-05.xlsx"]]);
+
+  for (const [m, b] of [["2026-09", "sales"], ["2026-11", "op"], ["2026-11", "receipt"], ["2026-11", undefined]]) assert.equal((await bookPost(m, b)).status, 400, `${m} ${b}`);
+  globalThis.session = null;
+  assert.equal((await bookPost("2026-11", "sales")).status, 401);
 });
 
-test("สมุดขาย IP และสมุดทั่วไป: ชื่อไฟล์ เลขสมุด และหนี้ก่อน 1 ต.ค. 2569 อยู่ใน summary ไม่อยู่ในไฟล์ ; กันงวดก่อน ต.ค. 2569", async () => {
-  const g = (kind, amount, o = {}) => ({
-    entry_date: "2026-11-30", patient_type: "IP", source: "ipt", account_code: MAIN, account_name: "UC-IP", ...ACCOUNTS[MAIN], prior_ref: false, kind, n: 1, amount, ...o,
-  });
-  const params = [];
-  globalThis.db = {
-    query: async (_sql, p) => (params.push(p), [
-      g("set", "900"),
-      g("reverse", "-100", { prior_ref: true }),
-      g("settle", "-500", { patient_type: "OP", source: "capitation", account_code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020105.229" }),
-    ]),
+test("สมุดขายครบวงจร (ข้อ 4): ครั้งแรก → โหลดซ้ำ already-exported → ยืนยัน → ไม่มีไฟล์ → ยอดเปลี่ยนไม่ปล่อย → ยกเลิกประวัติ → ไฟล์ใหม่", async () => {
+  const set = (amount) => ({ entry_date: "2026-11-05", patient_type: "OP", source: "rcpt_debt", ...g201, prior_ref: false, kind: "set", n: 1, amount });
+  const g201 = { account_code: "1102050101.201", account_name: "UC-OP", revenue_code: "4301020105.201", diff_under_code: null, diff_over_code: null };
+  const db = fakeDb({ books: [set("100")] });
+  const run = async (expectCounts) => {
+    const res = await bookPost("2026-11", "sales");
+    assert.equal(counts(res), expectCounts);
+    return unzip(res);
   };
-  const get = (q) => salesGET({ nextUrl: new URL(`http://x/?${q}`) });
-  const ip = await JSZip.loadAsync(await (await get("month=2026-11&book=ip")).arrayBuffer());
-  assert.deepEqual(params[0], ["2026-11-01", "2026-11-30", "2026-10-01"]);
-  assert.deepEqual(Object.keys(ip.files).sort(), ["gl-sales-ip-2026-11-30.xlsx", "summary.xlsx"]);
-  assert.deepEqual((await open(ip, "gl-sales-ip-2026-11-30.xlsx")).slice(1), [[MAIN, "UC-IP", 900, 0], ["4301020105.202", "รายได้", 0, 900]]);
-  const [, row] = await open(ip, "summary.xlsx");
-  assert.deepEqual([row[2], row.at(-1)], ["3 ขาย", `${MAIN} Cr 100.00, 4301020105.202 Dr 100.00`]);
-  assert.match(row.at(-2), /พร้อมนำเข้า · มีรายการหนี้ก่อน 1 ต.ค. 2569/);
+  assert.deepEqual((await run("1,0,0")).files, ["new/gl-sales-2026-11-05.xlsx"]);
+  assert.deepEqual((await run("0,1,0")).files, ["already-exported/gl-sales-2026-11-05.xlsx"]);
+  assert.equal(db.history.length, 1);
+  // ประวัติของสมุดขายไม่ทำให้สมุดเงินรับเห็นเป็นใบที่หาย
+  assert.equal((await post("2026-11")).status, 404);
+  assert.equal((await call(PATCH, { action: "confirm", ids: ["1"] })).status, 200);
+  const done = await run("0,0,0");
+  assert.deepEqual(done.files, []);
+  assert.match(done.summary[0]["สถานะ"], /^นำเข้าแล้ว/);
+  // ยอดเปลี่ยนก่อนยืนยัน: ไม่ปล่อย ยกเลิกประวัติแล้วได้ไฟล์ใหม่
+  Object.assign(db.history[0], { confirmed_by: null, confirmed_at: null });
+  const changed = fakeDb({ books: [set("120")], history: db.history });
+  const held = await run("0,0,1");
+  assert.deepEqual(held.files, []);
+  assert.match(held.summary[0]["สถานะ"], /ข้อมูลเปลี่ยนจากที่ส่งออก.*Dr 100\.00 → 120\.00/);
+  assert.equal((await call(PATCH, { action: "void", ids: ["1"], reason: "ยอดเปลี่ยน", not_in_gl: true })).status, 200);
+  assert.deepEqual((await run("1,0,0")).files, ["new/gl-sales-2026-11-05.xlsx"]);
+  assert.deepEqual(changed.history.map((h) => [h.id, h.dr, !!h.void_at]), [["1", 100, true], ["2", 120, false]]);
+});
 
-  const res = await get("month=2026-11&book=general");
+test("สมุดทั่วไป (ข้อ 2, 5): เหมาจ่าย + ปรับปรุงด้วยมือ ใบละวัน ; โอนคงเหลือบัตรต่างด้าวยังไม่มีบัญชีรายได้ ใบวันนั้นไม่ปล่อย ; รับเงินที่บันทึกเองไม่อยู่สมุดนี้", async () => {
+  const UC = { patient_type: "OP", account_code: "1102050101.201", account_name: "UC-OP", revenue_code: "4301020105.201", diff_under_code: null, diff_over_code: null, prior_ref: false, n: 1 };
+  fakeDb({ books: [
+    { ...UC, entry_date: "2026-11-30", kind: "settle", source: "capitation", clear_code: "4301020105.214", clear_short_code: "4301020105.229", amount: "-500" },
+    { ...UC, entry_date: "2026-11-20", kind: "adjust", source: "manual", amount: "-30" },
+    { ...UC, entry_date: "2026-11-20", kind: "settle", source: "manual", amount: "-40" },
+    { entry_date: "2026-11-30", patient_type: "", account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, prior_ref: false, n: 1, amount: "700" },
+  ] });
+  const res = await bookPost("2026-11", "general");
   assert.equal(res.headers.get("Content-Disposition"), 'attachment; filename="gl-general-2026-11.zip"');
-  const gen = await JSZip.loadAsync(await res.arrayBuffer());
-  assert.deepEqual((await open(gen, "gl-general-2026-11-30.xlsx")).slice(1), [["1102050101.201", "UC-IP", 0, 500], ["4301020105.214", "รายได้", 500, 0]]);
-  assert.deepEqual((await open(gen, "summary.xlsx"))[1].slice(2, 5), ["5 ทั่วไป", "4 เงินบำรุง", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"]);
-
-  for (const q of ["month=2026-09", "month=2026-11&book=receipt"]) assert.equal((await get(q)).status, 400, q);
+  const zip = await JSZip.loadAsync(await res.clone().arrayBuffer());
+  assert.deepEqual((await open(zip, "new/gl-general-2026-11-20.xlsx")).slice(1), [["1102050101.201", "UC-OP", 0, 30], ["4301020105.201", "รายได้", 30, 0]]);
+  const { files, summary: rows } = await unzip(res);
+  assert.deepEqual(files, ["new/gl-general-2026-11-20.xlsx"]);
+  assert.deepEqual(rows.map((r) => [r["วันที่บัญชี"], r["สมุด"], r["คำอธิบายหัวใบ"]]), [["2026-11-20", "5 ทั่วไป", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"], ["2026-11-30", "5 ทั่วไป", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"]]);
+  assert.match(rows[1]["สถานะ"], /^ไม่ปล่อย: ยังไม่กำหนดบัญชี.*รอการเงินกำหนดรหัส/);
 });
 
 test("การเงินตอบข้อ 12 (2 ธ.ค. 2569): ไฟล์ปิดส่วนต่างที่ไม่มีเงินเข้าลงสมุดทั่วไป (5) ใบรับเงินโอนลงสมุดเงินรับ (1)", async () => {
@@ -1026,4 +1071,35 @@ test("การเงินตอบข้อ 15 (2 ธ.ค. 2569): ชุดโ
   held(run([uc, { ...lgo, receipt_no: "40485/71" }], [cut("1"), rep("2", "690100077")], ledger, { smt: smt() })[0], /ชุดโอน .* มีเงินอีก 1,000\.00 บาท/, /REP 690100077 มีเงินอีก/, /ยอดยังไม่ตัดหนี้ −1,000\.00 บาท/);
   held(run([uc, lgo], [cut("1"), rep("2", "690100077")], ledger, { smt: smt([uc]) })[0], /ใน SMT 9,800\.00 บาท ไม่เท่ากับในระบบ 10,800\.00 บาท/);
   held(run([uc, lgo], [cut("1"), rep("2", "690100077")], [...cataract(), row("2", "settle", LGO.account_code, "-900")], { smt: smt() })[0], /ยอดยังไม่ตัดหนี้ 100\.00 บาท/);
+});
+
+// ---------- รับเงินที่บันทึกเอง (การเงินตอบ 4 ธ.ค. 2569 ข้อ 2) ----------
+
+const PRB = { account_code: "1102050102.602", account_name: "พรบ. OP", revenue_code: "4301020104.602", diff_under_code: "4301020104.604", diff_over_code: null };
+const paid = (kind, amount, o = {}) => ({ ...row("", kind, PRB.account_code, amount, { source: "manual", debt_batches: [], entry_date: "2026-11-10", receipt_no: "R1/70", ...PRB, ...o }) });
+
+test("รับเงินที่บันทึกเอง: ใบละเลขที่ใบเสร็จในสมุดเงินรับ ; บัญชีเงินฝากยังไม่กำหนด = ไม่ปล่อย ; ไม่มีเลขที่ เลขซ้ำคนละวัน และหนี้ที่รับบางส่วนก่อน 1 ต.ค. 2569 ไม่ปล่อย", () => {
+  const [v] = run([], [], [], { manual: [paid("settle", "-500"), paid("diff", "-50")] });
+  assert.deepEqual([v.type, v.date, v.no, v.money, v.file], ["manual", "2026-11-10", "R1/70", 500, "gl-manual-receipt-2026-11-10-R1-70.xlsx"]);
+  assert.deepEqual(exportKey(v), { kind: "manual", key: "R1/70" });
+  assert.deepEqual(pick(v), [["", 500, 0], [PRB.account_code, 0, 550], [PRB.diff_under_code, 50, 0]]);
+  held(v, /บัญชียังไม่กำหนด.*เงินฝากธนาคารของรับเงินที่บันทึกเอง \(รอการเงินกำหนดรหัส\) 500\.00 บาท/);
+  // กำหนดบัญชีเงินฝากแล้ว บรรทัดเดียวกับใบเสร็จเงินโอน
+  assert.deepEqual(receiptLines("2026-11-10", [paid("settle", "-500")], { code: "1101010101.101", name: "เงินสด" }).lines.map((l) => [l.code, l.dr, l.cr]), [["1101010101.101", 500, 0], [PRB.account_code, 0, 500]]);
+
+  const many = run([], [], [], { manual: [paid("settle", "-1", { receipt_no: null }), paid("settle", "-2", { receipt_no: "R2/70" }), paid("settle", "-3", { receipt_no: "R2/70", entry_date: "2026-12-01" }), paid("settle", "-4", { receipt_no: "R3/70", old_cash: true })] });
+  assert.deepEqual(many.map((x) => [x.date, x.no]), [["2026-11-10", null], ["2026-11-10", "R2/70"], ["2026-11-10", "R3/70"]]);
+  held(many[0], /ไม่มีเลขที่ใบเสร็จ/, /บัญชียังไม่กำหนด/);
+  held(many[1], /เลขที่ใบเสร็จนี้มีหลายวันที่: 10 พ\.ย\. 2569, 1 ธ\.ค\. 2569/, /บัญชียังไม่กำหนด/);
+  held(many[2], /บัญชียังไม่กำหนด/, /รับเงินบางส่วนก่อน 1 ต\.ค\. 2569.*การเงินคีย์ใน GL เอง/);
+});
+
+test("POST สมุดเงินรับ: อ่านรับเงินที่บันทึกเองตั้งแต่ 1 ต.ค. 2569 ; เดือนที่มีแต่รายการนี้ได้ summary ประเภท รับเงิน (บันทึกเอง) สมุด 1", async () => {
+  const db = fakeDb({ manual: [paid("settle", "-500")] });
+  const res = await post();
+  assert.equal(counts(res), "0,0,1");
+  assert.deepEqual(db.log.find(([sql]) => sql.includes("l.source = 'manual'"))[1], ["2026-10-01"]);
+  const [r] = await summaryOf(res);
+  assert.deepEqual([r["ประเภท"], r["สมุด"], r["เลขที่ใบเสร็จ (RefID1 ของบรรทัดเงินฝาก)"], r["คำอธิบายหัวใบ"], r["เงินเข้า (บาท)"]], ["รับเงิน (บันทึกเอง)", "1 เงินรับ", "R1/70", "รับชำระลูกหนี้ค่ารักษาพยาบาล", 500]);
+  assert.equal(db.history.length, 0);
 });

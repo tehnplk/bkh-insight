@@ -13,6 +13,7 @@
 //     ตาม GL (GL เคยลง Dr 3102010102.103 ฝั่งขาดหนึ่งใบ เราใช้ .102 อย่างเดียว) ชนิด equity ยกมาข้ามปีงบ ไม่ปิด 1 ต.ค.
 //   ส่วนปรับลดค่าแรงที่ สปสช. หักทั้งไฟล์ STM UC IP (kind deduction จาก ar_settle_batch ไม่ใช่ ar_ledger ; amount บวก = ถูกหัก): Dr LABOR_ACCOUNT / Cr เงินฝากธนาคาร
 //     เพราะรับชำระรายตัวลงเงินฝากตามยอดก่อนหัก แต่เงินเข้าจริงหลังหัก ; ไม่กระทบลูกหนี้รายตัว ชนิด diff_under ปิดทุก 1 ต.ค.
+//   โอนคงเหลือของบัตรต่างด้าวที่หมดอายุไปเงินบำรุง (kind release จาก fwf_card_release ไม่ใช่ ar_ledger ; amount บวก): Dr POOL_ACCOUNT / Cr RELEASE_ACCOUNT
 import { PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT } from "../ar-transfer/transfer";
 
 /** ยอดรวมของ ar_ledger ต่อ (บัญชี, kind, เครื่องหมาย) พร้อมบัญชีคู่จาก ar_account */
@@ -49,8 +50,10 @@ export const PRIOR_DIFF_ACCOUNT = { code: "3102010102.102", name: "ผลสะ�
 export const LABOR_ACCOUNT = { code: "4301020105.265", name: "ส่วนปรับลดค่าแรง IP" } as const;
 /** เงินรับล่วงหน้าบัตรประกันสุขภาพต่างด้าว (บัญชีงบดุล ไม่ปิดสิ้นปีงบ) */
 export const POOL_ACCOUNT = { code: "2103010103.502", name: "รายได้ค่ารักษาแรงงานต่างด้าวรับล่วงหน้า" } as const;
+/** รายได้ที่รับเงินคงเหลือของบัตรต่างด้าวที่หมดอายุ: code null = การเงินยังไม่กำหนดรหัส ไฟล์ GL ของวันนั้นจึงไม่ปล่อย (กำหนดแล้วแก้ที่นี่ที่เดียว) */
+export const RELEASE_ACCOUNT: { code: string | null; name: string } = { code: null, name: "รายได้เงินบำรุงจากบัตรต่างด้าวหมดอายุ (รอการเงินกำหนดรหัส)" };
 const CAP_SHORT_NAME = "ส่วนต่างค่ารักษาที่สูงกว่าเหมาจ่ายรายหัว";
-const KIND_TEXT: Record<string, string> = { set: "ตั้งหนี้", adjust: "ปรับปรุง", cancel: "ยกเลิก", reverse: "กลับรายการ", settle: "รับชำระ", deduction: "ปรับลดค่าแรง", diff: "ส่วนต่าง", transfer: "รับเงินโอน" };
+const KIND_TEXT: Record<string, string> = { set: "ตั้งหนี้", adjust: "ปรับปรุง", cancel: "ยกเลิก", reverse: "กลับรายการ", settle: "รับชำระ", deduction: "ปรับลดค่าแรง", diff: "ส่วนต่าง", transfer: "รับเงินโอน", release: "โอนเงินบำรุง" };
 
 export function journalLines(groups: JournalGroup[]): JournalLine[] {
   const out = new Map<string, JournalLine>();
@@ -66,10 +69,13 @@ export function journalLines(groups: JournalGroup[]): JournalLine[] {
         : { type: g.account_code?.startsWith("4") ? "revenue" : "ar", code: g.account_code, name: g.account_name ?? "รายได้" }
       : g.kind === "deduction"
         ? { type: "diff_under", ...LABOR_ACCOUNT }
+        : g.kind === "release"
+        ? { type: "pool", ...POOL_ACCOUNT }
         : { type: "ar", code: g.account_code, name: g.account_name ?? "ลูกหนี้ไม่ระบุบัญชี" };
     let other: { type: AccountType; code: string | null; name: string };
     const cap = g.source === "capitation";
     if (transfer || g.kind === "deduction") other = { type: "cash", code: null, name: CASH_NAME };
+    else if (g.kind === "release") other = { type: "revenue", ...RELEASE_ACCOUNT };
     else if (cap && g.kind === "settle") other = { type: "revenue", code: g.clear_code ?? null, name: "รายได้" };
     else if (cap && g.kind === "diff") other = { type: "diff_under", code: g.clear_short_code ?? null, name: CAP_SHORT_NAME };
     else if (g.kind === "diff" && g.prior_year) other = { type: "equity", ...PRIOR_DIFF_ACCOUNT };

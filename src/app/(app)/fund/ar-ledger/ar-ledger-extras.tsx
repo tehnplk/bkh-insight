@@ -15,8 +15,7 @@ import type { TbRow } from "@/app/api/fund/ar-trial-balance/trial-balance";
 import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
 import { ADJUST_ADVICE, LEDGER_START, mayHaveSaved } from "@/app/api/fund/ar-sync/ledger";
 import { MAX_RECEIPT_NO } from "@/app/api/fund/ar-settle/settle";
-import { GlReceiptExport } from "./gl-receipt";
-import { GlBookExports } from "./gl-books";
+import { GlExports } from "./gl-receipt";
 
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
@@ -66,14 +65,11 @@ export function Journal({ month, monthText }: { month: string; monthText: string
         <h2 className="text-title">สมุดรายวัน · {monthText}</h2>
         <div className="flex flex-wrap items-center gap-2">
           {/* แสดงแม้สมุดรายวันว่าง เพราะใบเสร็จที่ยังไม่ตัดหนี้ไม่มีบรรทัดในสมุด แต่ต้องเห็นเหตุผลที่ไม่ปล่อย ; key = ล้างผลของงวดก่อน */}
-          <GlReceiptExport key={month} month={month} monthText={monthText} />
+          <GlExports key={month} month={month} monthText={monthText} />
           {data && data.lines.length > 0 && (
-            <>
-              <GlBookExports month={month} />
-              <a href={`/api/fund/ar-journal?${new URLSearchParams({ month, format: "xlsx" })}`} className={btn} download>
-                ส่งออก Excel
-              </a>
-            </>
+            <a href={`/api/fund/ar-journal?${new URLSearchParams({ month, format: "xlsx" })}`} className={btn} download>
+              ส่งออก Excel
+            </a>
           )}
         </div>
       </div>

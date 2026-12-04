@@ -13,11 +13,17 @@ import { ACCOUNT_RE, PRIOR_YEAR_ACCOUNT, exportBatch, isIpRecall, receiptAccount
 import { stmKey } from "../smt-reconcile/reconcile";
 import { fiscalYearOf } from "../uc-dashboard/dashboard";
 import { GL_BANK, GL_RECEIPT_START, glCode, type GlLine } from "./gl";
-import { glHash, lineChanges, thaiTime, type GlExport, type GlExportKind } from "./receipt/history";
+import { changeReason as historyChange, exportState, glHash, thaiTime, type GlExport, type GlExportKind, type GlState } from "./receipt/history";
 
 export { GL_RECEIPT_START };
 export const GL_RECEIPT_NOTE = "รับเงินโอนค่าบริการทางการแพทย์ - สปสช.";
 export const GL_CLOSE_NOTE = "ปิดส่วนต่างลูกหนี้ค่ารักษาพยาบาล";
+export const GL_MANUAL_NOTE = "รับชำระลูกหนี้ค่ารักษาพยาบาล";
+/**
+ * บัญชีเงินฝากของรับเงินที่บันทึกเอง (POST /api/fund/ar-ledger/receipt: พรบ., หน่วยงาน, STP ฯลฯ ไม่ใช่เงินโอน สปสช.)
+ * code "" = การเงินยังไม่กำหนดว่าเงินเข้าบัญชีใด ใบจึงไม่ปล่อย (การเงินตอบ 4 ธ.ค. 2569 ข้อ 2 ให้ลงสมุดเงินรับ แต่ยังไม่ระบุบัญชี) กำหนดแล้วแก้ที่นี่ที่เดียว
+ */
+export const MANUAL_BANK = { code: "", name: "เงินฝากธนาคารของรับเงินที่บันทึกเอง (รอการเงินกำหนดรหัส)" };
 /** budgetSource ที่โอนเข้าบัญชี GL_BANK */
 const BANK_SOURCES = ["UC", "LGO"];
 /** เงินฝาก, ลูกหนี้, ส่วนทุน, รายได้/ส่วนต่าง ; หมวดอื่น (เช่นหนี้สิน 2xxx) journalLines ไม่มีกติกา */
@@ -41,13 +47,15 @@ export type GlSettle = JournalGroup & { batch_id: string; entry_date: string; le
 /** ยอดโอนสดของ SMT (สถานะ P สตางค์) ต่อชุดโอน "YYYY-MM-DD|batchNo" ; years = ปีงบ พ.ศ. ที่ดึงแล้ว -> "" (ครบทุกแหล่ง) หรือเหตุที่ดึงไม่ได้ */
 export type SmtCheck = { totals: Map<string, number>; years: Map<number, string> };
 export type SmtResult = { fy: number; source: string; rows?: Pick<SmtTransferRow, "postingDate" | "batchNo" | "total" | "pmntStts">[]; error?: string };
-export type GlReceiptData = { transfers: GlTransfer[]; batches: GlBatch[]; ledger: GlSettle[]; history: GlExport[]; smt: SmtCheck };
+/** รับเงินที่บันทึกเอง (source manual kind settle/diff) รวมต่อ (วันที่, เลขที่ใบเสร็จจาก note, บัญชี, ธง, เครื่องหมาย) ; ช่องของ GlSettle ที่ไม่ใช้เป็นค่าว่าง */
+export type GlManual = GlSettle & { receipt_no: string | null };
+export type GlReceiptData = { transfers: GlTransfer[]; batches: GlBatch[]; ledger: GlSettle[]; manual: GlManual[]; history: GlExport[]; smt: SmtCheck };
 
-/** new = ปล่อยครั้งแรก, again = เคยส่งออกยอดเดิมและยังไม่ยืนยันนำเข้า (โหลดซ้ำได้), imported = ยืนยันนำเข้าแล้ว, held = ไม่ปล่อย */
-export type GlState = "new" | "again" | "imported" | "held";
+export type { GlState };
 /** ยอดเป็นบาท ; มีไฟล์เฉพาะ state new/again ; imported อาจมี reasons (ข้อมูลเปลี่ยนหลังนำเข้า) */
 export type GlReceipt = {
-  type: "receipt" | "close"; date: string; no: string | null;
+  /** manual = รับเงินที่บันทึกเอง ใบละเลขที่ใบเสร็จ */
+  type: "receipt" | "close" | "manual"; date: string; no: string | null;
   /** [วันที่โอน, batchNo] และเลขงวด/REP ของเงินโอน */
   transfers: string[][]; docs: string[];
   /** ชุดโอนเดิมของ SMT ที่บันทึกในประวัติ (smtBatch) ; null = ไฟล์ปิดส่วนต่าง หรือใบที่ไม่ได้มีชุดเดียว (ไม่ปล่อย) */
@@ -122,7 +130,7 @@ function holds(transfers: GlTransfer[], ledger: GlSettle[]): string[] {
  * เงินฝาก (cash, สตางค์) หักกลบเหลือบรรทัดเดียว = เงินเข้าจริง ; สุทธิติดลบอยู่ฝั่ง Cr
  * ลำดับ: เงินฝาก → Cr ลูกหนี้ → Cr รายได้/อื่น → Dr ที่เหลือ (ส่วนต่าง, .265, รายการหัก)
  */
-export function receiptLines(date: string, groups: JournalGroup[]): { lines: GlLine[]; cash: number } {
+export function receiptLines(date: string, groups: JournalGroup[], bank: { code: string; name: string } = { code: GL_BANK, name: CASH_NAME }): { lines: GlLine[]; cash: number } {
   type Acc = { side: "dr" | "cr"; code: string; name: string; c: number };
   const accs = new Map<string, Acc>();
   let cash = 0;
@@ -143,13 +151,13 @@ export function receiptLines(date: string, groups: JournalGroup[]): { lines: GlL
   }
   const rank = (a: Acc) => (a.side === "dr" ? 2 : a.code.startsWith("1102") ? 0 : 1);
   const rows = [...accs.values()].sort((a, b) => rank(a) - rank(b) || a.code.localeCompare(b.code));
-  if (cash) rows.unshift({ side: cash > 0 ? "dr" : "cr", code: GL_BANK, name: CASH_NAME, c: Math.abs(cash) });
+  if (cash) rows.unshift({ side: cash > 0 ? "dr" : "cr", ...bank, c: Math.abs(cash) });
   return { cash, lines: rows.map(({ side, code, name, c }) => ({ code, name, dr: side === "dr" ? c / 100 : 0, cr: side === "cr" ? c / 100 : 0 })) };
 }
 
 /** kind/key ของใบใน gl_receipt_export ; key null = ไม่มีเลขที่ใบเสร็จ (ส่งออกไม่ได้) */
 export const exportKey = (v: Pick<GlReceipt, "type" | "date" | "no">): { kind: GlExportKind; key: string | null } =>
-  v.type === "close" ? { kind: "diff", key: v.date } : { kind: "receipt", key: v.no };
+  v.type === "close" ? { kind: "diff", key: v.date } : { kind: v.type, key: v.no };
 
 const batchText = (batch: string | null) => (batch ? linkText(batch) : "ไม่ใช่ชุดโอนเดียว");
 /** เงินชุดนี้เคยส่งออกในใบเสร็จเลขที่อื่น (ดูประวัติทุกเดือน) ส่งออกอีก = ลงเงินซ้ำ */
@@ -165,16 +173,13 @@ function changeReason(v: GlReceipt, prev: GlExport): string | null {
   const moved = prev.doc_date === v.date ? "" : `วันที่ ${formatThaiDate(prev.doc_date)} → ${formatThaiDate(v.date)}`;
   // เลขที่ใบเสร็จเดิมที่ใช้กับเงินก้อนอื่น ยอดเท่ากันก็ไม่ใช่ใบเดิม
   const money = prev.smt_batch === v.smt_batch ? "" : `${batchText(prev.smt_batch)} → ${batchText(v.smt_batch)}`;
-  if (!moved && !money && prev.hash === v.hash) return null;
-  const what = [moved, money, lineChanges(prev.lines, v.lines)].filter(Boolean).join(", ");
-  return prev.confirmed_at
-    ? `ข้อมูลเปลี่ยนหลังนำเข้า GL แล้ว (${what}) ให้การเงินทำใบปรับใน GL เอง ระบบไม่สร้างไฟล์ใหม่`
-    : `ข้อมูลเปลี่ยนจากที่ส่งออกเมื่อ ${thaiTime(prev.exported_at)} โดย ${prev.exported_by} (${what}) ถ้ายังไม่นำเข้า GL ให้ยกเลิกประวัติแล้วส่งออกใหม่ ถ้านำเข้าแล้วให้ยืนยันนำเข้าและทำใบปรับใน GL เอง`;
+  return historyChange(prev, v, [moved, money]);
 }
 
 /** ส่วนที่ใบเสร็จและไฟล์ปิดส่วนต่างใช้ร่วมกัน ; labor = ส่วนปรับลดค่าแรง (สตางค์), cash = เงินฝากสุทธิที่ลงบัญชีได้ (สตางค์) */
 function voucher(
   head: Pick<GlReceipt, "type" | "date" | "no" | "transfers" | "docs" | "smt_batch">, transfers: GlTransfer[], ledger: GlSettle[], labor: number, history: GlExport[],
+  bank?: { code: string; name: string },
 ): { v: GlReceipt; cash: number } {
   const none = { revenue_code: null, diff_under_code: null, diff_over_code: null, n: 1 };
   const { lines, cash } = receiptLines(head.date, [
@@ -182,7 +187,7 @@ function voucher(
     ...transfers.map((t) => ({ ...none, account_code: t.account_code, account_name: t.account_name, kind: "transfer", settles_by_stm: t.settles_by_stm, amount: -Number(t.amount) })),
     ...ledger,
     { ...none, account_code: null, account_name: null, kind: "deduction", amount: labor / 100 },
-  ]);
+  ], bank);
   const dr = sumOf(lines, (l) => l.dr), cr = sumOf(lines, (l) => l.cr);
   const paid = (kind: string) => (0 - sumOf(ledger.filter((g) => g.kind === kind), (g) => g.amount)) / 100;
   const { kind, key } = exportKey(head);
@@ -341,15 +346,27 @@ function evaluate(month: string, data: GlReceiptData): { vouchers: GlReceipt[]; 
     return { ...v, reasons: [...waiting(rows, related, (k) => !receipt(k).reasons.length), ...v.reasons] };
   });
 
+  // รับเงินที่บันทึกเอง ใบละ (วันที่, เลขที่ใบเสร็จ) ; เงินเข้า = เงินฝากสุทธิ เพราะไม่มีเงินโอน
+  const manualKey = (g: GlManual) => `${g.entry_date}|${g.receipt_no ?? ""}`;
+  const manuals = [...new Set(data.manual.filter((g) => inMonth(g.entry_date)).map(manualKey))].sort().map((key): GlReceipt => {
+    const date = key.slice(0, 10), no = key.slice(11) || null;
+    const { v, cash } = voucher({ type: "manual", date, no, transfers: [], docs: [], smt_batch: null }, [], data.manual.filter((g) => manualKey(g) === key), 0, data.history, MANUAL_BANK);
+    const dates = no ? [...new Set(data.manual.filter((g) => g.receipt_no === no).map((g) => g.entry_date))].sort() : [];
+    return {
+      ...v, money: cash / 100,
+      reasons: [...(no ? [] : ["ไม่มีเลขที่ใบเสร็จ"]), ...(dates.length > 1 ? [`เลขที่ใบเสร็จนี้มีหลายวันที่: ${dates.map((d) => formatThaiDate(d)).join(", ")}`] : []), ...v.reasons],
+    };
+  });
+
   // ตั้งชื่อครบทุกใบรวมใบที่ไม่ปล่อย ชื่อจึงไม่เปลี่ยนเมื่อใบอื่นผ่านภายหลัง ; เทียบแบบไม่แยกตัวพิมพ์เพราะ Windows แตก zip แล้วทับกัน
   const used = new Set<string>();
-  const vouchers = [...receipts, ...closes].map((v): GlReceipt => {
-    const name = v.type === "close" ? `gl-close-diff-${v.date}` : `gl-receipt-${v.date}-${(v.no ?? "").replace(/[^\p{L}\p{M}\p{N}_.]+/gu, "-")}`;
+  const vouchers = [...receipts, ...manuals, ...closes].map((v): GlReceipt => {
+    const no = (v.no ?? "").replace(/[^\p{L}\p{M}\p{N}_.]+/gu, "-");
+    const name = v.type === "close" ? `gl-close-diff-${v.date}` : `gl-${v.type === "manual" ? "manual-receipt" : "receipt"}-${v.date}-${no}`;
     let file = name;
     for (let i = 2; used.has(file.toLowerCase()); i++) file = `${name}_${i}`;
     used.add(file.toLowerCase());
-    const imported = v.prev?.confirmed_at && !changeReason(v, v.prev);
-    return { ...v, file: `${file}.xlsx`, state: imported ? "imported" : v.reasons.length ? "held" : v.prev ? "again" : "new" };
+    return { ...v, file: `${file}.xlsx`, state: exportState(v.prev, !!v.prev && !!changeReason(v, v.prev), v.reasons) };
   });
   return { vouchers, banks: new Set([...cache.values()].flatMap((r) => [...r.links].filter(isBank))) };
 }
@@ -361,6 +378,6 @@ export const glReceipts = (month: string, data: GlReceiptData): GlReceipt[] => e
 export const smtYears = (month: string, data: Omit<GlReceiptData, "smt">): number[] =>
   [...new Set([...evaluate(month, { ...data, smt: smtCheck([]) }).banks].map(fiscalYearOf))].sort();
 
-/** record ของเดือนที่ไม่มีใบแล้ว (ย้ายวันที่, ยกเลิกการรับ ฯลฯ) ซึ่งอาจนำเข้า GL ไปแล้ว */
+/** record ของสมุดเงินรับในเดือนที่ไม่มีใบแล้ว (ย้ายวันที่, ยกเลิกการรับ ฯลฯ) ซึ่งอาจนำเข้า GL ไปแล้ว ; ประวัติของสมุดขาย/ทั่วไปอยู่ตารางเดียวกันจึงกรอง kind */
 export const missingExports = (month: string, vouchers: GlReceipt[], history: GlExport[]): GlExport[] =>
-  history.filter((h) => h.doc_date.startsWith(month) && !vouchers.some((v) => exportKey(v).kind === h.kind && exportKey(v).key === h.key));
+  history.filter((h) => ["receipt", "diff", "manual"].includes(h.kind) && h.doc_date.startsWith(month) && !vouchers.some((v) => exportKey(v).kind === h.kind && exportKey(v).key === h.key));

@@ -136,3 +136,8 @@ test("เงินเรียกคืน UC IP (transfer ถูกหักค
     ["รับเงินโอน", "diff_under", "4301020105.231", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", "cash", null, 20529.31],
   ]);
 });
+
+test("release (โอนคงเหลือบัตรต่างด้าวไปเงินบำรุง): Dr เงินรับล่วงหน้า / Cr รายได้ที่การเงินยังไม่กำหนดรหัส", () => {
+  const lines = journalLines([{ account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, n: 2, amount: "1500" }]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.cr_type, l.cr_code, l.amount]), [["โอนเงินบำรุง", "pool", "2103010103.502", "revenue", null, 1500]]);
+});

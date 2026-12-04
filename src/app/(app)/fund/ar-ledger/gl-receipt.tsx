@@ -7,64 +7,73 @@ import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
 import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
-import { GL_RECEIPT_START } from "@/app/api/fund/ar-gl/gl";
-import { GL_EARLY_ID } from "./gl-books";
+import { GL_START } from "@/app/api/fund/ar-gl/gl";
 import type { GlExportPage, GlExportRow } from "@/app/api/fund/ar-gl/receipt/history";
 import { MAX_NOTE } from "@/app/api/fund/ar-transfer/transfer";
 
-const URL_EXPORT = "/api/fund/ar-gl/receipt";
+const URL_HISTORY = "/api/fund/ar-gl/receipt/history";
+const EARLY_ID = "gl-early";
+/** สมุดที่ส่งออกได้ ทุกสมุด POST เพราะบันทึกประวัติกันนำเข้าซ้ำ ; find = สิ่งที่ให้ค้นใน GL ก่อนใช้ไฟล์ที่เคยส่งออก */
+const BOOKS = [
+  { label: "สมุดขาย", url: "/api/fund/ar-gl", book: "sales", file: "gl-sales", busy: "กำลังสร้างไฟล์ GL…", find: "ใบสำคัญของวันนั้น" },
+  { label: "สมุดทั่วไป", url: "/api/fund/ar-gl", book: "general", file: "gl-general", busy: "กำลังสร้างไฟล์ GL…", find: "ใบสำคัญของวันนั้น" },
+  { label: "สมุดเงินรับ", url: "/api/fund/ar-gl/receipt", book: undefined, file: "gl-receipt", busy: "กำลังเทียบ SMT และสร้างไฟล์…", find: "เลขที่ใบเสร็จ" },
+] as const;
+type Book = (typeof BOOKS)[number];
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
 const checkbox = `size-4 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
 const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`;
 const thaiDateTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
 
-/** ปุ่มส่งออกสมุดเงินรับและประวัติ วางในแถวปุ่ม (flex-wrap) ของสมุดรายวัน ; ข้อความผลลัพธ์ขึ้นบรรทัดใหม่ท้ายแถว */
-export function GlReceiptExport({ month, monthText }: { month: string; monthText: string }) {
-  const early = month < GL_RECEIPT_START.slice(0, 7);
-  const [busy, setBusy] = useState(false);
+/** ปุ่มส่งออกสมุดขาย/สมุดทั่วไป/สมุดเงินรับและประวัติ วางในแถวปุ่ม (flex-wrap) ของสมุดรายวัน ; ข้อความผลลัพธ์ขึ้นบรรทัดใหม่ท้ายแถว */
+export function GlExports({ month, monthText }: { month: string; monthText: string }) {
+  const early = month < GL_START.slice(0, 7);
+  const [busy, setBusy] = useState<Book>();
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string; again?: string }>();
 
   // POST เพราะบันทึกประวัติส่งออก แล้วดาวน์โหลดจาก blob
-  async function exportFiles() {
-    setBusy(true);
+  async function exportFiles(b: Book) {
+    setBusy(b);
     setResult(undefined);
-    const res = await fetch(URL_EXPORT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month }) }).catch(() => null);
+    const res = await fetch(b.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month, book: b.book }) }).catch(() => null);
     const blob = res?.ok ? await res.blob().catch(() => null) : null;
     if (res && blob) {
       const url = URL.createObjectURL(blob);
-      Object.assign(document.createElement("a"), { href: url, download: `gl-receipt-${month}.zip` }).click();
+      Object.assign(document.createElement("a"), { href: url, download: `${b.file}-${month}.zip` }).click();
       URL.revokeObjectURL(url);
       const count = (h: string) => Number(res.headers.get(h));
       const again = count("X-Gl-Again"), held = count("X-Gl-Held");
       setResult({
         ok: true,
-        text: `ไฟล์ใหม่ ${formatCount(count("X-Gl-New"))} ไฟล์ (โฟลเดอร์ new)${held ? ` · ไม่ปล่อย ${formatCount(held)} ใบ ดูเหตุผลใน summary.xlsx` : ""}`,
-        again: again ? `เคยส่งออก ยังไม่ยืนยัน ${formatCount(again)} ไฟล์ (โฟลเดอร์ already-exported) อาจนำเข้าไปแล้ว ค้นเลขที่ใบเสร็จใน GL ว่ายังไม่มีก่อนใช้` : undefined,
+        text: `${b.label}: ไฟล์ใหม่ ${formatCount(count("X-Gl-New"))} ไฟล์ (โฟลเดอร์ new)${held ? ` · ไม่ปล่อย ${formatCount(held)} ใบ ดูเหตุผลใน summary.xlsx` : ""}`,
+        again: again ? `เคยส่งออก ยังไม่ยืนยัน ${formatCount(again)} ไฟล์ (โฟลเดอร์ already-exported) อาจนำเข้าไปแล้ว ค้น${b.find}ใน GL ว่ายังไม่มีก่อนใช้` : undefined,
       });
       setOpen(true);
     } else {
       const body = res && !res.ok ? await res.json().catch(() => null) : null;
-      setResult({ ok: false, text: `ส่งออก GL (สมุดเงินรับ) ไม่สำเร็จ: ${body?.error ?? (res && !res.ok ? `HTTP ${res.status}` : "ดาวน์โหลดไม่ครบ กดส่งออกใหม่ได้ ไฟล์เดิมไม่นับซ้ำ")}` });
+      setResult({ ok: false, text: `ส่งออก GL (${b.label}) ไม่สำเร็จ: ${body?.error ?? (res && !res.ok ? `HTTP ${res.status}` : "ดาวน์โหลดไม่ครบ กดส่งออกใหม่ได้ ไฟล์เดิมไม่นับซ้ำ")}` });
     }
-    setBusy(false);
+    setBusy(undefined);
   }
 
   return (
     <>
-      <button type="button" className={`${btn} ${early ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={exportFiles} disabled={early || busy} aria-describedby={early ? GL_EARLY_ID : undefined}>
-        {busy ? "กำลังเทียบ SMT และสร้างไฟล์…" : "ส่งออก GL (สมุดเงินรับ)"}
-      </button>
+      {BOOKS.map((b) => (
+        <button key={b.label} type="button" className={`${btn} ${early ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={() => exportFiles(b)} disabled={early || !!busy} aria-describedby={early ? EARLY_ID : undefined}>
+          {busy === b ? b.busy : `ส่งออก GL (${b.label})`}
+        </button>
+      ))}
       {!early && <button type="button" className={btn} onClick={() => setOpen(true)}>ประวัติส่งออก GL</button>}
-      {early && <p id={GL_EARLY_ID} className="order-last basis-full text-sm text-muted">ส่งออก GL ได้ตั้งแต่งวด ต.ค. 2569 เพราะก่อนนั้นการเงินลง GL ด้วยวิธีเดิมแล้ว</p>}
+      {early && <p id={EARLY_ID} className="order-last basis-full text-sm text-muted">ส่งออก GL ได้ตั้งแต่งวด ต.ค. 2569 เพราะก่อนนั้นการเงินลง GL ด้วยวิธีเดิมแล้ว</p>}
       {result && (
         <p role={result.ok ? "status" : "alert"} className={`order-last basis-full text-sm ${result.ok ? "text-success" : "text-danger"}`}>
           {result.text}
           {result.again && <span className="block text-warning">{result.again}</span>}
         </p>
       )}
-      <DetailModal open={open} onClose={() => setOpen(false)} size="wide" title={`ประวัติส่งออก GL (สมุดเงินรับ) · ${monthText}`}>
+      <DetailModal open={open} onClose={() => setOpen(false)} size="wide" title={`ประวัติส่งออก GL · ${monthText}`}>
         {open && (
           <div className="flex flex-col gap-4">
             {result && (
@@ -74,8 +83,8 @@ export function GlReceiptExport({ month, monthText }: { month: string; monthText
               </p>
             )}
             <ol className="list-decimal pl-5 text-sm">
-              <li>ก่อนนำเข้าทุกไฟล์ ค้นเลขที่ใบเสร็จใน GL ว่ายังไม่มี แล้วล้างตาราง TB1</li>
-              <li>นำเข้าแล้วกรอกเลขที่ใบเสร็จใน RefID1 ของบรรทัดเงินฝาก</li>
+              <li>ก่อนนำเข้าทุกไฟล์ ค้นใน GL ว่ายังไม่มีใบนี้ (ใบเสร็จค้นด้วยเลขที่ สมุดขายและสมุดทั่วไปค้นด้วยวันที่) แล้วล้างตาราง TB1</li>
+              <li>นำเข้าใบเสร็จแล้วกรอกเลขที่ใบเสร็จใน RefID1 ของบรรทัดเงินฝาก</li>
               <li>เลือกรายการที่นำเข้าแล้วในตาราง แล้วกดยืนยันนำเข้าแล้ว</li>
             </ol>
             <History month={month} />
@@ -86,7 +95,10 @@ export function GlReceiptExport({ month, monthText }: { month: string; monthText
   );
 }
 
-const rowName = (r: GlExportRow) => (r.kind === "receipt" ? `ใบเสร็จ ${r.key}` : `ปิดส่วนต่าง ${formatThaiDate(r.doc_date)}`);
+/** ชื่อชนิดของ record ; receipt/manual ใช้เลขที่ใบเสร็จ ที่เหลือใช้วันที่ */
+const KIND_LABEL: Record<GlExportRow["kind"], string> = { receipt: "ใบเสร็จ", manual: "ใบเสร็จ (บันทึกเอง)", diff: "ปิดส่วนต่าง", sales: "สมุดขาย", general: "สมุดทั่วไป" };
+const byReceipt = (r: GlExportRow) => r.kind === "receipt" || r.kind === "manual";
+const rowName = (r: GlExportRow) => `${KIND_LABEL[r.kind]} ${byReceipt(r) ? r.key : formatThaiDate(r.doc_date)}`;
 
 function Status({ r }: { r: GlExportRow }) {
   if (r.void_at)
@@ -102,7 +114,7 @@ function Status({ r }: { r: GlExportRow }) {
 }
 
 function History({ month }: { month: string }) {
-  const { data, error, retry } = useJson<GlExportPage>(`${URL_EXPORT}/history?${new URLSearchParams({ month })}`);
+  const { data, error, retry } = useJson<GlExportPage>(`${URL_HISTORY}?${new URLSearchParams({ month })}`);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [step, setStep] = useState<"confirm" | "void">();
   const [reason, setReason] = useState("");
@@ -142,13 +154,13 @@ function History({ month }: { month: string }) {
   const submit = () =>
     startTransition(async () => {
       const ids = chosen.map((r) => r.id);
-      const res = await fetch(`${URL_EXPORT}/history`, {
+      const res = await fetch(URL_HISTORY, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(step === "confirm" ? { action: step, ids } : { action: step, ids, reason, not_in_gl: notInGl, reversed }),
       }).catch(() => null);
       if (res?.ok) {
-        setResult({ ok: true, text: step === "confirm" ? `ยืนยันนำเข้าแล้ว ${n}` : `ยกเลิกประวัติแล้ว ${n} กดส่งออก GL (สมุดเงินรับ) เพื่อสร้างไฟล์ใหม่` });
+        setResult({ ok: true, text: step === "confirm" ? `ยืนยันนำเข้าแล้ว ${n}` : `ยกเลิกประวัติแล้ว ${n} กดส่งออก GL ของสมุดนั้นเพื่อสร้างไฟล์ใหม่` });
         setPicked(new Set());
         setStep(undefined);
       } else {
@@ -223,7 +235,7 @@ function History({ month }: { month: string }) {
           )}
           <div className="relative overflow-x-auto rounded-lg border border-line">
             <table className="w-full border-collapse text-sm">
-              <caption className="sr-only">ประวัติส่งออก GL สมุดเงินรับ</caption>
+              <caption className="sr-only">ประวัติส่งออก GL</caption>
               <thead className="bg-surface text-left text-grid-head text-muted">
                 <tr>
                   <th scope="col" className={`${TH} w-8`}>
@@ -238,7 +250,7 @@ function History({ month }: { month: string }) {
                       />
                     )}
                   </th>
-                  <th scope="col" className={TH}>เลขที่ใบเสร็จ (RefID1)</th>
+                  <th scope="col" className={TH}>ใบ (เลขที่ใบเสร็จ = RefID1)</th>
                   <th scope="col" className={TH}>วันที่</th>
                   <th scope="col" className={`${TH} ${num}`}>เงินเข้า (บาท)</th>
                   <th scope="col" className={`${TH} ${num}`}>Dr รวม (บาท)</th>
@@ -253,7 +265,10 @@ function History({ month }: { month: string }) {
                     <td className={TD}>
                       {canPick(r) && <input type="checkbox" aria-label={`เลือก${rowName(r)}`} checked={picked.has(r.id)} disabled={!!step} onChange={(e) => toggle([r], e.target.checked)} className={checkbox} />}
                     </td>
-                    <td className={`${TD} whitespace-nowrap tabular-nums`}>{r.kind === "receipt" ? copyable(r.key, "เลขที่ใบเสร็จ") : <span className="text-muted">ปิดส่วนต่าง</span>}</td>
+                    <td className={`${TD} whitespace-nowrap tabular-nums`}>
+                      {byReceipt(r) ? copyable(r.key, "เลขที่ใบเสร็จ") : <span className="text-muted">{KIND_LABEL[r.kind]}</span>}
+                      {r.kind === "manual" && <span className="block text-xs text-muted">บันทึกเอง</span>}
+                    </td>
                     <td className={`${TD} whitespace-nowrap tabular-nums`}>{formatThaiDate(r.doc_date)}</td>
                     <td className={`${TD} ${num}`}><Money value={r.money} /></td>
                     <td className={`${TD} ${num}`}><Money value={r.dr} /></td>
