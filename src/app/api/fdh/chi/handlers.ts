@@ -22,7 +22,7 @@ const FILTERABLE = Object.keys(FILTER_GET) as FilterKey[];
 const LABELS: Record<FilterKey, Record<string, string>> = { level: LEVEL_LABEL, sent: SENT_LABEL };
 const SESSION_SEQ: Record<ChiKind, string> = { ssop: "chi_ssop_session", aipn: "chi_aipn_session" };
 
-type XlsxRow = ChiRow & { level_label: string; issues_text: string; sent_label: string };
+type XlsxRow = ChiRow & { level_label: string; issues_text: string; fix_text: string; sent_label: string };
 const XLSX_COLUMNS = (kind: ChiKind): XlsxColumn<XlsxRow>[] => [
   { key: "date", header: kind === "ssop" ? "วันที่รับบริการ" : "วันที่จำหน่าย", width: 12 },
   { key: "ref", header: kind === "ssop" ? "VN" : "AN", width: 14 },
@@ -34,6 +34,7 @@ const XLSX_COLUMNS = (kind: ChiKind): XlsxColumn<XlsxRow>[] => [
   { key: "claim", header: "ยอดเบิก (บาท)", width: 14, type: "money" },
   { key: "level_label", header: "ผลตรวจ", width: 10 },
   { key: "issues_text", header: "รายละเอียดผลตรวจ", width: 50 },
+  { key: "fix_text", header: "วิธีแก้ไข", width: 60 },
   { key: "sent_label", header: "การส่งออก", width: 18 },
 ];
 
@@ -69,6 +70,7 @@ export function chiHandlers(kind: ChiKind) {
           ...r,
           level_label: LEVEL_LABEL[r.level],
           issues_text: r.issues.map((i) => RULES[i.code].text + (i.detail ? ` (${i.detail})` : "")).join(" ; "),
+          fix_text: r.issues.map((i) => RULES[i.code].fix).join(" ; "),
           sent_label: SENT_LABEL[sentOf(r.batch)] + (r.batch ? ` ชุด #${r.batch.id}` : ""),
         })),
       );

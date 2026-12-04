@@ -162,22 +162,93 @@ export const isNewborn = (c: Pick<AipnCase, "dob" | "regdate">) => {
 // ---- กฎตรวจก่อนส่ง (ตายตัว ไม่ใช้ AI) ----
 
 export type Level = "error" | "warn";
+/** source = ค่านี้อ่านมาจากไหนใน HOSxP, fix = เจ้าหน้าที่ต้องทำอะไร (แสดงใน modal ผลตรวจและ Excel) */
 export const RULES = {
-  pid: { level: "error", text: "เลขบัตรประชาชนไม่ใช่ 13 หลักหรือเลขตรวจสอบผิด" },
-  hmain: { level: "error", text: "ไม่มีรหัสสถานพยาบาลหลัก (HMain 5 หลัก)" },
-  svpid: { level: "error", text: "ไม่มีเลขใบประกอบวิชาชีพของแพทย์ หรือไม่มีคำนำหน้าวิชาชีพ" },
-  pdx: { level: "error", text: "ไม่มีวินิจฉัยโรคหลัก" },
-  pdx_dr: { level: "error", text: "โรคหลักไม่มีเลขใบประกอบของแพทย์ผู้วินิจฉัย หรือไม่มีคำนำหน้าวิชาชีพ" },
-  dr_other: { level: "warn", text: "เลขใบประกอบไม่ตรงรูปแบบ ว/ท/พ/ภ ตามด้วยตัวเลข ส่งตามค่าเดิมแบบโปรแกรม Claim" },
-  items: { level: "error", text: "ไม่มีรายการค่าใช้จ่าย" },
-  tmt: { level: "error", text: "ยาไม่มีรหัสยา สกส./TMT" },
-  claim: { level: "error", text: "ยอดเบิกติดลบหรือมากกว่ายอดรวม" },
-  dchdate: { level: "error", text: "ไม่มีวันเวลาจำหน่าย" },
-  dischs: { level: "error", text: "สถานภาพการจำหน่ายแปลงเป็นรหัส สปสช. ไม่ได้" },
-  discht: { level: "error", text: "ประเภทการจำหน่ายแปลงเป็นรหัส สปสช. ไม่ได้" },
-  income: { level: "warn", text: "ยอดรวมรายการต่างจากยอดค่ารักษาของ HOSxP ตั้งแต่ 1 บาท" },
-  admwt: { level: "warn", text: "ทารกอายุไม่ถึง 28 วันไม่มีน้ำหนักแรกรับ" },
-} as const satisfies Record<string, { level: Level; text: string }>;
+  pid: {
+    level: "error",
+    text: "เลขบัตรประชาชนไม่ใช่ 13 หลักหรือเลขตรวจสอบผิด",
+    source: "เลขบัตรประชาชนในทะเบียนผู้ป่วย (patient.cid)",
+    fix: "ตรวจกับบัตรจริงของผู้ป่วย แล้วแก้ในข้อมูลผู้ป่วยใน HOSxP ให้เป็นเลข 13 หลักที่ถูกต้อง",
+  },
+  hmain: {
+    level: "error",
+    text: "ไม่มีรหัสสถานพยาบาลหลัก (HMain 5 หลัก)",
+    source: "สถานพยาบาลหลักของสิทธิใน visit (visit_pttype.hospmain ถ้าว่างใช้ vn_stat.hospmain) หรือสิทธิใน admission (ipt_pttype.hospmain)",
+    fix: "นำรหัสสถานพยาบาลหลักจากผลตรวจสิทธิประกันสังคมไปใส่ในสิทธิของ visit/admission นี้ใน HOSxP",
+  },
+  svpid: {
+    level: "error",
+    text: "ไม่มีเลขใบประกอบวิชาชีพของแพทย์ หรือไม่มีคำนำหน้าวิชาชีพ",
+    source: "เลขใบประกอบของแพทย์ที่ตรวจ visit นี้ (ovst.doctor) ถ้าไม่มีใช้แพทย์ผู้วินิจฉัย (vn_stat.dx_doctor) จากทะเบียนแพทย์ (doctor.licenseno)",
+    fix: "ใส่เลขใบประกอบในทะเบียนแพทย์ให้ขึ้นต้นด้วย ว/ท/พ/ภ แล้วตามด้วยตัวเลข เช่น ว12345 หรือระบุแพทย์ผู้ตรวจที่ visit นี้",
+  },
+  pdx: {
+    level: "error",
+    text: "ไม่มีวินิจฉัยโรคหลัก",
+    source: "วินิจฉัยโรคหลัก (ประเภท 1) ของ visit/admission (ovstdiag หรือ iptdiag) ผู้ป่วยนอกนับเฉพาะรหัส ICD-10",
+    fix: "บันทึกวินิจฉัยโรคหลักของ visit/admission นี้ใน HOSxP",
+  },
+  pdx_dr: {
+    level: "error",
+    text: "โรคหลักไม่มีเลขใบประกอบของแพทย์ผู้วินิจฉัย หรือไม่มีคำนำหน้าวิชาชีพ",
+    source: "แพทย์ผู้วินิจฉัยโรคหลัก (iptdiag.doctor) และเลขใบประกอบในทะเบียนแพทย์ (doctor.licenseno)",
+    fix: "ระบุแพทย์ผู้วินิจฉัยที่โรคหลัก และใส่เลขใบประกอบของแพทย์คนนั้นในทะเบียนแพทย์ให้ขึ้นต้นด้วย ว/ท/พ/ภ แล้วตามด้วยตัวเลข เช่น ว12345",
+  },
+  dr_other: {
+    level: "warn",
+    text: "เลขใบประกอบไม่ตรงรูปแบบ ว/ท/พ/ภ ตามด้วยตัวเลข ส่งตามค่าเดิมแบบโปรแกรม Claim",
+    source: "เลขใบประกอบของแพทย์ในทะเบียนแพทย์ (doctor.licenseno) ค่าที่พบคือเลขที่จะถูกส่ง",
+    fix: "ส่งได้ แต่ สกส. อาจตีกลับถ้าเลขไม่ถูกต้อง ให้ตรวจเลขใบประกอบของแพทย์คนนี้ในทะเบียนแพทย์",
+  },
+  items: {
+    level: "error",
+    text: "ไม่มีรายการค่าใช้จ่าย",
+    source: "รายการค่าใช้จ่ายของ visit/admission ที่มีจำนวนหรือยอดไม่เป็น 0 (opitemrece)",
+    fix: "ตรวจว่าบันทึกค่าใช้จ่ายของ visit/admission นี้แล้ว ถ้าไม่มีค่าใช้จ่ายที่ต้องเบิก ไม่ต้องส่งรายนี้",
+  },
+  tmt: {
+    level: "error",
+    text: "ยาไม่มีรหัสยา สกส./TMT",
+    source: "รหัสยา สกส. (drugitems.sks_drug_code) ถ้าว่างใช้รหัส TMT (drugitems.tmt_tp_code) ค่าที่พบคือรหัสยา (icode) ที่ขาด แสดงไม่เกิน 5 รายการ",
+    fix: "เพิ่มรหัสยา สกส. หรือรหัส TMT ของยาที่พบในทะเบียนยา แล้วโหลดหน้านี้ใหม่",
+  },
+  claim: {
+    level: "error",
+    text: "ยอดเบิกติดลบหรือมากกว่ายอดรวม",
+    source: "ผลรวมรายการค่าใช้จ่ายหักรายการที่ผู้ป่วยจ่ายเอง (สถานะจ่าย 01/03) ของ opitemrece",
+    fix: "ตรวจสถานะการจ่ายของรายการและส่วนลด ว่ารายการที่ผู้ป่วยจ่ายเองหรือยอดติดลบถูกต้องหรือไม่",
+  },
+  dchdate: {
+    level: "error",
+    text: "ไม่มีวันเวลาจำหน่าย",
+    source: "วันและเวลาจำหน่ายของ admission (ipt.dchdate, ipt.dchtime)",
+    fix: "บันทึกวันและเวลาจำหน่ายของ admission นี้ใน HOSxP ให้ครบทั้งสองค่า",
+  },
+  dischs: {
+    level: "error",
+    text: "สถานภาพการจำหน่ายแปลงเป็นรหัส สปสช. ไม่ได้",
+    source: "สถานภาพการจำหน่ายของ admission (ipt.dchstts) ที่ต้องมีรหัส สปสช. 1–9 ในทะเบียนสถานภาพการจำหน่าย (dchstts.nhso_dchstts)",
+    fix: "เลือกสถานภาพการจำหน่ายที่ admission นี้ ถ้าเลือกแล้วให้ผู้ดูแลทะเบียน HOSxP ตั้งรหัส สปสช. ของสถานภาพนั้น",
+  },
+  discht: {
+    level: "error",
+    text: "ประเภทการจำหน่ายแปลงเป็นรหัส สปสช. ไม่ได้",
+    source: "ประเภทการจำหน่ายของ admission (ipt.dchtype) ที่ต้องมีรหัส สปสช. 1–9 ในทะเบียนประเภทการจำหน่าย (dchtype.nhso_dchtype)",
+    fix: "เลือกประเภทการจำหน่ายที่ admission นี้ ถ้าเลือกแล้วให้ผู้ดูแลทะเบียน HOSxP ตั้งรหัส สปสช. ของประเภทนั้น",
+  },
+  income: {
+    level: "warn",
+    text: "ยอดรวมรายการต่างจากยอดค่ารักษาของ HOSxP ตั้งแต่ 1 บาท",
+    source: "ยอดค่ารักษาที่ HOSxP สรุปไว้ (vn_stat.income หรือ an_stat.income) เทียบกับผลรวมรายการค่าใช้จ่าย ค่าที่พบคือ ยอดสรุปของ HOSxP / ผลรวมรายการ",
+    fix: "มักเกิดจากแก้รายการหลังสรุปยอด ให้บันทึกหรือคำนวณยอด visit/admission นี้ใหม่ใน HOSxP หรือหารายการที่ขาดหรือเกิน",
+  },
+  admwt: {
+    level: "warn",
+    text: "ทารกอายุไม่ถึง 28 วันไม่มีน้ำหนักแรกรับ",
+    source: "น้ำหนักแรกรับของ admission (ipt.bw) ตรวจเฉพาะทารกที่อายุไม่ถึง 28 วันนับถึงวันรับ (วันเกิดจากทะเบียนผู้ป่วย)",
+    fix: "บันทึกน้ำหนักแรกรับของทารกใน admission นี้",
+  },
+} as const satisfies Record<string, { level: Level; text: string; source: string; fix: string }>;
 export type RuleCode = keyof typeof RULES;
 export type Issue = { code: RuleCode; detail?: string };
 export type CheckLevel = Level | "ok";
@@ -206,6 +277,13 @@ function drIssue(code: "svpid" | "pdx_dr", license: string | null): Issue[] {
   if (licenseOut(license)) return [{ code: "dr_other", detail: licenseOut(license) }];
   return [{ code, ...(license && { detail: license }) }];
 }
+
+/** กฎที่แต่ละช่องทางตรวจ (ลำดับแสดงในหน้ากติกา) ; ต้องตรงกับ ssopIssues/aipnIssues (chi.test.mjs ตรวจ) */
+const COMMON_RULES = ["pid", "hmain", "pdx", "items", "tmt", "claim", "income"] as const satisfies RuleCode[];
+export const KIND_RULES: Record<ChiKind, RuleCode[]> = {
+  ssop: [...COMMON_RULES, "svpid", "dr_other"],
+  aipn: [...COMMON_RULES, "pdx_dr", "dr_other", "dchdate", "dischs", "discht", "admwt"],
+};
 
 export function ssopIssues(c: SsopCase): Issue[] {
   return [...common(c), ...drIssue("svpid", c.license)];
