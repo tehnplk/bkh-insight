@@ -131,6 +131,15 @@ figcaption b { color: var(--fg); }
 .tag { display: inline-block; font-size: .8125rem; font-weight: 600; border-radius: 4px; padding: 0 .4rem; border: 1px solid var(--line); background: var(--sunken); color: var(--muted); white-space: nowrap; }
 .tag.admin { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
 .tag.all { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.tag.ready { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+.tag.wait { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+.tag.none { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-line); }
+/* 7 คอลัมน์บีบในคอลัมน์อ่าน 48rem ไม่ได้: กรอบกว้างออกนอกคอลัมน์ได้ถึง 80rem (เว้น gutter + scrollbar) ที่เหลือเลื่อนแนวนอนในกรอบ */
+.table-wrap.wide { width: min(calc(100vw - 56px), 80rem); margin-inline: calc((100% - min(calc(100vw - 56px), 80rem)) / 2); }
+table.rights { min-width: 72rem; }
+table.rights td:first-child { min-width: 9rem; }
+table.rights tbody th { background: var(--sunken); font-weight: 600; }
+table.rights td:first-child { font-weight: 500; }
 
 footer { color: var(--muted); font-size: .875rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
@@ -168,6 +177,7 @@ html { scroll-behavior: smooth; }
         <li><a href="#close">ซ. ตรวจสมุดรายวัน งบทดลอง แล้วปิดงวด</a></li>
       </ol>
     </li>
+    <li><a href="#rights">วิธีตั้งและตัดลูกหนี้ตามสิทธิ</a></li>
     <li><a href="#rules">กติกาการลงบัญชี (ตารางอ้างอิง)</a></li>
     <li><a href="#gotchas">ลำดับที่ต้องระวังและข้อผิดพลาดที่พบบ่อย</a></li>
     <li><a href="#faq">คำถามที่พบบ่อยและการแก้ปัญหา</a></li>
@@ -494,7 +504,7 @@ html { scroll-behavior: smooth; }
       <dt>ใครทำ</dt><dd>ผู้ใช้ทั่วไป</dd>
       <dt>ต้องทำก่อน</dt><dd>นำเข้า STM หรือ REP ที่จะใช้ตัด (ขั้น ก) และมีใบเสร็จของยอดนั้นแล้ว ถ้าตัดด้วย STM ควรนำเข้า REP งวดเดียวกันด้วย ส่วน UC ผู้ป่วยในและ REP อปท. ต้อง<a href="#transfer-receipt">ลงรับเงินโอน</a>ก่อน</dd>
     </dl>
-    <p>แท็บ <span class="ui">STM</span> ตัดเฉพาะบัญชีที่ตั้งค่า "ตัดรายตัว (STM/REP)" ไว้ ปัจจุบันคือ <code class="acct">1102050101.202</code> UC IP, <code class="acct">.216</code> UC OP บริการเฉพาะ (CR), <code class="acct">.217</code> UC IP บริการเฉพาะ, <code class="acct">.222</code> OP Refer, <code class="acct">.401</code> เบิกจ่ายตรงกรมบัญชีกลาง OP, <code class="acct">.402</code> กรมบัญชีกลาง IP, <code class="acct">1102050102.803</code>/<code class="acct">.804</code> กทม. OP/IP และ <code class="acct">1102050102.110</code>/<code class="acct">.111</code> ขสมก. OP/IP (UC ผู้ป่วยในตัดเฉพาะ .202 และ .217 ; STM ของกรมบัญชีกลาง กทม. และ ขสมก. ตัดได้เฉพาะบัญชีของสิทธิตัวเอง และกรอกวันที่และเลขที่ใบเสร็จเองหลังเทียบหนังสือแจ้งยอดเงินโอนกับ STM) บัญชีที่ยังไม่กำหนดบัญชีส่วนต่าง (ขณะนี้ ขสมก.) ปิดส่วนต่างไม่ได้ แต่รับเงินได้ตามปกติ STM รถไฟตัดเฉพาะหนี้สิทธิรถไฟ (pttype T1–T6) ในบัญชีเบิกต้นสังกัด <code class="acct">1102050102.108</code> (OP) / <code class="acct">.109</code> (IP) หนี้ของหน่วยงานอื่นในบัญชีเดียวกันไม่ถูกตัด และยังบันทึกรับเงินเองได้ ส่วนหนี้สิทธิรถไฟ<a href="#receipt">บันทึกรับเงินเอง</a>ไม่ได้ ระบบขึ้น <q>หนี้สิทธิรถไฟตัดด้วย STM ที่หน้าตัดลูกหนี้</q> กันรับซ้ำ ห้ามเพิ่มเงินโอนของรถไฟที่หน้าเงินโอนที่ได้รับ เพราะเงินจะนับสองครั้ง ; STM ของสิทธิที่ระบบยังไม่กำหนดบัญชีแสดงสถานะ "ยังไม่กำหนดบัญชีของสิทธินี้" แท็บ <span class="ui">REP อปท.</span> ตัดเฉพาะ <code class="acct">1102050102.801</code> (OP) และ <code class="acct">1102050102.802</code> (IP) บัญชีอื่นตัดด้วยวิธีอื่น (ขั้น ง จ ฉ)</p>
+    <p>แท็บ <span class="ui">STM</span> ตัดเฉพาะบัญชีที่ตั้งค่า "ตัดรายตัว (STM/REP)" ไว้ ปัจจุบันคือ <code class="acct">1102050101.202</code> UC IP, <code class="acct">.216</code> UC OP บริการเฉพาะ (CR), <code class="acct">.217</code> UC IP บริการเฉพาะ, <code class="acct">.222</code> OP Refer, <code class="acct">.401</code> เบิกจ่ายตรงกรมบัญชีกลาง OP, <code class="acct">.402</code> กรมบัญชีกลาง IP, <code class="acct">1102050102.803</code>/<code class="acct">.804</code> กทม. OP/IP และ <code class="acct">1102050102.110</code>/<code class="acct">.111</code> ขสมก. OP/IP (UC ผู้ป่วยในตัดเฉพาะ .202 และ .217 ; STM ของกรมบัญชีกลาง กทม. และ ขสมก. ตัดได้เฉพาะบัญชีของสิทธิตัวเอง และกรอกวันที่และเลขที่ใบเสร็จเองหลังเทียบหนังสือแจ้งยอดเงินโอนกับ STM) บัญชีที่ยังไม่กำหนดบัญชีส่วนต่างปิดส่วนต่างไม่ได้ แต่รับเงินได้ตามปกติ STM รถไฟตัดเฉพาะหนี้สิทธิรถไฟ (pttype T1–T6) ในบัญชีเบิกต้นสังกัด <code class="acct">1102050102.108</code> (OP) / <code class="acct">.109</code> (IP) หนี้ของหน่วยงานอื่นในบัญชีเดียวกันไม่ถูกตัด และยังบันทึกรับเงินเองได้ ส่วนหนี้สิทธิรถไฟ<a href="#receipt">บันทึกรับเงินเอง</a>ไม่ได้ ระบบขึ้น <q>หนี้สิทธิรถไฟตัดด้วย STM ที่หน้าตัดลูกหนี้</q> กันรับซ้ำ ห้ามเพิ่มเงินโอนของรถไฟที่หน้าเงินโอนที่ได้รับ เพราะเงินจะนับสองครั้ง ; STM ของสิทธิที่ระบบยังไม่กำหนดบัญชีแสดงสถานะ "ยังไม่กำหนดบัญชีของสิทธินี้" แท็บ <span class="ui">REP อปท.</span> ตัดเฉพาะ <code class="acct">1102050102.801</code> (OP) และ <code class="acct">1102050102.802</code> (IP) บัญชีอื่นตัดด้วยวิธีอื่น (ขั้น ง จ ฉ)</p>
     <h4>ขั้นตอน</h4>
     <ol class="steps">
       <li>เปิด <span class="path">ลูกหนี้ › ตัดลูกหนี้</span> แล้วเลือกแท็บ <span class="ui">STM</span> หรือ <span class="ui">REP อปท.</span> คอลัมน์ <span class="ui">ตัดแล้ว (รายการ)</span> บอกว่าตัดไปแล้วกี่รายการจากที่ STM หรือ REP จ่าย
@@ -668,7 +678,7 @@ html { scroll-behavior: smooth; }
         <tr><td>ปิดส่วนต่างของ<b>หนี้ปีงบก่อน</b> กรณีได้รับสูงกว่า</td><td>ลูกหนี้</td><td><code class="acct">3102010102.102</code></td></tr>
       </tbody>
     </table></div>
-    <p class="small">หนี้ปีงบก่อน คือหนี้ที่วันรับบริการ (ผู้ป่วยในใช้วันจำหน่าย) อยู่ก่อนปีงบของวันที่ลงบัญชีส่วนต่าง บัญชีส่วนต่างของหนี้ปีงบเดียวกันดูได้ที่<a href="#rules-stm">ตาราง STM</a> ในหัวข้อ 3</p>
+    <p class="small">หนี้ปีงบก่อน คือหนี้ที่วันรับบริการ (ผู้ป่วยในใช้วันจำหน่าย) อยู่ก่อนปีงบของวันที่ลงบัญชีส่วนต่าง บัญชีส่วนต่างของหนี้ปีงบเดียวกันดูได้ที่<a href="#rules-stm">ตาราง STM</a> ในหัวข้อ 4</p>
   </article>
 
   <!-- ง -->
@@ -1085,8 +1095,70 @@ html { scroll-behavior: smooth; }
 </section>
 
 <!-- ============================================================ -->
+<section id="rights">
+  <h2>3. วิธีตั้งและตัดลูกหนี้ตามสิทธิ</h2>
+  <p>ตารางนี้ตอบว่าหนี้ของแต่ละสิทธิตั้งเมื่อไร ตัดด้วยเงินอะไร ทำที่หน้าไหน และส่วนต่างลงบัญชีไหน บัญชีที่ใช้จริงขึ้นกับกติกาที่ผู้ดูแลระบบตั้งไว้ ถ้าไม่ตรงกับตารางให้ยึดหน้า บัญชีลูกหนี้ตามสิทธิ (ค่าตาราง ณ 4 ธ.ค. 2569) ตารางกว้าง เลื่อนซ้าย-ขวาในกรอบได้</p>
+  <ul class="plain">
+    <li>หนี้ทุกสิทธิตั้งเองทุกคืน 01:00 น. จาก HOSxP: ผู้ป่วยนอกจากใบลูกหนี้ ผู้ป่วยในตามวันจำหน่าย (จำหน่ายตั้งแต่ 1 ต.ค. 2569 ต้องล็อกรายการการเงินก่อน) ดู<a href="#overview">ภาพรวม</a></li>
+    <li>"ส่วนต่าง" ในตารางคือบัญชีที่ลงเมื่อปิดหนี้ด้วยยอดที่ได้รับต่ำกว่า / สูงกว่า ยกเว้นที่เขียนว่า "ตอนตั้งหนี้" หรือ "เงินไม่พอ" (ตัดสิ้นเดือน) ส่วนต่างตอนรับเงิน (ตัดลูกหนี้ หรือบันทึกรับเงิน) ของหนี้ปีงบก่อนลง <code class="acct">3102010102.102</code> แทนบัญชีในตาราง</li>
+    <li>หนี้ที่วันรับบริการ (ผู้ป่วยในใช้วันจำหน่าย) ก่อน 1 ต.ค. 2569 การเงินคีย์ใน GL เอง ระบบตรวจยอดไว้ให้เท่านั้น</li>
+  </ul>
+  <div class="table-wrap wide"><table class="rights">
+    <thead><tr><th>สิทธิ</th><th>บัญชีลูกหนี้</th><th>ตั้งหนี้เมื่อไร (แหล่ง)</th><th>ตัดหนี้ด้วยอะไร</th><th>ทำที่หน้าไหน</th><th>ส่วนต่างลงบัญชีไหน</th><th>สถานะในระบบ</th></tr></thead>
+    <tbody>
+      <tr><th colspan="7" scope="rowgroup">UC (บัตรทอง รวม WEL)</th></tr>
+      <tr><td>UC ผู้ป่วยนอก ใน CUP</td><td><code class="acct">1102050101.201</code></td><td>ใบลูกหนี้ HOSxP รายวัน</td><td>เงินเหมาจ่ายรายหัวที่ลงรับเข้า <code class="acct">4301020105.214</code> ตัดสิ้นเดือนตามวันที่ตั้งหนี้</td><td><a href="/fund/ar-capitation" target="_top">ลูกหนี้ › ตัดหนี้เหมาจ่าย</a></td><td>เงินไม่พอ <code class="acct">4301020105.229</code> (ลงทันทีตอนตัด)</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>UC ผู้ป่วยนอก บริการเฉพาะ (CR: HC และ INST)</td><td><code class="acct">1102050101.216</code> (เลขที่ลูกหนี้ลงท้าย <code>:CR</code>)</td><td>แยกยอด HC + INST ของ visit ออกจาก .201 ตอนตั้งหนี้</td><td>STM UC OP (เงิน PP ลงรายได้ ไม่ใช้ตัดหนี้ ; ติ๊กปิด PP ที่เหลือใน .216 ได้)</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ต่ำกว่า <code class="acct">4301020105.258</code> / สูงกว่า <code class="acct">.260</code></td><td><span class="tag ready">พร้อม</span> <span class="tag wait">AE, AE_DRUG, HC_DRUG ยังไม่แยก</span></td></tr>
+      <tr><td>UC ผู้ป่วยนอก หน่วยบริการประจำต่างจังหวัดหรือไม่พบ</td><td><code class="acct">1102050101.216</code></td><td>ใบลูกหนี้ HOSxP ทั้งใบ</td><td>STM UC OP</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ต่ำกว่า <code class="acct">4301020105.258</code> / สูงกว่า <code class="acct">.260</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>UC ผู้ป่วยนอก นอก CUP ในจังหวัด</td><td><code class="acct">1102050101.203</code> (สังกัด สธ.) · <code class="acct">1102050102.201</code> (นอกสังกัด) · <code class="acct">1102050101.204</code></td><td>ใบลูกหนี้ HOSxP ; .203 และ 1102050102.201 ไม่เกิน 700 บาทต่อครั้ง ส่วนเกินลง <code class="acct">4301020105.239</code> ตอนตั้งหนี้ ; .204 ไม่มีกติกาตั้งหนี้ค่าตั้งต้น</td><td>เงิน OP ANYWHERE ที่ลงรับเข้า .214 ตัดสามบัญชีรวมกันตามวันที่ตั้งหนี้ เท่าที่มีเงิน</td><td><a href="/fund/ar-capitation" target="_top">ลูกหนี้ › ตัดหนี้เหมาจ่าย</a> การ์ด OP ANYWHERE ท้ายหน้า</td><td>เงินไม่พอ <code class="acct">4301020105.239</code> กดลงส่วนต่างเองแยกปุ่ม</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>UC ผู้ป่วยนอก OP Refer</td><td><code class="acct">1102050101.222</code></td><td>ยังไม่มีกติกาตั้งหนี้ (รายต่างจังหวัดหรือไม่พบหน่วยบริการลง .216)</td><td>STM UC OP เมื่อมีหนี้</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a></td><td>ต่ำกว่า <code class="acct">4301020105.239</code> / สูงกว่า <code class="acct">.240</code></td><td><span class="tag none">ยังไม่มี</span></td></tr>
+      <tr><td>UC ผู้ป่วยใน</td><td><code class="acct">1102050101.202</code> · หนี้ย่อยค่าพาหนะส่งต่อ (<code>:CR</code>) และเลนส์แก้วตาเทียม (<code>:LENS</code>) ใน <code class="acct">1102050101.217</code></td><td>วันจำหน่าย (ตั้งแต่ 1 ต.ค. 2569 ต้องล็อกรายการการเงิน)</td><td>STM UC IP ทีละใบเสร็จ (1 ชุดโอน SMT = 1 ใบเสร็จ)</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>.202: ต่ำกว่า <code class="acct">4301020105.231</code> / สูงกว่า <code class="acct">.232</code> · .217: ต่ำกว่า <code class="acct">.251</code> / สูงกว่า <code class="acct">.252</code> · เงินเรียกคืนค่ารักษา .202 ลง <code class="acct">.231</code> ตอนลงรับเงินโอน (ข้ามปีงบลง <code class="acct">3102010102.201</code>)</td><td><span class="tag ready">พร้อม</span> <span class="tag wait">อุทธรณ์ยอดบวกยังพัก</span></td></tr>
+      <tr><td>สร้างเสริมสุขภาพและป้องกันโรค (P&amp;P)</td><td><code class="acct">1102050101.209</code></td><td>ใบลูกหนี้ HOSxP รายวัน</td><td>เงิน P&amp;P ที่ลงรับเข้า <code class="acct">4301020105.217</code> ตัดสิ้นเดือน</td><td><a href="/fund/ar-capitation" target="_top">ลูกหนี้ › ตัดหนี้เหมาจ่าย</a></td><td>เงินไม่พอ <code class="acct">4301020105.257</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+
+      <tr><th colspan="7" scope="rowgroup">ข้าราชการ อปท. และหน่วยงานที่ส่ง STM</th></tr>
+      <tr><td>ข้าราชการ กรมบัญชีกลาง</td><td><code class="acct">1102050101.401</code> OP / <code class="acct">.402</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>STM OFC กรอกวันที่และเลขที่ใบเสร็จเองหลังเทียบหนังสือแจ้งยอดเงินโอน</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ต่ำกว่า <code class="acct">4301020104.405</code> / สูงกว่า <code class="acct">.406</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>อปท.</td><td><code class="acct">1102050102.801</code> OP / <code class="acct">.802</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>REP อปท. (ไม่มี STM) ตัดได้เมื่อเงินโอน SMT ของ REP ลงรับครบและยอดตรง ใบเสร็จตามเงินโอน</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ REP อปท.</td><td>ต่ำกว่า <code class="acct">4301020104.803</code> / สูงกว่า <code class="acct">.804</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>กทม.</td><td><code class="acct">1102050102.803</code> OP / <code class="acct">.804</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>STM กทม. กรอกใบเสร็จเองหลังเทียบหนังสือแจ้งยอดเงินโอน KTB</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ต่ำกว่า <code class="acct">4301020104.807</code> / สูงกว่า <code class="acct">.808</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ขสมก.</td><td><code class="acct">1102050102.110</code> OP / <code class="acct">.111</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>STM ขสมก. กรอกใบเสร็จเองหลังเทียบหนังสือแจ้งยอดเงินโอน KTB</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ต่ำกว่า <code class="acct">4301020104.110</code> / สูงกว่า <code class="acct">.111</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>การรถไฟ (pttype T1–T6)</td><td><code class="acct">1102050102.108</code> OP / <code class="acct">.109</code> IP (บัญชีเดียวกับเบิกต้นสังกัด)</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>STM การรถไฟ ตัดเฉพาะหนี้สิทธิรถไฟ ; บันทึกรับเงินเองไม่ได้</td><td><a href="/fund/ar-settle" target="_top">ลูกหนี้ › ตัดลูกหนี้</a> แท็บ STM</td><td>ปรับรายได้ <code class="acct">4301020104.104</code> (OP) / <code class="acct">.105</code> (IP) ทั้งสองฝั่ง</td><td><span class="tag ready">พร้อม</span> <span class="tag none">ไม่มี REP รถไฟ</span></td></tr>
+
+      <tr><th colspan="7" scope="rowgroup">เรียกเก็บแล้วบันทึกรับเงินรายตัว</th></tr>
+      <tr><td>เบิกต้นสังกัด (13, F1, F2, F9)</td><td><code class="acct">1102050102.108</code> OP / <code class="acct">.109</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>ทำหนังสือเรียกเก็บ แล้วบันทึกรับเงินรายตัว หรือ<a href="#receipt-batch">ใบเสร็จเดียวหลายราย</a></td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a></td><td>ปรับรายได้ <code class="acct">4301020104.104</code> (OP) / <code class="acct">.105</code> (IP) ทั้งสองฝั่ง</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ตรวจสุขภาพข้าราชการ (49)</td><td><code class="acct">1102050101.103</code></td><td>ใบลูกหนี้</td><td>บันทึกรับเงินรายตัวหรือใบเสร็จเดียวหลายราย</td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a></td><td>ยังไม่กำหนดในค่าตั้งต้น (ปิดส่วนต่างไม่ได้จนผู้ดูแลระบบตั้ง)</td><td><span class="tag wait">รอการเงิน (บัญชีส่วนต่าง)</span></td></tr>
+      <tr><td>พรบ.รถ</td><td><code class="acct">1102050102.602</code> OP / <code class="acct">.603</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>เคลมบริษัทประกัน แล้วบันทึกรับเงินรายตัว</td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a></td><td>ปรับรายได้ <code class="acct">4301020104.602</code> (OP) / <code class="acct">.603</code> (IP) ทั้งสองฝั่ง</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ประกันสังคม</td><td>เครือข่าย <code class="acct">1102050101.301</code> OP / <code class="acct">.302</code> IP · อื่น <code class="acct">.309</code> OP / <code class="acct">.308</code> IP · กองทุนทดแทน ฯลฯ <code class="acct">.307</code></td><td>ใบลูกหนี้ / วันจำหน่าย ; เครือข่ายตั้ง 45% (OP) / 55% (IP) ของค่ารักษา ส่วนเกินลง <code class="acct">4301020106.315</code> / <code class="acct">.317</code> ตอนตั้งหนี้</td><td>ยังไม่มีวิธีตัด รอไฟล์ยอดจ่ายจาก รพ.ต้นสังกัด หน้าบันทึกรับเงินไม่กันบัญชีนี้ ถามหัวหน้าการเงินก่อนบันทึก</td><td>–</td><td>ตอนรับเงินยังไม่กำหนด</td><td><span class="tag wait">รอการเงิน</span></td></tr>
+
+      <tr><th colspan="7" scope="rowgroup">บุคคลที่มีปัญหาสถานะและสิทธิ (STP) และต่างด้าว</th></tr>
+      <tr><td>STP ผู้ป่วยนอก ใน CUP</td><td><code class="acct">1102050101.701</code></td><td>ใบลูกหนี้ HOSxP รายวัน</td><td>เงินอุดหนุนเหมาจ่ายรายหัว Stateless ที่ลงรับเข้า <code class="acct">4301020106.712</code> (เพิ่มเองที่หน้าเงินโอนที่ได้รับ) ตัดสิ้นเดือน</td><td><a href="/fund/ar-capitation" target="_top">ลูกหนี้ › ตัดหนี้เหมาจ่าย</a></td><td>เงินไม่พอ <code class="acct">4301020106.711</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>STP อื่น</td><td><code class="acct">1102050101.702</code> OP นอก CUP · <code class="acct">.703</code> OP เบิกส่วนกลาง (ไม่มีกติกาตั้งหนี้ค่าตั้งต้น) · <code class="acct">.704</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>บันทึกรับเงินรายตัว</td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a></td><td>.702/.703 ต่ำกว่า <code class="acct">4301020106.704</code> · .704 ต่ำกว่า <code class="acct">.705</code> / สูงกว่า <code class="acct">.706</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ต่างด้าว ใน CUP (บัตรประกันสุขภาพ สิทธิ 99)</td><td><code class="acct">1102050101.501</code> OP / <code class="acct">.502</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>เงินรับล่วงหน้าค่าบัตร <code class="acct">2103010103.502</code> ตัดสิ้นเดือน</td><td><a href="/fund/fwf-card" target="_top">ลูกหนี้ › บัตรประกันสุขภาพต่างด้าว</a> แท็บตัดหนี้สิ้นเดือน</td><td>เงินไม่พอ <code class="acct">4301020106.505</code> / <code class="acct">.507</code></td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ต่างด้าว นอก CUP</td><td><code class="acct">1102050101.503</code> OP / <code class="acct">.504</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย</td><td>บันทึกรับเงินรายตัว</td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a></td><td>ยังไม่กำหนดในค่าตั้งต้น</td><td><span class="tag wait">รอการเงิน (บัญชีส่วนต่าง)</span></td></tr>
+
+      <tr><th colspan="7" scope="rowgroup">ผู้ป่วยจ่ายเอง</th></tr>
+      <tr><td>ค้างชำระของผู้ป่วย (ทุกสิทธิ ยกเว้น 89)</td><td><code class="acct">1102050102.106</code> OP / <code class="acct">.107</code> IP (เลขที่ลูกหนี้ <code>PA-</code>)</td><td>ทุกคืน: ยอดที่ผู้ป่วยต้องจ่ายใน HOSxP − ใบเสร็จถึงวันรับบริการ/วันจำหน่าย</td><td>ใบเสร็จ HOSxP ที่ออกภายหลัง ระบบตัดเอง (ผ่อนหลายงวดได้) ; อนุเคราะห์ให้บันทึกเป็นส่วนลดใน HOSxP ก่อนออกใบเสร็จ</td><td>ออกใบเสร็จใน HOSxP · ติดตามที่ <a href="/fund/ar-dunning" target="_top">ลูกหนี้ › หนังสือทวงถามค้างชำระ</a></td><td>ไม่มี ไม่ตัดหนี้สูญ</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>เรียกเก็บหน่วยงาน (16 บ้านสองแคว, 44 สวนน้ำบางระกำ)</td><td><code class="acct">1102050102.106</code> OP / <code class="acct">.107</code> IP</td><td>ใบลูกหนี้ / วันจำหน่าย และค้างชำระของผู้ป่วยเหมือนแถวบน</td><td>เรียกเก็บหน่วยงาน แล้วบันทึกรับเงินรายตัว ; ทวงผู้ป่วยได้หลังบันทึก "หน่วยงานไม่จ่าย"</td><td><a href="/fund/ar-ledger" target="_top">ลูกหนี้ › ลูกหนี้ตามผังบัญชี</a> · <a href="/fund/ar-dunning" target="_top">หนังสือทวงถามค้างชำระ</a></td><td>ยังไม่กำหนดในค่าตั้งต้น</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>ชำระเงินเอง (SELF รวม 09, 47)</td><td>–</td><td>ไม่ตั้งลูกหนี้จากใบลูกหนี้ ใช้ค้างชำระของผู้ป่วยแทน</td><td>–</td><td>–</td><td>–</td><td><span class="tag ready">พร้อม</span></td></tr>
+      <tr><td>สวัสดิการ (26, 29, 32)</td><td>–</td><td>ไม่ตั้งลูกหนี้</td><td>–</td><td>–</td><td>–</td><td><span class="tag ready">พร้อม</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small">ผู้ป่วยนอก = OP ผู้ป่วยใน = IP · รหัสที่ขึ้นด้วยจุดใช้ส่วนหน้าเดียวกับรหัสเต็มตัวก่อนหน้าในช่องเดียวกัน เช่น <code class="acct">4301020105.258</code> / <code class="acct">.260</code> คือ <code class="acct">4301020105.260</code></p>
+
+  <div class="callout info">
+    <span class="label">ยังไม่ครบ</span>
+    <ul>
+      <li><b>ประกันสังคม</b> ตั้งหนี้ได้ แต่ยังไม่มีวิธีตัด รอไฟล์ยอดจ่ายจาก รพ.ต้นสังกัดและวิธีจากการเงิน</li>
+      <li><b>OP Refer</b> (<code class="acct">.222</code>) ยังไม่มีกติกาตั้งหนี้</li>
+      <li><b>AE, AE_DRUG, HC_DRUG</b> ยังไม่แยกเข้า <code class="acct">.216</code> ตอนตั้งหนี้ (การเงินตอบแล้ว ยังไม่ได้ทำ) ยอดเหล่านี้ยังอยู่ใน .201</li>
+      <li><b>เงินอุทธรณ์ UC ผู้ป่วยในยอดบวก</b> ยังพัก ให้คงไว้ที่ "รอออกใบเสร็จ" ที่หน้าเงินโอนที่ได้รับ</li>
+      <li><b>REP การรถไฟ</b> ยังนำเข้าไม่ได้ ตัดด้วย STM อย่างเดียว</li>
+    </ul>
+    <p>รายที่ระบบพักไว้ระหว่างดึงยอดหรือตัดลูกหนี้ ดูและติดตามที่ <a href="/fund/ar-cases" target="_top">ลูกหนี้ › ทะเบียนรายที่พัก</a> และอ่านวิธีตรวจที่<a href="#faq-held">หนี้ที่พักไว้</a></p>
+  </div>
+</section>
+
+<!-- ============================================================ -->
 <section id="rules">
-  <h2>3. กติกาการลงบัญชี (ตารางอ้างอิง)</h2>
+  <h2>4. กติกาการลงบัญชี (ตารางอ้างอิง)</h2>
   <p>ค่าที่แสดงคือการตั้งค่าในระบบ ณ วันที่ 25 พ.ย. 2569 ผู้ดูแลระบบแก้ได้ที่หน้า บัญชีลูกหนี้ตามสิทธิ ค่าปัจจุบันให้ยึดตามหน้านั้น</p>
 
   <h3>ตั้งหนี้และกติกาเพดาน/สัดส่วน</h3>
@@ -1172,7 +1244,7 @@ html { scroll-behavior: smooth; }
 
 <!-- ============================================================ -->
 <section id="gotchas">
-  <h2>4. ลำดับที่ต้องระวังและข้อผิดพลาดที่พบบ่อย</h2>
+  <h2>5. ลำดับที่ต้องระวังและข้อผิดพลาดที่พบบ่อย</h2>
   <ol class="steps">
     <li><b>ดึงจาก SMT ก่อนตัดหนี้เหมาจ่ายเสมอ</b> แล้วลงรับด้วยใบเสร็จ วงเงินตัด .201/.209 มาจากเงินโอนที่ลงรับแล้วเท่านั้น ถ้ายังไม่ได้ดึง ยอดที่ขาดจะลงส่วนต่าง .229/.257 ทันที ตอนนี้ยังไม่มีวิธีย้อนส่วนต่างนี้ ให้รอการเงินกำหนดวิธี <b>ห้ามใช้<a href="#adjust">คำขอปรับปรุงลูกหนี้</a>เพื่อย้อน</b> เพราะการเพิ่มหนี้ลง Dr ลูกหนี้ / Cr รายได้ รายได้จะเพิ่มซ้ำ แต่ .229/.257 ยังอยู่</li>
     <li><b>ตัดเรียงเดือน เก่าไปใหม่</b> ทั้งตัดหนี้เหมาจ่ายและบัตรต่างด้าว</li>
@@ -1187,7 +1259,7 @@ html { scroll-behavior: smooth; }
 
 <!-- ============================================================ -->
 <section id="faq">
-  <h2>5. คำถามที่พบบ่อยและการแก้ปัญหา</h2>
+  <h2>6. คำถามที่พบบ่อยและการแก้ปัญหา</h2>
   <dl class="facts" style="grid-template-columns:1fr">
     <dt>หนี้ของ visit เมื่อวานยังไม่ขึ้นในสมุด</dt>
     <dd>รอบตั้งหนี้คือ 01:00 น. ผู้ป่วยนอกต้องมีใบลูกหนี้ ผู้ป่วยในที่จำหน่ายถึง 30 ก.ย. 2569 ไม่ต้องล็อกรายการ แต่ถ้าจำหน่ายตั้งแต่ 1 ต.ค. 2569 ต้องล็อกก่อน ต้องการทันทีกด "ดึงยอดล่าสุด" ดูเวลาดึงล่าสุดที่บรรทัด "ลูกหนี้จาก HOSxP ดึงล่าสุด" ถ้าเวลานี้ไม่เปลี่ยนเกิน 1 วัน หรือมีข้อความ "ดึงยอดเมื่อ … ไม่สำเร็จ" ซ้ำ <b>แจ้งทีมพัฒนา</b> ถ้าขึ้น "รอบดึงยอดที่เริ่ม … ยังไม่มีผล" นานเกิน 10 นาที รอบนั้นหยุดกลางทาง ให้ตรวจสมุดลูกหนี้ก่อนดึงใหม่ ถ้ารอบใดไม่สำเร็จหรือยังไม่มีผล แม้ครั้งเดียว <b>ห้ามตัดหนี้และตัดเหมาจ่าย</b>จนกว่าจะ<a href="#settle-failed-sync">ดึงซ้ำสำเร็จ</a></dd>
@@ -1281,7 +1353,7 @@ html { scroll-behavior: smooth; }
 
 <!-- ============================================================ -->
 <section id="admin">
-  <h2>6. ภาคผนวกสำหรับผู้ดูแลระบบ</h2>
+  <h2>7. ภาคผนวกสำหรับผู้ดูแลระบบ</h2>
   <p>เปิดจากเมนูโปรไฟล์ › ผู้ดูแลระบบ › <b>บัญชีลูกหนี้ตามสิทธิ</b> หน้านี้มีหัวข้อเรียงตามนี้</p>
 
   <h3 id="admin-backfill">ดึงยอดย้อนหลัง</h3>
