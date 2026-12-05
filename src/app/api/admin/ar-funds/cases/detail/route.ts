@@ -16,7 +16,8 @@ export async function GET(request: NextRequest) {
   const code = params.get("code") ?? "";
   const vn = params.get("vn") ?? "";
   if (!/^[A-Z][A-Z0-9_]{0,15}$/.test(code) || !/^\d{1,15}$/.test(vn)) return Response.json({ error: "code หรือ vn ไม่ถูกต้อง" }, { status: 400 });
-  const funds = await loadSubfunds("OP", [vn], await loadLookups(), { names: true, codes: [code] });
+  // anySide: ตารางเทียบเทียบทุกกติกากับ VN ผู้ป่วยนอก (รวมกติกาที่ตั้งบัญชีฝั่ง IP อย่างเดียว) detail ต้องตรงกัน
+  const funds = await loadSubfunds("OP", [vn], await loadLookups(), { names: true, codes: [code], anySide: true });
   const body: CaseDetailData = { fund: funds.get(vn)?.find((f) => f.code === code) ?? null };
   return Response.json(body);
 }

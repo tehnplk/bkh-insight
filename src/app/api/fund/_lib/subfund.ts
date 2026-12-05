@@ -36,16 +36,17 @@ export async function latestRep(side: SubFundSide, keys: string[]): Promise<Map<
 /**
  * กองทุนย่อยต่อ key (OP = VN, IP = AN) จากกติกาที่ตั้งเงื่อนไขแล้ว (ruleReady) และใช้กับฝั่งนี้ (ruleSide) ; ไม่เข้าเกณฑ์ = ไม่มีใน map
  * range: ช่วงวันรับบริการของ OP ทุก key ต้องอยู่ในช่วงนี้ เมื่อ key เกิน CHUNK อ่าน opitemrece ตามวันครั้งเดียวแทนหลายชุด
+ * anySide = ข้ามการกรองฝั่งของกติกา (ใช้กับ /admin/ar-funds ที่เทียบทุกกติกากับ VN ผู้ป่วยนอก) ค่าเริ่มต้น false
  * IP อ่านตาม AN เสมอ (ห้ามสแกน opitemrece ตามวันของผู้ป่วยใน) ; names = เติมชื่อรายการ (ใช้แสดงผล ตัวกรองไม่ต้องใช้) ; codes = เฉพาะกติกาเหล่านี้
  */
 export async function loadSubfunds(
   side: SubFundSide,
   keys: string[],
   lk: Lookups,
-  opts: { range?: { start: string; end: string }; names?: boolean; codes?: string[] } = {},
+  opts: { range?: { start: string; end: string }; names?: boolean; codes?: string[]; anySide?: boolean } = {},
 ): Promise<Map<string, SubFund[]>> {
   if (!keys.length) return new Map();
-  const rules = await withAdpIcodes((await loadFundRules()).filter((r) => ruleReady(r) && ruleSide(r, side) && (!opts.codes || opts.codes.includes(r.code))));
+  const rules = await withAdpIcodes((await loadFundRules()).filter((r) => ruleReady(r) && (opts.anySide || ruleSide(r, side)) && (!opts.codes || opts.codes.includes(r.code))));
   if (!rules.length) return new Map();
   const ptOf = (rs: FundRule[]) => {
     const funds = new Set(rs.flatMap((r) => r.hipdata_codes));

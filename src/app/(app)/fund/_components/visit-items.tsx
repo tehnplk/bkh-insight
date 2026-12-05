@@ -68,16 +68,19 @@ type ItemCategory<T extends VisitItem> = CategoryAmount & { items: T[] };
 /**
  * ตารางรายการค่าใช้จ่ายแยกหมวด income พับได้ (ใช้ทั้ง /fund/opd-fund และ /fund/uc-debtor)
  * `open` = กางทุกหมวดตอนเริ่ม, `tag` = ป้ายต่อท้ายชื่อรายการ, `children` = แถวรวมท้ายกรอบ
+ * `highlight` = รายการที่เข้าเกณฑ์: แถวพื้น accent-soft + ป้าย "เข้าเกณฑ์" (ไม่ใช้สีอย่างเดียว) และกางหมวดที่มีรายการนั้นแม้ `open` เป็น false
  */
 export function ItemCategories<T extends VisitItem>({
   categories,
   open = true,
   tag,
+  highlight,
   children,
 }: {
   categories: ItemCategory<T>[];
   open?: boolean;
   tag?: (item: T) => ReactNode;
+  highlight?: (item: T) => boolean;
   children?: ReactNode;
 }) {
   if (categories.length === 0) {
@@ -86,7 +89,7 @@ export function ItemCategories<T extends VisitItem>({
   return (
     <div className="overflow-hidden rounded-lg border border-line">
       {categories.map((c) => (
-        <details key={c.income_code} open={open} className="group border-b border-line last:border-b-0">
+        <details key={c.income_code} open={open || c.items.some((it) => highlight?.(it))} className="group border-b border-line last:border-b-0">
           <summary
             className={`flex cursor-pointer list-none items-center gap-2 bg-surface-sunken px-3 py-2 hover:bg-hover [&::-webkit-details-marker]:hidden ${focusRing}`}
           >
@@ -114,8 +117,12 @@ export function ItemCategories<T extends VisitItem>({
               </thead>
               <tbody>
                 {c.items.map((it, i) => (
-                  <tr key={`${it.icode}-${i}`} className="border-t border-line">
-                    <td className="py-1.5 pr-3 pl-9 break-words">{it.name}{tag?.(it)}</td>
+                  <tr key={`${it.icode}-${i}`} className={`border-t border-line ${highlight?.(it) ? "bg-accent-soft" : ""}`}>
+                    <td className="py-1.5 pr-3 pl-9 break-words">
+                      {it.name}
+                      {highlight?.(it) && <span className="ml-1.5 inline-block rounded border border-line px-1 text-xs whitespace-nowrap text-accent-text">เข้าเกณฑ์</span>}
+                      {tag?.(it)}
+                    </td>
                     <td className={`px-3 py-1.5 ${num}`}>{it.qty.toLocaleString("th-TH")}</td>
                     <td className={`px-3 py-1.5 ${num}`}><Money value={it.unitprice} /></td>
                     <td className={`py-1.5 pr-3 pl-3 ${num}`}><Money value={it.amount} /></td>

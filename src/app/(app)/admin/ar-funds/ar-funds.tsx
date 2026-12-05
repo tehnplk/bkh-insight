@@ -619,7 +619,7 @@ function CaseDetail({ code, row }: { code: string; row: CaseRow }) {
           </div>
         )}
       </CaseSection>
-      <DebtorItems vn={row.vn} an={null} />
+      <DebtorItems vn={row.vn} an={null} highlight={f?.items.map((it) => it.icode)} />
     </div>
   );
 }
