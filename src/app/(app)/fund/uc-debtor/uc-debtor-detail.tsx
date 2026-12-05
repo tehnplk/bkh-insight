@@ -114,12 +114,13 @@ const SumRow = ({ label, value, strong }: { label: string; value: number; strong
   </div>
 );
 
-/** รายการค่าใช้จ่ายของ visit/admission (HOSxP opitemrece) มี an ใช้ an ไม่งั้นใช้ vn; ไม่ส่ง debtor = ไม่เทียบส่วนต่าง */
-export function DebtorItems({ vn, an, debtor }: { vn: string | null; an: string | null; debtor?: number }) {
+/** รายการค่าใช้จ่ายของ visit/admission (HOSxP opitemrece) มี an ใช้ an ไม่งั้นใช้ vn; ไม่ส่ง debtor = ไม่เทียบส่วนต่าง ; highlight = icode ที่เข้าเกณฑ์ (ไฮไลต์แถว) */
+export function DebtorItems({ vn, an, debtor, highlight }: { vn: string | null; an: string | null; debtor?: number; highlight?: string[] }) {
   const q: Record<string, string> = an ? { an } : { vn: vn ?? "" };
   const { loading, data, error, retry } = useJson<DebtorItemsResponse>(`/api/fund/uc-debtor/items?${new URLSearchParams(q)}`);
   const count = data?.categories.reduce((n, c) => n + c.items.length, 0) ?? 0;
   const gap = data && debtor != null ? Math.round((data.debtor - debtor) * 100) / 100 : 0;
+  const marked = highlight?.length ? new Set(highlight) : undefined;
 
   return (
     <Section title="รายการค่าใช้จ่าย">
@@ -129,7 +130,7 @@ export function DebtorItems({ vn, an, debtor }: { vn: string | null; an: string 
         <LoadError what="รายการค่าใช้จ่าย" error={error} retry={retry} />
       ) : (
         <>
-          <ItemCategories categories={data.categories} open={count <= OPEN_MAX_ITEMS} tag={paidTag}>
+          <ItemCategories categories={data.categories} open={count <= OPEN_MAX_ITEMS} tag={paidTag} highlight={marked && ((it: DebtorItem) => marked.has(it.icode))}>
             <div className="border-t-2 border-line py-1">
               <SumRow label="ลูกหนี้สิทธิ (บาท)" value={data.debtor} strong />
               <SumRow label="ชำระเอง/อื่นๆ (บาท)" value={data.other} />
