@@ -2,6 +2,8 @@
 
 ไฟล์สำรองคือ `pg_dump -Fc` ของฐาน insight ที่เข้ารหัสด้วย gpg (AES256, รหัสผ่าน `BACKUP_PASSWORD`) ชื่อ `bkh-insight-YYYYMMDD-HHMMSS-<nightly|manual|premigrate>.dump.gpg` อยู่ใน `BACKUP_DIR` (ค่าเริ่มต้น `/var/backups/bkh-insight`) คู่กับ sidecar `<ไฟล์>.json` (ขนาด, SHA-256, ผู้ดาวน์โหลด) ส่วน `status.json` คือผลรอบสำรองล่าสุด และ `verify.json` คือผลทดสอบกู้คืนล่าสุด ไฟล์บน server เก็บ 5 วัน ต้องดาวน์โหลดเก็บไว้นอก server เองจาก `/admin/backup` (admin)
 
+หน้า `/admin/backup` มีหัวข้อ "วิธีกู้คืน" สรุปจากไฟล์นี้ (`src/app/(app)/admin/backup/restore-guide.tsx`) แก้ขั้นตอนกู้คืนในไฟล์นี้ต้องแก้หน้านั้นด้วย
+
 ฐาน `his` (HOSxP) ไม่อยู่ในระบบนี้
 
 ## ติดตั้ง (บน server ทำครั้งเดียว จาก `/var/www/bkh-insight`)
@@ -80,9 +82,9 @@ pg_restore --list insight.dump | head                                  # ตร�
 หยุดแอปก่อน ไม่ให้มีการเขียนระหว่างกู้ และสำรองสภาพปัจจุบันไว้อีกชุดก่อนทับ (`bash scripts/backup-db.sh manual`) ถ้าฐานยังเปิดได้:
 
 ```bash
-sudo systemctl stop bkh-insight bkh-insight-ar-sync.timer bkh-insight-backup.timer
+sudo systemctl stop bkh-insight bkh-insight-ar-sync.timer bkh-insight-backup.timer bkh-insight-backup-verify.timer
 pg_restore --clean --if-exists --no-owner --no-acl -h <INSIGHT_HOST> -U <INSIGHT_USER> -d <INSIGHT_DATABASE> insight.dump
-sudo systemctl start bkh-insight bkh-insight-ar-sync.timer bkh-insight-backup.timer
+sudo systemctl start bkh-insight bkh-insight-ar-sync.timer bkh-insight-backup.timer bkh-insight-backup-verify.timer
 ```
 
 ฐานหายทั้งฐาน: สร้างใหม่ก่อน `sudo -u postgres createdb -O <INSIGHT_USER> <INSIGHT_DATABASE>` แล้วรันคำสั่งเดิม (ไม่ต้องใช้ `--clean`)

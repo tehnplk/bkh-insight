@@ -7,6 +7,7 @@ import { formatThaiDate } from "@/lib/thai-date";
 import type { BackupAlert, BackupFile, BackupKind, BackupRun, BackupVerify } from "@/lib/backup-status";
 import { Notice, Skeleton, btn, focusRing, num, useJson } from "@/app/(app)/fund/_components/ui";
 import type { BackupData } from "@/app/api/admin/backup/route";
+import { RestoreGuide } from "./restore-guide";
 
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
@@ -206,6 +207,8 @@ export function Backups() {
           </section>
         </>
       )}
+
+      <RestoreGuide />
     </div>
   );
 }
