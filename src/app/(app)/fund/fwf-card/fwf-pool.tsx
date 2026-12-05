@@ -387,12 +387,13 @@ function TypeRow({ t, onSaved }: { t: CardTypeRow; onSaved: (r: Result) => void 
   const [label, setLabel] = useState(t.label);
   const [months, setMonths] = useState(String(t.months));
   const [pool, setPool] = useState(t.pool_amount == null ? "" : Number(t.pool_amount).toFixed(2));
+  const [opPct, setOpPct] = useState(t.op_pct == null ? "" : Number(t.op_pct).toFixed(2));
   const [active, setActive] = useState(t.active);
   const [note, setNote] = useState(t.note ?? "");
   const [pending, startTransition] = useTransition();
   const save = () =>
     startTransition(async () => {
-      const r = await send<{ filled: number }>("/api/fund/fwf-card/card-type", "PATCH", { id: t.id, label, months: Number(months), pool_amount: pool === "" ? null : Number(pool), active, note });
+      const r = await send<{ filled: number }>("/api/fund/fwf-card/card-type", "PATCH", { id: t.id, label, months: Number(months), pool_amount: pool === "" ? null : Number(pool), op_pct: opPct === "" ? null : Number(opPct), active, note });
       onSaved(r.ok ? { ok: true, text: `บันทึก ${label} แล้ว${r.body.filled ? ` · เติมยอดให้บัตร ${formatCount(r.body.filled)} ใบที่ยังไม่มียอด` : ""}` } : { ok: false, text: r.error });
     });
   return (
@@ -403,6 +404,10 @@ function TypeRow({ t, onSaved }: { t: CardTypeRow; onSaved: (r: Result) => void 
       <td className={TD}>
         <input aria-label="เงินรับล่วงหน้าต่อใบ (บาท)" inputMode="decimal" value={pool} onChange={(e) => setPool(e.target.value)} className={`${FIELD} w-28 text-right ${pool === "" ? "border-warning-line" : ""}`} />
         {pool === "" && <span className="mt-1 block"><Flag tone="warning">ยังไม่กำหนด</Flag></span>}
+      </td>
+      <td className={TD}>
+        <input aria-label="สัดส่วนรายได้ OP (%)" inputMode="decimal" value={opPct} onChange={(e) => setOpPct(e.target.value)} className={`${FIELD} w-20 text-right ${opPct === "" ? "border-warning-line" : ""}`} />
+        {opPct === "" && <span className="mt-1 block"><Flag tone="warning">ยังไม่กำหนด</Flag></span>}
       </td>
       <td className={TD}><input type="checkbox" aria-label="ใช้งาน" checked={active} onChange={(e) => setActive(e.target.checked)} className="size-4 accent-accent" /></td>
       <td className={TD}><input aria-label="หมายเหตุ" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} className={`${FIELD} w-56`} /></td>
@@ -428,6 +433,7 @@ export function CardTypes() {
             <th className={TH}>ชื่อ</th>
             <th className={TH}>อายุ (เดือน)</th>
             <th className={TH}>เงินรับล่วงหน้าต่อใบ (บาท)</th>
+            <th className={TH}>รายได้ OP (%)</th>
             <th className={TH}>ใช้งาน</th>
             <th className={TH}>หมายเหตุ</th>
             <th className={TH}>แก้ล่าสุด</th>

@@ -70,10 +70,10 @@ export const fail = (error: string, status = 400) => Response.json({ error }, { 
 
 /* ---------- ชนิดบัตร ---------- */
 
-export const TYPES_SQL = `SELECT id::text AS id, icode, unit_price, label, months, pool_amount, active, note, updated_by,
+export const TYPES_SQL = `SELECT id::text AS id, icode, unit_price, label, months, pool_amount, op_pct, active, note, updated_by,
   to_char(updated_at, 'YYYY-MM-DD HH24:MI') AS updated_at
 FROM fwf_card_type ORDER BY icode, unit_price DESC`;
-export type CardTypeRow = CardType & { note: string | null; updated_by: string | null; updated_at: string };
+export type CardTypeRow = CardType & { op_pct: string | null; note: string | null; updated_by: string | null; updated_at: string };
 export const loadTypes = () => insightQuery<CardTypeRow>(TYPES_SQL);
 const icodesOf = (types: CardType[]) => [...new Set(types.filter((t) => t.active).map((t) => t.icode))];
 

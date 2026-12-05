@@ -150,7 +150,34 @@ test("เงินเรียกคืน UC IP (transfer ถูกหักค
   ]);
 });
 
-test("release (โอนคงเหลือบัตรต่างด้าวไปเงินบำรุง): Dr เงินรับล่วงหน้า / Cr รายได้ที่การเงินยังไม่กำหนดรหัส", () => {
-  const lines = journalLines([{ account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, n: 2, amount: "1500" }]);
-  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.cr_type, l.cr_code, l.amount]), [["โอนเงินบำรุง", "pool", "2103010103.502", "revenue", null, 1500]]);
+const rel = (amount, op_pct, o = {}) => ({ account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, n: 2, amount, op_pct, ...o });
+const split = (g) => { const m = Object.fromEntries(relRows([g]).map((r) => [r[2], r[3]])); return [m["4301020106.503"], m["4301020106.504"]]; };
+const relRows = (groups) => journalLines(groups).map((l) => [l.dr_type, l.dr_code, l.cr_code, l.amount]);
+
+test("release (การเงิน 5 ธ.ค. 2569): Dr เงินรับล่วงหน้า / Cr .503 OP กับ .504 IP ตาม op_pct + เงินฝากบำรุง Dr .101 / Cr .102 เต็มยอด", () => {
+  assert.deepEqual(relRows([rel("1500", "40.00")]), [
+    ["cash", "1101030102.101", "1101030102.102", 1500],
+    ["pool", "2103010103.502", "4301020106.503", 600],
+    ["pool", "2103010103.502", "4301020106.504", 900],
+  ]);
+  assert.equal(journalLines([rel("1500", 40)])[0].kind, "โอนเงินบำรุง");
+});
+
+test("release: ปัดสตางค์ OP ให้ IP รับส่วนเหลือ ผลรวมเท่ายอดเดิม (ครึ่งสตางค์ปัดขึ้น) ; 0% และ 100% ไม่มีบรรทัดว่าง", () => {
+  // 100.01 × 33.33% = 33.3333 → OP 33.33 IP 66.68
+  assert.deepEqual(split(rel("100.01", "33.33")), [33.33, 66.68]);
+  // 0.05 × 50% = 0.025 → OP 0.03 (5 สตางค์ × 50% = 2.5 ปัดขึ้น 3) IP 0.02
+  assert.deepEqual(split(rel("0.05", "50")), [0.03, 0.02]);
+  assert.deepEqual(relRows([rel("914", "0")]).map((r) => r[2]), ["1101030102.102", "4301020106.504"]);
+  assert.deepEqual(relRows([rel("914", "100")]).map((r) => r[2]), ["1101030102.102", "4301020106.503"]);
+});
+
+test("release: หลายวัน/หลายสัดส่วนรวมต่อบรรทัด ; ชนิดบัตรไม่กำหนด op_pct = Cr บัญชียังไม่กำหนดเต็มยอด (code null) แต่คู่เงินฝากยังลง", () => {
+  const lines = journalLines([rel("1000", "50"), rel("500", "20"), rel("300", null)]);
+  const byCr = Object.fromEntries(lines.map((l) => [l.cr_code, l.amount]));
+  assert.equal(byCr["4301020106.503"], 600); // 500 + 100
+  assert.equal(byCr["4301020106.504"], 900); // 500 + 400
+  assert.equal(byCr["1101030102.102"], 1800);
+  const unset = lines.find((l) => l.cr_code === null);
+  assert.deepEqual([unset.dr_code, unset.cr_type, unset.amount], ["2103010103.502", "revenue", 300]);
 });

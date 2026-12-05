@@ -14,15 +14,16 @@ import { addVoucher, buildInTime, xlsxBuffer, zipResponse } from "./zip";
 
 // ยอดรวมต่อ (วัน, ผู้ป่วย, บัญชี, kind, source, หนี้ก่อน GL_START, เครื่องหมาย) = SQL ของ ar-journal แยกรายวัน ; glBook เลือกแถวของสมุดเอง
 // prior_ref ไม่ใช้ชื่อ prior_year เพราะ journalLines ใช้ prior_year เลือกบัญชีส่วนต่างของ stm/manual
-// UNION: โอนคงเหลือบัตรต่างด้าวที่หมดอายุไปเงินบำรุง (fwf_card_release ตาม released_on) เป็น kind release ของสมุดทั่วไป ไม่มีบัญชีลูกหนี้
+// UNION: โอนคงเหลือบัตรต่างด้าวที่หมดอายุไปเงินบำรุง (fwf_card_release ตาม released_on แยกตาม op_pct ของชนิดบัตร) เป็น kind release ของสมุดทั่วไป ไม่มีบัญชีลูกหนี้
 const SQL = `SELECT l.entry_date::text AS entry_date, l.patient_type, l.account_code, a.name AS account_name, l.kind, l.source, a.revenue_code, a.diff_under_code, a.diff_over_code,
-  cb.clear_code, cb.clear_short_code, COALESCE(l.ref_date < $3::date, false) AS prior_ref, count(*)::int AS n, SUM(l.amount) AS amount
+  cb.clear_code, cb.clear_short_code, COALESCE(l.ref_date < $3::date, false) AS prior_ref, count(*)::int AS n, SUM(l.amount) AS amount, NULL::numeric AS op_pct
 FROM ar_ledger l LEFT JOIN ar_account a ON a.code = l.account_code LEFT JOIN ar_capitation_batch cb ON cb.id = l.capitation_batch_id
 WHERE l.entry_date BETWEEN $1 AND $2
 GROUP BY l.entry_date, l.patient_type, l.account_code, a.name, l.kind, l.source, a.revenue_code, a.diff_under_code, a.diff_over_code, cb.clear_code, cb.clear_short_code, prior_ref, sign(l.amount)
 UNION ALL
-SELECT r.released_on::text, '', NULL, NULL, 'release', 'fwf', NULL, NULL, NULL, NULL, NULL, false, count(*)::int, SUM(r.amount)
-FROM fwf_card_release r WHERE r.released_on BETWEEN $1 AND $2 GROUP BY r.released_on`;
+SELECT r.released_on::text, '', NULL, NULL, 'release', 'fwf', NULL, NULL, NULL, NULL, NULL, false, count(*)::int, SUM(r.amount), t.op_pct
+FROM fwf_card_release r JOIN fwf_card c ON c.id = r.card_id JOIN fwf_card_type t ON t.id = c.card_type_id
+WHERE r.released_on BETWEEN $1 AND $2 GROUP BY r.released_on, t.op_pct`;
 
 type SummaryRow = { thai: string; date: string; book: string; status: string; budget?: string; note?: string; n?: number; dr?: number; cr?: number; file?: string; prior?: string };
 const lineText = (v: GlBookExport["prior"]) =>
