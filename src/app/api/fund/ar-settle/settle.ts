@@ -632,18 +632,21 @@ function matchFunds<T extends FundTransfer>(totals: Record<string, string | numb
   return { gross, net, free, batches, eitherOk: batches.every((b) => b.picks.length === 1) };
 }
 
-/** late = กองทุนที่แถวนี้จ่ายใช้ตัดหนี้แล้ว, unsure = แยกไม่ได้ว่าจ่ายกองทุนใด และมีกองทุนที่เป็นไปได้ตัดไปแล้ว ; keys = กองทุนที่เป็นไปได้ (ว่าง = กองทุนที่ระบบไม่รู้จัก) */
-export type LateFund = { status: "late" | "unsure"; keys: string[] };
+/**
+ * late = กองทุนที่แถวนี้จ่ายใช้ตัดหนี้แล้ว, unsure = แยกไม่ได้ว่าจ่ายกองทุนใด และมีกองทุนที่เป็นไปได้ตัดไปแล้ว ; keys = กองทุนที่เป็นไปได้ (ว่าง = กองทุนที่ระบบไม่รู้จัก)
+ * legacy = งวดที่ตัดทั้งบรรทัดแบบเดิม (settle_key NULL) บอกไม่ได้ว่าเงินนี้มาหลังตัดหนี้ หรือเป็นเงินของรอบที่ตัดไปแล้ว
+ */
+export type LateFund = { status: "late" | "unsure" | "legacy"; keys: string[] };
 /**
  * เงินโอน t ของงวด UC ผู้ป่วยในมาหลังตัดหนี้ไหม (null = กองทุนนี้ยังไม่ตัด) ; lines = ทุกไฟล์ STM ของงวด, rows = เงินโอนทั้งงวดที่ไม่ยกเลิกรวม t (ว่าง = ไม่แยกกองทุนร่วมด้วยยอด)
- * นับจากแถว settle ของส่วนปกติ (done_keys): ตัดบางรายก็ถือว่าใช้เงินกองทุนนั้นแล้ว, "" (แบบเดิม ตัดทั้งบรรทัด) = ทุกกองทุน, ชุดที่ปิดส่วนต่างอย่างเดียวไม่มีแถว settle จึงไม่นับ
+ * นับจากแถว settle ของส่วนปกติ (done_keys): ตัดบางรายก็ถือว่าใช้เงินกองทุนนั้นแล้ว, "" (แบบเดิม ตัดทั้งบรรทัด) = legacy ทุกกองทุน, ชุดที่ปิดส่วนต่างอย่างเดียวไม่มีแถว settle จึงไม่นับ
  * จับคู่กองทุนด้วย matchFunds ตัวเดียวกับใบเสร็จของหน้าตัดหนี้ (receiptParts) ; แยก AE/HC_DRUG ไม่ได้ = ไม่เดา
  */
 export function lateFund(t: FundTransfer, lines: Pick<StmLine, "section" | "fund_amounts" | "done_keys">[], deduction: string | number, rows: FundTransfer[]): LateFund | null {
   const done = new Set((lines as StmLine[]).filter(isNormal).flatMap((l) => l.done_keys ?? []));
   if (!done.size) return null;
   let keys = transferKeys(t);
-  if (done.has("")) return { status: "late", keys };
+  if (done.has("")) return { status: "legacy", keys };
   if (!keys.length) return { status: "unsure", keys };
   if (keys.length > 1) {
     const m = matchFunds(keyTotals(lines as StmLine[]).totals, deduction, rows);

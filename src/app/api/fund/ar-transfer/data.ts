@@ -8,7 +8,7 @@ import { keyLabels, lateFund } from "../ar-settle/settle";
 import { loadPeriod, loadRepStates, replacedSql } from "../ar-settle/sql";
 import { LEDGER_START } from "../ar-sync/ledger";
 import { fiscalYearOf, parseFiscalYear } from "../uc-dashboard/dashboard";
-import { CAP_LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch, fundOfKey, ipPeriod, keyBudgetYear, mapKey, receiptBatches, settleRef, type DebtorRule, type FundMapEntry, type FundSide, type PendingLine, type ReceiptBatch, type UsedReceipt } from "./transfer";
+import { CAP_LATE_ACCOUNT, LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch, fundOfKey, ipPeriod, isIpAppeal, keyBudgetYear, mapKey, receiptBatches, settleRef, type DebtorRule, type FundMapEntry, type FundSide, type PendingLine, type ReceiptBatch, type UsedReceipt } from "./transfer";
 
 /** การยกเลิกรายการที่นำกลับแล้ว (cancel_history) ; receipt_* = ใบเสร็จที่มีอยู่ตอนยกเลิก เวลาเป็น ISO เวลาไทย */
 export type CancelRecord = {
@@ -124,9 +124,9 @@ export function parseFy(params: URLSearchParams): number | null {
 
 export const loadFunds = () => insightQuery<FundMapRow>(FUNDS_SQL);
 
-/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน/เงินเรียกคืน/เหมาจ่ายติดลบหลังตัด + บัญชีที่ SMT แนะนำ (ชื่อจาก SMT) + บัญชีที่จับคู่ใน mapping */
+/** บัญชีที่เลือกได้: ผังบัญชีลูกหนี้ (ar_account) + บัญชีงบปีก่อน/เงินเรียกคืน/เงินที่มาหลังตัดหนี้/เหมาจ่ายติดลบหลังตัด + บัญชีที่ SMT แนะนำ (ชื่อจาก SMT) + บัญชีที่จับคู่ใน mapping */
 export async function loadAccounts(funds: FundMapRow[]): Promise<AccountOption[]> {
-  const out = new Map([PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, CAP_LATE_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
+  const out = new Map([PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, LATE_ACCOUNT, CAP_LATE_ACCOUNT, ...(await insightQuery<AccountOption>("SELECT code, name, settles_by_stm AS stm FROM ar_account"))].map((a) => [a.code, a]));
   // ชื่อจาก SMT เป็นชื่อของบัญชีใน fund_key เท่านั้น ใช้กับบัญชีที่จับคู่ต่างจากนั้นไม่ได้
   const named = [...funds.map((f) => [f.fund_key.split("|")[1], f.smt_account_name]), ...funds.map((f) => [f.account_code, null])];
   for (const [code, name] of named) {
@@ -226,20 +226,42 @@ export async function receiptLock(tx: InsightTx, removed: (SettleKeys & { accoun
     : null;
 }
 
-/* ---------- เงินเข้าบัญชีที่ตัดรายตัวซึ่งยังลงรับไม่ได้ ---------- */
+/* ---------- เงินที่มาหลังตัดหนี้ และเงินที่ยังลงรับไม่ได้ ---------- */
 
-/** การเงินยังไม่ตอบคำถามข้อ 16 (วิธีลงบัญชีเงินที่มาหลังตัดหนี้) */
-const LATE_NOTE = "การเงินยังไม่กำหนดวิธีลงบัญชีเงินที่มาหลังตัดหนี้ (คำถามข้อ 16)";
 export const KEEP_PENDING = "ให้คงรายการไว้ที่รอออกใบเสร็จ ห้ามเปลี่ยนบัญชีหรือวันที่ เพิ่มรายการเอง หรือเลือกไม่นำมาลงบัญชีเพื่อให้รับได้";
+/** การเงินตอบข้อ 13 เฉพาะเงิน UC ผู้ป่วยใน ; เงิน อปท. ที่มาหลังตัดหนี้ยังรอคำถามข้อ 16 */
+const LGO_NOTE = "การเงินยังไม่กำหนดวิธีลงบัญชีเงิน อปท. ที่มาหลังตัดหนี้ (คำถามข้อ 16)";
+const CHECK_NOTE = "ต้องให้การเงินตรวจ ระบบยังลงบัญชีให้ไม่ได้";
+
+// รายในส่วนอุทธรณ์ของไฟล์ STM UC ผู้ป่วยในงวดเดียวกัน ($1 = เดือนบริการ YYYY-MM-01, $2 = run_no) และ AN ที่ยังมีหนี้คงเหลือ > 0 ในบัญชีที่ตัดรายตัว
+//   lines = บรรทัดส่วนอุทธรณ์ (0 = ยังไม่นำเข้าไฟล์ที่มีส่วนอุทธรณ์), no_an = บรรทัดที่หา AN ไม่ได้, open = AN ที่ยังมีหนี้คงเหลือ (ยอดคงเหลือแบบ DEBTS_SQL ของ ar-settle)
+const APPEAL_OPEN_SQL = `WITH lines AS MATERIALIZED (
+  SELECT COALESCE(NULLIF(r.an, ''), rr.an) AS an
+  FROM stm_file f JOIN stm_row r ON r.stm_file_id = f.id AND r.section IN ('appeal', 'd1_appeal')
+  LEFT JOIN rep_row rr ON rr.tran_id = r.tran_id AND rr.scheme = f.scheme
+  WHERE f.scheme = 'UCS' AND f.patient_type = 'IP' AND f.period_month = $1::date AND f.run_no = $2)
+SELECT (SELECT count(*) FROM lines)::int AS lines, (SELECT count(*) FROM lines WHERE an IS NULL)::int AS no_an,
+  (SELECT count(DISTINCT s.an) FROM ar_ledger s
+   JOIN ar_account a ON a.code = s.account_code AND a.settles_by_stm
+   CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
+     WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+   WHERE s.kind = 'set' AND s.source = 'ipt' AND s.patient_type = 'IP' AND s.an IN (SELECT an FROM lines WHERE an IS NOT NULL) AND b.balance > 0)::int AS open`;
+
+/** hold = id -> เหตุที่ยังลงรับไม่ได้ (409) ; late = id ที่ไม่มีหนี้ให้ตัดแล้ว ลงรับด้วย receiveAccount late (lateAccount: .232/.231/3102010102.201) */
+export type LateCheck = { hold: Map<string, string>; late: Set<string> };
 
 /**
- * แถว SMT ที่ยังลงรับไม่ได้ เพราะเงินมาหลังตัดหนี้รายตัว หรือ อปท. ไม่พบบรรทัดของ REP จึงตัดไม่ได้ (ตรวจ "ใช้ตัดแล้ว" ก่อน): id -> เหตุผล ; ผู้เรียกส่งเฉพาะแถวที่บัญชีตอนลงรับตัดรายตัว (settles_by_stm) และเรียกใต้ lock ของ ar_ledger เดียวกับการตัดหนี้
- * รับไปแล้วเงินจะหายจากสมุด: สมุดรายวันข้ามเงินโอนของบัญชีเหล่านี้ และไม่มีการตัดหนี้ที่จะลงเงินนี้
- * UC = งวดผู้ป่วยในเปล่าๆ ที่กองทุนนั้นตัดแล้ว (lateFund), อปท. = REP ที่มีแถว settle แล้ว ; มีคำต่อท้าย (_อุทธรณ์) และเอกสารอื่นไม่เข้าเงื่อนไข
+ * แถว SMT ที่เข้าบัญชีลูกหนี้ตัดรายตัวไม่ได้ (ผู้เรียกส่งเฉพาะแถวที่บัญชีตอนลงรับตัดรายตัว และอุทธรณ์ UC IP ยอดบวก isIpAppeal) ; เรียกใต้ lock ของ ar_ledger เดียวกับการตัดหนี้
+ * รับเข้าบัญชีลูกหนี้แล้วเงินจะหายจากสมุด: สมุดรายวันข้ามเงินโอนของบัญชีเหล่านี้ และไม่มีการตัดหนี้ที่จะลงเงินนี้
+ * UC งวดผู้ป่วยในเปล่าๆ ที่กองทุนนั้นตัดแล้ว (lateFund late, ข้อ 13) = late: ใบเสร็จที่ตัดตรงยอดส่วนปกติของกองทุนทุกบรรทัดพอดี เงินที่มาทีหลังจึงไม่เป็นของรายใดในไฟล์
+ *   แม้รายที่พักหรือยังค้างอยู่ (ส่วนของรายเหล่านั้นอยู่ในใบเสร็จเดิม ส่วนที่ขาดปิดส่วนต่างที่หน้าตัดหนี้) ; แยกกองทุนไม่ได้ หรือตัดทั้งบรรทัดแบบเดิม = hold
+ * UC อุทธรณ์ยอดบวก (ข้อ 9.1): งวดก่อนเริ่มสมุดไม่มีหนี้ = late ; ไม่งั้นดูรายในส่วนอุทธรณ์ของ STM งวดเดียวกัน (ไม่ใช่ส่วนปกติ เพราะรายที่อุทธรณ์ส่วนใหญ่ถูกปฏิเสธในส่วนปกติ)
+ *   ยังไม่มีไฟล์ส่วนอุทธรณ์ บรรทัดหา AN ไม่ได้ หรือมี AN ที่ยังมีหนี้คงเหลือ = hold (ต้องตัดหนี้ก่อน แต่หน้าตัดหนี้ยังตัดส่วนอุทธรณ์ไม่ได้) ; ไม่มีหนี้คงเหลือ = late
+ * อปท. = REP ที่มีแถว settle แล้ว หรือไม่พบบรรทัดของ REP = hold ; มีคำต่อท้ายอื่นและเอกสารอื่นไม่เข้าเงื่อนไข
  * shortcut: UC ผู้ป่วยนอกตรวจไม่ได้ เพราะการตัด STM OP ไม่บันทึกชุดโอน, ตรวจเมื่อ ar_settle_batch ของ OP เก็บชุดโอน
  */
-export async function lateReasons(tx: InsightTx, rows: (SettleKeys & { id: string; amount: string | number })[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
+export async function lateReasons(tx: InsightTx, rows: (SettleKeys & { id: string; amount: string | number })[]): Promise<LateCheck> {
+  const hold = new Map<string, string>(), late = new Set<string>();
   const reps = rows.flatMap((r) => {
     const k = settleRef(r);
     return k.rep_no && k.rep_scheme ? [{ id: r.id, scheme: k.rep_scheme, rep_no: k.rep_no }] : [];
@@ -247,24 +269,42 @@ export async function lateReasons(tx: InsightTx, rows: (SettleKeys & { id: strin
   const states = reps.length ? await loadRepStates(tx, reps) : new Map<string, { used: boolean; found: boolean }>();
   for (const r of reps) {
     const s = states.get(`${r.scheme}|${r.rep_no}`);
-    if (s?.used) out.set(r.id, `REP ${r.rep_no} มีรายการที่ใช้ตัดหนี้ไปแล้ว จึงพักเงินทั้ง REP แม้บางรายการยังไม่เคยตัด ${LATE_NOTE}`);
-    else if (!s?.found) out.set(r.id, `ไม่พบรายการของ REP ${r.rep_no} ในระบบ จึงยังตัดหนี้ด้วยเงินนี้ไม่ได้ ให้นำเข้า REP นี้ก่อน ถ้าเคยนำเข้าแล้ว รายการอาจย้ายไปอยู่ REP อื่น ให้หยุดและแจ้งทีมพัฒนา`);
+    if (s?.used) hold.set(r.id, `REP ${r.rep_no} มีรายการที่ใช้ตัดหนี้ไปแล้ว จึงพักเงินทั้ง REP แม้บางรายการยังไม่เคยตัด ${LGO_NOTE}`);
+    else if (!s?.found) hold.set(r.id, `ไม่พบรายการของ REP ${r.rep_no} ในระบบ จึงยังตัดหนี้ด้วยเงินนี้ไม่ได้ ให้นำเข้า REP นี้ก่อน ถ้าเคยนำเข้าแล้ว รายการอาจย้ายไปอยู่ REP อื่น ให้หยุดและแจ้งทีมพัฒนา`);
   }
 
   const periods = new Map<string, Awaited<ReturnType<typeof loadPeriod>>>();
+  const appeals = new Map<string, { lines: number; no_an: number; open: number }>();
   for (const r of rows) {
-    const p = settleRef(r).smt_batch && r.ref_doc_no ? ipPeriod(r.ref_doc_no) : null;
-    if (!p || !r.smt_key) continue;
-    const period = r.ref_doc_no!.trim();
+    if (!r.smt_key || !settleRef(r).smt_batch || !r.ref_doc_no) continue;
+    const period = r.ref_doc_no.trim();
+    if (isIpAppeal(r)) {
+      const base = period.slice(0, -"_อุทธรณ์".length);
+      const p = ipPeriod(base)!;
+      if (p.month < LEDGER_START) {
+        late.add(r.id); // งวดก่อนเริ่มสมุดไม่มีหนี้ในสมุด
+        continue;
+      }
+      const a = appeals.get(base) ?? (await tx<{ lines: number; no_an: number; open: number }>(APPEAL_OPEN_SQL, [p.month, p.run]))[0];
+      appeals.set(base, a);
+      if (!a.lines) hold.set(r.id, `ยังไม่พบรายการส่วนอุทธรณ์ของ STM งวด ${base} จึงตรวจไม่ได้ว่าเงินอุทธรณ์นี้ต้องตัดหนี้รายใด ให้นำเข้าไฟล์ STM ที่มีส่วนอุทธรณ์ของงวดนี้ก่อน`);
+      else if (a.no_an) hold.set(r.id, `ส่วนอุทธรณ์ของ STM งวด ${base} มี ${a.no_an} รายการที่หา AN ไม่ได้ จึงตรวจหนี้คงเหลือไม่ได้ ${CHECK_NOTE}`);
+      else if (a.open) hold.set(r.id, `ส่วนอุทธรณ์ของ STM งวด ${base} มี ${a.open} AN ที่ยังมีหนี้คงเหลือ เงินอุทธรณ์ต้องตัดหนี้เหล่านี้ก่อน (การเงินตอบข้อ 9.1) แต่หน้าตัดลูกหนี้ยังตัดส่วนอุทธรณ์ไม่ได้ จึงพักไว้`);
+      else late.add(r.id);
+      continue;
+    }
+    const p = ipPeriod(period);
+    if (!p) continue;
     const data = periods.get(period) ?? (await loadPeriod(tx, period, p.month, p.run));
     periods.set(period, data);
-    const late = lateFund({ ...fundOfKey(r.smt_key), transfer_date: r.transfer_date, amount: r.amount }, data.lines, data.deduction, data.rows);
-    if (!late) continue;
-    const funds = keyLabels(late.keys) || "กองทุนที่ระบบไม่รู้จัก";
-    out.set(r.id, late.status === "late" ? `${funds} ของงวด ${period} ใช้ตัดหนี้ไปแล้ว ${LATE_NOTE}`
-      : `แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด (${funds}) และงวด ${period} ตัดหนี้ไปแล้วบางกองทุน ต้องให้การเงินตรวจ ${LATE_NOTE}`);
+    const f = lateFund({ ...fundOfKey(r.smt_key), transfer_date: r.transfer_date, amount: r.amount }, data.lines, data.deduction, data.rows);
+    if (!f) continue;
+    const funds = keyLabels(f.keys) || "กองทุนที่ระบบไม่รู้จัก";
+    if (f.status === "late") late.add(r.id);
+    else if (f.status === "legacy") hold.set(r.id, `งวด ${period} ตัดหนี้แบบเดิมทั้งบรรทัด (ก่อนตัดทีละใบเสร็จ) จึงแยกไม่ได้ว่าเงินนี้มาหลังตัดหนี้หรือเป็นเงินของรอบที่ตัดไปแล้ว ห้ามลงรับจนกว่าจะสร้างสมุดลูกหนี้ใหม่หรือมีวิธีรับที่ตรวจแล้ว`);
+    else hold.set(r.id, `แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด (${funds}) และงวด ${period} ตัดหนี้ไปแล้วบางกองทุน ${CHECK_NOTE}`);
   }
-  return out;
+  return { hold, late };
 }
 
 // clear_code ($1) ที่มีชุดตัดเหมาจ่ายซึ่งใช้ส่วนต่าง $4 ตั้งแต่ต้นปีงบ ($2) ถึงวันที่ใบเสร็จ ($3 ; month เป็นวันที่ 1 จึงรวมเดือนของใบเสร็จ)

@@ -280,7 +280,8 @@ export async function PATCH(request: Request) {
         const why = money ? await receiptLock(tx, removed, cur.receipt_date, await closedThrough(tx)) : null;
         if (why) throw new PatchError(why, 409);
         if (cur.smt_key && rule) {
-          const late = rule.accounts.has(body.account_code) && !rule.accounts.has(cur.account_code) ? (await lateReasons(tx, [{ ...cur, id: body.id }])).get(body.id) : undefined;
+          const check = rule.accounts.has(body.account_code) && !rule.accounts.has(cur.account_code) ? await lateReasons(tx, [{ ...cur, id: body.id }]) : null;
+          const late = check?.hold.get(body.id) ?? (check?.late.has(body.id) ? "ไม่มีหนี้ให้เงินนี้ตัดแล้ว (มาหลังตัดหนี้ครบ หรือเงินอุทธรณ์ที่ไม่มีหนี้คงเหลือ) จึงลงบัญชีส่วนต่างหรือ 3102010102.201 ตามกติกาการเงิน" : undefined);
           if (late) throw new PatchError(`ย้ายเงินนี้เข้าบัญชีลูกหนี้ที่ตัดรายตัวไม่ได้: ${late} ถ้าย้าย เงินจะหายจากสมุดรายวัน ให้คงบัญชีเดิมไว้`, 409);
         }
       }

@@ -18,7 +18,7 @@ import type { FundDetailResult } from "@/app/api/fund/ar-transfer/fund-detail/ro
 import type { LateReceipt, ReceiptLine, ReceiptResult } from "@/app/api/fund/ar-transfer/receipt/route";
 import type { ReplaceCandidate } from "@/app/api/fund/ar-transfer/replace/route";
 import type { RestoreResult } from "@/app/api/fund/ar-transfer/route";
-import { ACCOUNT_RE, MAX_NOTE, MAX_RECEIPT_NO, PRIOR_YEAR_ACCOUNT, SOURCE_LABEL, STATUS_LABEL, unsettledIp, type EditOriginal, type ImportCounts, type PendingBatch, type ReceiptBatch, type Seen } from "@/app/api/fund/ar-transfer/transfer";
+import { ACCOUNT_RE, MAX_NOTE, MAX_RECEIPT_NO, PRIOR_YEAR_ACCOUNT, SOURCE_LABEL, STATUS_LABEL, appealOnReceipt, unsettledIp, type EditOriginal, type ImportCounts, type PendingBatch, type ReceiptBatch, type Seen } from "@/app/api/fund/ar-transfer/transfer";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
 import { ReceiptNote, receiptMissing } from "../_components/receipt-note";
 import { Fact, Facts } from "../uc-debtor/uc-debtor-detail";
@@ -63,12 +63,19 @@ function Amount({ row }: { row: TransferRow }) {
   );
 }
 
-/** stm = บัญชีลูกหนี้ที่ตัดรายตัว (STM หรือ REP ของ อปท.): เงินโอนใช้กระทบยอดเท่านั้น ไม่ลงสมุดรายวัน (ลงตอนตัดรายตัว) ; refNo = เลขที่เอกสารของแถวโอน ใช้แยกแถวที่ตัดรายตัวไม่ได้ */
-const Account = ({ code, name, stm, refNo = null }: { code: string | null; name?: string | null; stm?: boolean; refNo?: string | null }) =>
+/**
+ * stm = บัญชีลูกหนี้ที่ตัดรายตัว (STM หรือ REP ของ อปท.): เงินโอนใช้กระทบยอดเท่านั้น ไม่ลงสมุดรายวัน (ลงตอนตัดรายตัว) ; refNo = เลขที่เอกสารของแถวโอน ใช้แยกแถวที่ตัดรายตัวไม่ได้
+ * appeal = อุทธรณ์ผู้ป่วยในยอดบวกที่รอออกใบเสร็จ (appealOnReceipt) บัญชีจริงตัดสินตอนลงรับ
+ */
+const Account = ({ code, name, stm, refNo = null, appeal = false }: { code: string | null; name?: string | null; stm?: boolean; refNo?: string | null; appeal?: boolean }) =>
   code ? (
     <>
       <span className="whitespace-nowrap tabular-nums">{code}</span>
-      {stm && unsettledIp(refNo, LEDGER_START) ? (
+      {stm && appeal ? (
+        <span title="ตอนลงรับ ถ้ารายในส่วนอุทธรณ์ของ STM งวดนี้ไม่มีหนี้คงเหลือ จะลง 4301020105.232 (ปีงบเดียวกับงวด) หรือ 3102010102.201 (ข้ามปีงบ) ถ้ายังมีหนี้คงเหลือหรือยังไม่มีไฟล์ STM ส่วนอุทธรณ์ จะรับไม่ได้จนกว่าจะตัดหนี้" className="ml-1.5 rounded border border-line bg-surface-sunken px-1 text-xs whitespace-nowrap text-muted">
+          อุทธรณ์ · บัญชีตัดสินตอนลงรับ
+        </span>
+      ) : stm && unsettledIp(refNo, LEDGER_START) ? (
         <span title="ตัดลูกหนี้รายตัวกับรายการนี้ไม่ได้ เงินจึงยังไม่เข้าสมุดรายวัน รอการเงินกำหนดวิธีลงบัญชี" className="ml-1.5 rounded border border-warning-line bg-warning-soft px-1 text-xs whitespace-nowrap text-warning">
           ยังไม่ลงสมุด รอวิธีลงบัญชี
         </span>
@@ -89,7 +96,7 @@ const COLUMNS = col.columns([
   col.accessor("ref_doc_no", { header: "เลขที่เอกสาร", cell: (c) => c.getValue() || dash }),
   col.accessor("fund_name", { header: "กองทุน", cell: (c) => c.getValue() || dash, meta: { filter: true } }),
   col.accessor("budget_year", { header: "งบปี", cell: (c) => c.getValue() ?? dash, enableSorting: false, meta: { className: "tabular-nums" } }),
-  col.accessor("account_code", { header: "บัญชี", cell: (c) => <Account code={c.getValue()} name={c.row.original.account_name} stm={c.row.original.stm} refNo={c.row.original.ref_doc_no} />, meta: { filter: true } }),
+  col.accessor("account_code", { header: "บัญชี", cell: (c) => <Account code={c.getValue()} name={c.row.original.account_name} stm={c.row.original.stm} refNo={c.row.original.ref_doc_no} appeal={c.row.original.status === "pending" && appealOnReceipt(c.row.original.ref_doc_no, c.row.original.amount)} />, meta: { filter: true } }),
   col.accessor("amount", { header: "จำนวนเงิน (บาท)", cell: (c) => <Amount row={c.row.original} />, meta: { className: num } }),
   col.accessor("source", { header: "ที่มา", cell: (c) => SOURCE_LABEL[c.getValue()], meta: { filter: { format: (v) => SOURCE_LABEL[v as TransferRow["source"]] ?? v } } }),
   col.accessor("note", { header: "หมายเหตุ", cell: (c) => c.getValue() || dash, enableSorting: false }),
@@ -256,7 +263,7 @@ const Lines = ({ rows }: { rows: (ReceiptLine & { reason?: string })[] }) => (
   </ul>
 );
 
-/** ชุดที่มีแถวยังรับไม่ได้ เช่น เงินมาหลังตัดหนี้ หรือไม่พบ REP (ยังไม่ลงรับแถวใด): แถวที่รับไม่ได้ และแถวที่เหลือซึ่งต้องยืนยันก่อนรับ */
+/** ชุดที่มีแถวยังรับไม่ได้ เช่น เงินที่ยังตัดสินบัญชีไม่ได้ หรือไม่พบ REP (ยังไม่ลงรับแถวใด): แถวที่รับไม่ได้ และแถวที่เหลือซึ่งต้องยืนยันก่อนรับ */
 function LateRows({ late, pending, onReceive }: { late: LateReceipt; pending: boolean; onReceive: () => void }) {
   return (
     <div className="flex flex-col gap-4 border-t border-line pt-4">
@@ -601,7 +608,7 @@ function Detail({ row, accounts, closedThrough, admin, onDone, onStale }: {
       <Facts>
         <Fact label="จำนวนเงิน (บาท)"><span className="font-semibold"><Amount row={row} /></span></Fact>
         <Fact label="ยอดจาก SMT (บาท)"><Money value={row.smt_amount} /></Fact>
-        <Fact label="บัญชี (เครดิต)"><Account code={row.account_code} name={row.account_name} stm={row.stm} refNo={row.ref_doc_no} /></Fact>
+        <Fact label="บัญชี (เครดิต)"><Account code={row.account_code} name={row.account_name} stm={row.stm} refNo={row.ref_doc_no} appeal={row.status === "pending" && appealOnReceipt(row.ref_doc_no, row.amount)} /></Fact>
         <Fact label="กองทุน">{row.fund_name}</Fact>
         <Fact label="งบปี">{row.budget_year}</Fact>
         <Fact label="ที่มา">{SOURCE_LABEL[row.source]}</Fact>
@@ -821,7 +828,7 @@ function PendingReceipts({ data, onDone }: { data: ArTransferSummary; onDone: (m
                     <tr key={l.id} className="border-t border-line align-top">
                       <td className={TD}>{l.ref_doc_no || dash}</td>
                       <td className={TD}>{l.fund_name || dash}</td>
-                      <td className={TD}><Account code={l.account_code} name={byCode.get(l.account_code)?.name} stm={byCode.get(l.account_code)?.stm} refNo={l.ref_doc_no} /></td>
+                      <td className={TD}><Account code={l.account_code} name={byCode.get(l.account_code)?.name} stm={byCode.get(l.account_code)?.stm} refNo={l.ref_doc_no} appeal={appealOnReceipt(l.ref_doc_no, l.amount)} /></td>
                       <td className={`${TD} ${num}`}>{formatBaht(l.amount)}</td>
                     </tr>
                   ))}

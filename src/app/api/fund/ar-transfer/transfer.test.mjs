@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { LEDGER_START } from "../ar-sync/ledger.ts";
-import { PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, budgetYear, findMapping, fundDetail, fundKey, isIpRecall, keyBudgetYear, keyQuery, mapKey, parseReceiptAction, parseReceiptFields, parseTransferInput, parseTransferPatch, pendingBatches, pendingInto, planImport, receiptAccount, receiptBatches, receiveAccount, restoreAmount, rowSide, sameOriginal, sameReceipt, settleRef, smtIso, smtKey, summarize, unsettledIp } from "./transfer.ts";
+import { LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, appealOnReceipt, budgetYear, findMapping, fundDetail, fundKey, isIpAppeal, isIpRecall, lateAccount, keyBudgetYear, keyQuery, mapKey, parseReceiptAction, parseReceiptFields, parseTransferInput, parseTransferPatch, pendingBatches, pendingInto, planImport, receiptAccount, receiptBatches, receiveAccount, restoreAmount, rowSide, sameOriginal, sameReceipt, settleRef, smtIso, smtKey, summarize, unsettledIp } from "./transfer.ts";
 
 const row = (extra = {}) => ({
   budgetSource: "UC", postingDate: "25691009", batchNo: "Y004", refDocNo: "OP จัดสรรพลางก่อนร้อยละ 25", mouGrpCode: "70010101",
@@ -461,6 +461,40 @@ test("เงินเรียกคืน UC IP: ปีงบของงวด
   const p = planImport(rows, map, new Map(rows.map((r, i) => [smtKey(r), { amount: "-20529.31", account_code: AR, edited: false, cancelled: false, ...states[i] }])), RULE);
   assert.deepEqual(p.updates, [{ smt_key: smtKey(rows[0]), account_code: R, amount: -20529.31 }]);
   assert.equal(p.counts.kept, 3);
+});
+
+test("lateAccount (ข้อ 9.1/13): งวดตรงตัวหรืออุทธรณ์ยอดบวก ; ปีงบของเลขงวดเทียบวันที่ใบเสร็จ ไม่ใช้งบปีของ SMT ; ติดลบใช้กฎเงินเรียกคืน", () => {
+  const P = PRIOR_YEAR_ACCOUNT.code, R = RECALL_ACCOUNT.code, L = LATE_ACCOUNT.code;
+  const late = (extra, date = "2026-12-01") => lateAccount({ smt_key: smtKey(recallRow(extra)), amount: recallRow(extra).total }, date);
+  for (const mouGrpCode of ["69010201", "70010201"]) {
+    assert.deepEqual(["6910_IP_01", "6910_IP_01_อุทธรณ์"].map((refDocNo) => late({ refDocNo, total: 500, mouGrpCode })), [L, L], mouGrpCode);
+    assert.deepEqual(["6909_IP_03", "6909_IP_03_อุทธรณ์"].map((refDocNo) => late({ refDocNo, total: 500, mouGrpCode })), [P, P], mouGrpCode);
+  }
+  assert.equal(late({ refDocNo: "6909_IP_03", total: 500 }, "2026-09-30"), L); // ใบเสร็จปีงบเดียวกับงวด
+  assert.deepEqual([late({ refDocNo: "6910_IP_01", total: -5 }), late({ refDocNo: "6909_IP_01", total: -5 })], [R, P]); // งวดตรงตัวติดลบ = กฎเงินเรียกคืน
+  // อุทธรณ์ติดลบเป็นเงินเรียกคืน (isIpRecall) ไม่ใช่ lateAccount ; ไม่ใช่งวดผู้ป่วยใน, mophId อื่น, P&P, LGO, เพิ่มเอง = null
+  for (const no of [{ total: -5 }, { refDocNo: "6910_OP_01", total: 5 }, { refDocNo: "6910_IP_01(ยกเลิก Rerun)", total: 5 }, { refDocNo: "OP REFER", total: 5 },
+    { refDocNo: "6910_IP_01", mophId: "2103010103.101", total: 5 }, { refDocNo: "6910_IP_01", mouGrpCode: "70160301", total: 5 }, { refDocNo: "6910_IP_01", budgetSource: "LGO", total: 5 }])
+    assert.equal(late(no), null, JSON.stringify(no));
+  assert.equal(lateAccount({ smt_key: null, amount: 5 }, "2026-12-01"), null);
+  assert.deepEqual([{ total: 5 }, { total: -5 }, { total: 5, refDocNo: "6910_IP_01" }, { total: 5, mouGrpCode: "70160301" }].map((x) => {
+    const r = recallRow(x);
+    return isIpAppeal({ smt_key: smtKey(r), ref_doc_no: r.refDocNo, amount: r.total });
+  }), [true, false, false, false]);
+  assert.deepEqual([["6907_IP_07_อุทธรณ์", 1], ["6907_IP_07_อุทธรณ์", -1], ["6907_IP_07", 1]].map(([ref, amount]) => appealOnReceipt(ref, amount)), [true, false, false]);
+});
+
+test("receiptAccount/receiveAccount late: ใช้ lateAccount แทนลูกหนี้ แม้แถวที่แก้แล้วหรือยังไม่จับคู่ ; แถวที่ไม่ใช่แบบนี้ใช้กฎเดิม", () => {
+  const AR = "1102050101.202";
+  const r = recallRow({ refDocNo: "6910_IP_01", total: 300, mouGrpCode: "70010201", postingDate: "25691120" });
+  const base = { smt_key: smtKey(r), amount: r.total, account_code: AR, edited: false };
+  const map = new Map([[mapKey("UC|1102050101.202|010201", "ALL"), { account_code: AR, ignore: false }]]);
+  assert.deepEqual([false, true].map((late) => receiptAccount(base, "2026-12-01", RULE, late)), [AR, LATE_ACCOUNT.code]);
+  assert.equal(receiptAccount({ ...base, edited: true }, "2026-12-01", RULE, true), LATE_ACCOUNT.code);
+  assert.deepEqual([map, new Map()].map((m) => receiveAccount(base, "2026-12-01", RULE, m, true)), [LATE_ACCOUNT.code, LATE_ACCOUNT.code]);
+  assert.equal(receiveAccount(base, "2026-12-01", RULE, new Map()), null); // ไม่ late ยังต้องจับคู่ก่อน
+  const op = recallRow({ refDocNo: "6910_OP_01", total: 300, mouGrpCode: "70010201", postingDate: "25691120" });
+  assert.equal(receiptAccount({ ...base, smt_key: smtKey(op) }, "2026-12-01", RULE, true), AR);
 });
 
 test("migration 1520 ขั้น C: ทุกแถวที่ย้ายเป็นเงินเรียกคืนตาม isIpRecall รวมงวดก่อนเริ่มสมุด (ไม่มีเดือนเริ่ม) ; isIpRecall กว้างกว่าตั้งแต่ 3 ธ.ค. 2569 (ทุกกองทุน)", () => {

@@ -42,7 +42,8 @@ const { POST: IMPORT } = await import("./import/route.ts");
 const REPLACE = await import("./replace/route.ts");
 const { loadFile, loadRep } = await import("../ar-settle/sql.ts");
 const { repGateReason } = await import("../ar-settle/settle.ts");
-const { exportBatch } = await import("./transfer.ts");
+const { LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT, exportBatch } = await import("./transfer.ts");
+const L = LATE_ACCOUNT.code, P = PRIOR_YEAR_ACCOUNT.code, RC = RECALL_ACCOUNT.code;
 
 const D202 = "1102050101.202", D802 = "1102050102.802", REV = "4301020105.228", PERIOD = "6910_IP_01", REP = "690100077";
 const R = { receipt_no: "40485/60", receipt_date: "2026-11-25" };
@@ -79,7 +80,7 @@ const line = (amounts, done_keys = [], section = "normal") => ({ id: "1", patien
 beforeEach(() => {
   globalThis.session = { user: { name: "ผู้ดูแล", role: "admin" } };
   db = {
-    transfers: [], batches: [], settled: new Set(), reps: [{ tran_id: "t0", rep_no: REP, scheme: "LGO" }], ledger: [], caps: [], exports: [], through: null, migrated: { 1510: true, 1530: true, 1600: true }, onHistoryLock: null, smt: null, clock: 0,
+    transfers: [], batches: [], settled: new Set(), reps: [{ tran_id: "t0", rep_no: REP, scheme: "LGO" }], ledger: [], caps: [], exports: [], through: null, appeal: { lines: 0, no_an: 0, open: 0 }, migrated: { 1510: true, 1530: true, 1600: true }, onHistoryLock: null, smt: null, clock: 0,
     map: [...FUNDS.map(([fund, moph]) => `UC|${moph}|${fund}`)].map((fund_key) => ({ fund_key, side: "ALL", account_code: D202, ignore: false })),
     files: [{ id: "7", period_month: "2026-10-01", run_no: 1, scheme: "UCS", patient_type: "IP", deduction: "0" }], lines: { 7: [line({ IP: 1000, AE: 100, HC_DRUG: 50 })] },
   };
@@ -211,6 +212,12 @@ async function query(sql, p) {
     });
   }
   if (sql.includes("->>'smt_batch' = $1::text")) return db.batches.filter((b) => (p[0] !== null && b.smt_batch === p[0]) || (p[1] !== null && b.rep_no === p[1] && b.rep_scheme === p[2]));
+  if (sql.startsWith("WITH lines AS MATERIALIZED")) {
+    assert.match(sql, /r\.section IN \('appeal', 'd1_appeal'\)[\s\S]+f\.period_month = \$1::date AND f\.run_no = \$2\)/);
+    assert.match(sql, /JOIN ar_account a ON a\.code = s\.account_code AND a\.settles_by_stm[\s\S]+s\.source = 'ipt' AND s\.patient_type = 'IP'[\s\S]+AND b\.balance > 0\)::int AS open$/);
+    db.appealAsked = p;
+    return [db.appeal];
+  }
   if (sql.includes("FROM stm_file\nWHERE scheme = 'UCS' AND patient_type = 'IP'")) return db.files.filter((f) => f.period_month === p[0] && f.run_no === p[1]);
   if (sql.includes("FROM stm_file WHERE id = $1")) return db.files.filter((f) => f.id === p[0]);
   if (sql.includes("FROM stm_row r JOIN stm_file f")) {
@@ -298,30 +305,42 @@ const importSmt = async (fy = 2570) => {
 const restore = (id) => call(PATCH, { id, action: "restore", reason: "นำกลับ" });
 const exclude = (id) => call(PATCH, { id, action: "cancel", reason: "ไม่ใช้" });
 const settle = (...keys) => (db.lines[7][0].done_keys = keys);
-/** ต้องตอบ 409 เพราะเงินมาหลังตัดหนี้ ไม่เปลี่ยนแถวใด */
+/** ต้องตอบ 409 เพราะยังตัดสินบัญชีไม่ได้ ไม่เปลี่ยนแถวใด */
 async function late(run, why) {
   const before = structuredClone(db.transfers);
   const res = await run();
   assert.deepEqual([res.status, db.transfers], [409, before]);
   assert.match(res.late[0].reason, why);
   assert.match(res.error, /ยังรับไม่ได้ตามเหตุผลของแต่ละรายการ ให้คงรายการไว้ที่รอออกใบเสร็จ ห้ามเปลี่ยนบัญชีหรือวันที่ เพิ่มรายการเอง หรือเลือกไม่นำมาลงบัญชี/);
-  assert.equal(/คำถามข้อ 16/.test(res.late[0].reason), !/ไม่พบรายการของ REP/.test(res.late[0].reason)); // ไม่มี REP ไม่ใช่เรื่องที่รอการเงิน
+  // การเงินตอบข้อ 13 แล้วสำหรับ UC ; เงิน อปท. ที่ใช้ตัดแล้วยังรอข้อ 16 ; ไม่มี REP ไม่ใช่เรื่องที่รอการเงิน
+  assert.equal(/คำถามข้อ 16/.test(res.late[0].reason), /^REP .* มีรายการที่ใช้ตัดหนี้ไปแล้ว/.test(res.late[0].reason));
   return res;
 }
 
-/* ---------- เงินที่มาหลังตัดหนี้ ---------- */
+/* ---------- เงินที่มาหลังตัดหนี้ (การเงินตอบข้อ 13) และอุทธรณ์ยอดบวก (ข้อ 9.1) ---------- */
 
-test("UC ผู้ป่วยใน: กองทุนที่ตัดแล้วรับไม่ได้ ทั้งชุดโอนเดิมและชุดใหม่ ยอดบวกและลบ ; กองทุนอื่นของงวดเดียวกันรับได้", async () => {
+/** ลงรับได้และได้บัญชีนี้ */
+async function booked(run, id, account) {
+  assert.equal((await run()).status, 200);
+  assert.equal(byId(id).account_code, account);
+}
+
+test("UC ผู้ป่วยใน: กองทุนที่ตัดแล้ว ลงรับเข้า .232 (บวก) / .231 (ลบ) ปีงบเดียวกับเลขงวด ไม่เข้าลูกหนี้ ทั้งชุดโอนเดิมและชุดใหม่ ; ข้ามปีงบ 3102010102.201 ; กองทุนอื่นของงวดเดียวกันเข้าลูกหนี้", async () => {
   transfer("1", uc("010201"), 1000, R);
-  settle("IP"); // ตัดบางรายก็ใช้เงินกองทุนนี้แล้ว (รายที่พักไว้ยังไม่ตัด)
+  settle("IP"); // ตัดบางรายก็ใช้เงินกองทุนนี้แล้ว (ส่วนของรายที่พักไว้อยู่ในใบเสร็จเดิม)
   transfer("2", uc("010201", { posting: "25691125", batch: "B2" }), 30);
   transfer("3", uc("010201", { moph: D202, posting: "25691126", batch: "B3" }), -30);
-  for (const id of ["2", "3"]) await late(() => receive(id, { receipt_date: "2026-12-01" }), /ค่ารักษา DRG ของงวด 6910_IP_01 ใช้ตัดหนี้ไปแล้ว/);
+  await booked(() => receive("2", { receipt_date: "2026-12-01" }), "2", L);
+  await booked(() => receive("3", { receipt_date: "2026-12-01" }), "3", RC);
   db.transfers = [];
   transfer("4", uc("010201", { batch: "B1" }), 5);
-  await late(() => receive("4"), /ค่ารักษา DRG/);
+  await booked(() => receive("4"), "4", L);
   transfer("5", uc("010401", { posting: "25691125", batch: "B2" }), 100);
-  assert.equal((await receive("5")).status, 200);
+  await booked(() => receive("5"), "5", D202);
+  // งวดปีงบ 2569 ที่ใบเสร็จปีงบ 2570
+  db.files = [{ ...db.files[0], period_month: "2026-09-01" }];
+  transfer("6", uc("010201", { ref: "6909_IP_01", batch: "B6" }), 7);
+  await booked(() => receive("6"), "6", P);
 });
 
 test("AE/HC_DRUG ใช้กองทุน SMT ร่วมกัน: ยอดบอกกองทุนได้ใช้ผลนั้น ; แยกไม่ได้และตัดไปแล้วบางกองทุน = ให้คนตรวจ ; ยังไม่ตัดเลย = รับได้", async () => {
@@ -332,18 +351,20 @@ test("AE/HC_DRUG ใช้กองทุน SMT ร่วมกัน: ยอ�
   assert.equal((await receive("2")).status, 200); // เท่า HC_DRUG
   db.transfers = db.transfers.slice(0, 1);
   either("3", 70);
-  await late(() => receive("3"), /แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด \(ฉุกเฉิน\/ค่าพาหนะ, ยาค่าใช้จ่ายสูง\) และงวด 6910_IP_01 ตัดหนี้ไปแล้วบางกองทุน/);
-  settle("AE", "HC_DRUG");
-  await late(() => receive("3"), /ฉุกเฉิน\/ค่าพาหนะ, ยาค่าใช้จ่ายสูง ของงวด 6910_IP_01 ใช้ตัดหนี้ไปแล้ว/);
+  await late(() => receive("3"), /แยกไม่ได้ว่าเงินนี้เป็นของกองทุนใด \(ฉุกเฉิน\/ค่าพาหนะ, ยาค่าใช้จ่ายสูง\) และงวด 6910_IP_01 ตัดหนี้ไปแล้วบางกองทุน ต้องให้การเงินตรวจ/);
+  const saved = structuredClone(db.transfers);
+  settle("AE", "HC_DRUG"); // ทุกกองทุนที่เป็นไปได้ตัดแล้ว = มาหลังตัดหนี้แน่นอน
+  await booked(() => receive("3"), "3", L);
+  db.transfers = saved;
   settle("IP");
-  assert.equal((await receive("3")).status, 200);
+  await booked(() => receive("3"), "3", D202);
 });
 
 test("ตัดทั้งบรรทัดแบบเดิม = ทุกกองทุน ; กองทุนที่ไม่รู้จัก = ให้คนตรวจเมื่อมีกองทุนใดตัดแล้ว ; ปิดส่วนต่างอย่างเดียวหรือตัดเฉพาะส่วนอุทธรณ์ไม่นับ ; ไฟล์หลายไฟล์ของงวดนับรวม", async () => {
   transfer("1", uc("010401"), 100);
   transfer("2", uc("019999", { batch: "B9" }), 5);
   settle("");
-  for (const id of ["1", "2"]) await late(() => receive(id), /ใช้ตัดหนี้ไปแล้ว/);
+  for (const id of ["1", "2"]) await late(() => receive(id), /งวด 6910_IP_01 ตัดหนี้แบบเดิมทั้งบรรทัด .*ห้ามลงรับจนกว่าจะสร้างสมุดลูกหนี้ใหม่/);
   settle("IP");
   await late(() => receive("2"), /แยกไม่ได้.*กองทุนที่ระบบไม่รู้จัก/);
   settle(); // แถว diff ไม่อยู่ใน done_keys (LINES_SQL นับเฉพาะ kind settle)
@@ -354,7 +375,7 @@ test("ตัดทั้งบรรทัดแบบเดิม = ทุก�
   db.transfers = saved;
   db.files.push({ ...db.files[0], id: "8" });
   db.lines[8] = [line({ AE: 100 }, ["AE"])];
-  await late(() => receive("1"), /ฉุกเฉิน/);
+  await booked(() => receive("1"), "1", L);
 });
 
 test("งวดเดียวหลายไฟล์ที่มีส่วนปกติ: ไม่แยกกองทุนร่วมด้วยยอดรวมที่ตรงโดยบังเอิญ ; ไฟล์ที่มีแต่อุทธรณ์ไม่ทำให้แยกไม่ได้", async () => {
@@ -553,9 +574,9 @@ test("ย้ายยอดติดลบที่รับแล้วเข�
   }
 });
 
-test("ไม่เข้าเงื่อนไข: งวดมีคำต่อท้าย เอกสารอื่น UC ผู้ป่วยนอก บัญชีรายได้ งวดที่ไม่มีไฟล์ STM และแถวเพิ่มเอง", async () => {
+test("ไม่เข้าเงื่อนไข: งวดมีคำต่อท้าย (ไม่ใช่อุทธรณ์ยอดบวก) เอกสารอื่น UC ผู้ป่วยนอก บัญชีรายได้ งวดที่ไม่มีไฟล์ STM และแถวเพิ่มเอง", async () => {
   settle("");
-  for (const [i, ref] of ["6910_IP_01_อุทธรณ์", "6910_IP_01(ยกเลิก Rerun)", "OP REFER 1", "6910_OP_01", "6910_IP_02"].entries()) {
+  for (const [i, ref] of ["6910_IP_01(ยกเลิก Rerun)", "OP REFER 1", "6910_OP_01", "6910_IP_02"].entries()) {
     transfer(String(10 + i), uc("010401", { ref, batch: `X${i}` }), 100);
     assert.equal((await receive(String(10 + i))).status, 200, ref);
   }
@@ -567,32 +588,35 @@ test("ไม่เข้าเงื่อนไข: งวดมีคำต่
   assert.equal((await receive("21")).status, 200);
 });
 
+// แถว 1 มาหลังตัด IP (ลง .232 ได้), แถว 2 กองทุนที่ยังไม่ตัด, แถว 3 อุทธรณ์ยอดบวกที่ยังไม่มีไฟล์ส่วนอุทธรณ์ (พัก)
 const mixed = () => [transfer("1", uc("010201"), 10), transfer("2", uc("010401"), 100), transfer("3", uc("010201", { ref: "6910_IP_01_อุทธรณ์" }), 7.5)];
 
-test("ชุดที่มีทั้งแถวมาช้าและแถวอื่น: ครั้งแรกไม่รับแถวใด คืนแถวมาช้าพร้อมเหตุและแถวที่รับได้ ; ยืนยัน ids ตรงกันพอดีจึงรับเฉพาะที่เหลือ", async () => {
+test("ชุดที่มีทั้งแถวที่ยังรับไม่ได้และแถวอื่น: ครั้งแรกไม่รับแถวใด คืนแถวพร้อมเหตุและแถวที่รับได้ ; ยืนยัน ids ตรงกันพอดีจึงรับเฉพาะที่เหลือ โดยแถวมาช้าลง .232", async () => {
   const rows = mixed();
   settle("IP");
-  const res = await late(() => receiveBatch(rows), /ค่ารักษา DRG/);
-  assert.deepEqual(res.late.map((x) => [x.id, x.ref_doc_no, x.amount]), [["1", PERIOD, 10]]);
-  assert.deepEqual([res.rest.n, res.rest.amount, res.rest.lines.map((x) => x.id)], [2, 107.5, ["2", "3"]]);
+  const res = await late(() => receiveBatch(rows), /ยังไม่พบรายการส่วนอุทธรณ์ของ STM งวด 6910_IP_01/);
+  assert.deepEqual(res.late.map((x) => [x.id, x.ref_doc_no, x.amount]), [["3", "6910_IP_01_อุทธรณ์", 7.5]]);
+  assert.deepEqual([res.rest.n, res.rest.amount, res.rest.lines.map((x) => x.id)], [2, 110, ["1", "2"]]);
   const { n, amount } = res.rest;
-  for (const bad of [{ ids: ["1", "2", "3"], n: 3, amount: 117.5 }, { ids: ["1"], n: 1, amount: 10 }, { ids: ["2"], n: 1, amount: 100 }, { ids: ["2", "3", "99"] }, { ids: ["2", "3"], n: 1 }, { ids: ["2", "3"], amount: 107.49 }]) {
+  for (const bad of [{ ids: ["1", "2", "3"], n: 3, amount: 117.5 }, { ids: ["3"], n: 1, amount: 7.5 }, { ids: ["2"], n: 1, amount: 100 }, { ids: ["1", "2", "99"] }, { ids: ["1", "2"], n: 1 }, { ids: ["1", "2"], amount: 109.99 }]) {
     const before = structuredClone(db.transfers);
     const r = await receiveBatch(rows, { n, amount, ...bad });
     assert.deepEqual([r.status, db.transfers], [409, before], JSON.stringify(bad));
     assert.match(r.error, /เปลี่ยนจากที่แสดง/);
   }
-  assert.deepEqual(await receiveBatch(rows, { ids: ["3", "2"], n, amount }), { status: 200, n: 2 });
-  assert.deepEqual(db.transfers.map((t) => t.receipt_date), [null, R.receipt_date, R.receipt_date]);
-  const again = await late(() => receiveBatch([rows[0]]), /ค่ารักษา DRG/);
+  assert.deepEqual(await receiveBatch(rows, { ids: ["2", "1"], n, amount }), { status: 200, n: 2 });
+  assert.deepEqual(db.transfers.map((t) => [t.receipt_date, t.account_code]), [[R.receipt_date, L], [R.receipt_date, D202], [null, D202]]);
+  const again = await late(() => receiveBatch([rows[2]]), /ส่วนอุทธรณ์/);
   assert.equal(again.rest, null);
   for (const ids of [[], ["x"], ["2", "2"], "2", [2]]) assert.equal((await receiveBatch(rows, { ids, n, amount })).status, 400, JSON.stringify(ids));
   assert.equal((await receive("1", { ids: ["1"] })).status, 400);
 });
 
-test("ระหว่าง 409 กับการยืนยัน: มีแถวเพิ่ม กองทุนที่เหลือถูกตัด หรือแถวมาช้ากลายเป็นรับได้ = 409 ไม่รับแถวใด ; แถวที่เหลือยังต้องใช้ใบเสร็จเดิมของชุดที่ตัดแล้ว", async () => {
-  for (const change of [() => transfer("4", uc("010404"), 1), () => settle("IP", "AE"), () => settle()]) {
+test("ระหว่าง 409 กับการยืนยัน: มีแถวเพิ่ม แถวที่พักกลายเป็นรับได้ หรือแถวที่รับได้กลายเป็นพัก = 409 ไม่รับแถวใด ; แถวที่เหลือยังต้องใช้ใบเสร็จเดิมของชุดที่ตัดแล้ว", async () => {
+  const open = () => (db.appeal = { lines: 1, no_an: 0, open: 0 });
+  for (const change of [() => transfer("4", uc("010404"), 1), open, () => settle("")]) {
     db.transfers = [];
+    db.appeal = { lines: 0, no_an: 0, open: 0 };
     const rows = mixed();
     settle("IP");
     const { rest } = await receiveBatch(rows);
@@ -603,15 +627,53 @@ test("ระหว่าง 409 กับการยืนยัน: มีแ�
     assert.match(r.error, /รายการที่รับได้ของชุดนี้เปลี่ยนจากที่แสดง/);
   }
   db.transfers = [];
+  db.appeal = { lines: 0, no_an: 0, open: 0 };
   const rows = mixed();
   settle("IP");
   db.batches.push({ id: 3, smt_batch: "2026-11-20|B1", receipt_no: "1/1", receipt_date: "2026-11-24" });
-  const body = { ids: ["2", "3"], n: 2, amount: 107.5 };
+  const body = { ids: ["1", "2"], n: 2, amount: 110 };
   assert.match((await receiveBatch(rows, body)).error, /ต้องลงรับด้วยใบเสร็จเดิม/);
   assert.equal((await receiveBatch(rows, { ...body, receipt_no: "1/1", receipt_date: "2026-11-24" })).status, 200);
 });
 
-test("ตรวจใต้ lock เดียวกับการตัดหนี้: ตัดก่อน = รับไม่ได้ ; รับก่อน = รับได้ ; อ่านข้อมูลการตัดหลังล็อกแถวและก่อนเขียน", async () => {
+test("อุทธรณ์ UC IP ยอดบวก (ข้อ 9.1): ตรวจรายในส่วนอุทธรณ์ของ STM งวดเดียวกัน ; ไม่มีไฟล์ หา AN ไม่ได้ หรือยังมีหนี้คงเหลือ = พัก ; ไม่มีหนี้คงเหลือ = .232 / 3102010102.201 ตามปีงบของเลขงวด", async () => {
+  const APPEAL = "6910_IP_01_อุทธรณ์";
+  transfer("1", uc("010401", { ref: APPEAL }), 100);
+  await late(() => receive("1"), /ยังไม่พบรายการส่วนอุทธรณ์ของ STM งวด 6910_IP_01 .*นำเข้าไฟล์ STM ที่มีส่วนอุทธรณ์/);
+  assert.deepEqual(db.appealAsked, ["2026-10-01", 1]);
+  db.appeal = { lines: 3, no_an: 1, open: 0 };
+  await late(() => receive("1"), /มี 1 รายการที่หา AN ไม่ได้ .*ต้องให้การเงินตรวจ/);
+  db.appeal = { lines: 3, no_an: 0, open: 2 };
+  await late(() => receive("1"), /มี 2 AN ที่ยังมีหนี้คงเหลือ เงินอุทธรณ์ต้องตัดหนี้เหล่านี้ก่อน \(การเงินตอบข้อ 9\.1\) แต่หน้าตัดลูกหนี้ยังตัดส่วนอุทธรณ์ไม่ได้/);
+  db.appeal = { lines: 3, no_an: 0, open: 0 };
+  await booked(() => receive("1"), "1", L);
+  // ข้ามปีงบ: งวด 6909 ใบเสร็จปีงบ 2570 ; ตรวจแม้บัญชีระหว่างรอเป็นรายได้ (แถวที่ยังไม่แก้)
+  db.map[1].account_code = REV;
+  transfer("2", uc("010401", { ref: "6909_IP_02_อุทธรณ์", batch: "B2" }), 50, { account_code: REV });
+  db.appeal = { lines: 0, no_an: 0, open: 0 };
+  await late(() => receive("2"), /งวด 6909_IP_02/);
+  db.appeal = { lines: 1, no_an: 0, open: 0 };
+  await booked(() => receive("2"), "2", P);
+  assert.deepEqual(db.appealAsked, ["2026-09-01", 2]);
+  // งวดก่อนเริ่มสมุด: ไม่มีหนี้ในสมุด ไม่ต้องอ่านส่วนอุทธรณ์
+  db.appealAsked = null;
+  transfer("3", uc("010401", { ref: "6809_IP_01_อุทธรณ์", batch: "B3" }), 20);
+  await booked(() => receive("3"), "3", P);
+  assert.equal(db.appealAsked, null);
+  // แถวที่การเงินแก้ไปบัญชีอื่นแล้ว ไม่ตรวจและคงบัญชีนั้น ; แก้เข้าลูกหนี้ยังตรวจ
+  db.appeal = { lines: 0, no_an: 0, open: 0 };
+  transfer("4", uc("010401", { ref: APPEAL, batch: "B4" }), 30, { account_code: REV, updated_by: "การเงิน" });
+  await booked(() => receive("4"), "4", REV);
+  transfer("5", uc("010401", { ref: APPEAL, batch: "B5" }), 30, { updated_by: "การเงิน" });
+  await late(() => receive("5"), /ส่วนอุทธรณ์/);
+  // อุทธรณ์ยอดติดลบเป็นเงินเรียกคืน ไม่ตรวจหนี้คงเหลือ
+  db.appealAsked = null;
+  transfer("6", uc("010401", { ref: APPEAL, batch: "B6" }), -30);
+  await booked(() => receive("6"), "6", RC);
+  assert.equal(db.appealAsked, null);
+});
+
+test("ตรวจใต้ lock เดียวกับการตัดหนี้: ตัดก่อน = ลง .232 ; รับก่อน = ลงลูกหนี้ ; อ่านข้อมูลการตัดหลังล็อกแถวและก่อนเขียน", async () => {
   const cut = () => globalThis.locked(async (tx) => { await tx("SELECT 1"); settle("IP"); });
   for (const first of ["cut", "receive"]) {
     db.transfers = [];
@@ -622,7 +684,8 @@ test("ตรวจใต้ lock เดียวกับการตัดห�
     while (!log.includes("LOCK")) await new Promise(setImmediate);
     const b = first === "cut" ? receive("1") : cut();
     const [x, y] = await Promise.all([a, b]);
-    assert.equal((first === "cut" ? y : x).status, first === "cut" ? 409 : 200);
+    assert.equal((first === "cut" ? y : x).status, 200);
+    assert.equal(byId("1").account_code, first === "cut" ? L : D202);
     assert.deepEqual(log.filter((s) => /^(UN)?LOCK$/.test(s)), ["LOCK", "UNLOCK", "LOCK", "UNLOCK"]);
   }
   const at = (s) => log.findIndex((x) => x.includes(s));
@@ -638,7 +701,7 @@ test("แก้แถวที่รับแล้วเข้าบัญช�
   for (const account_code of [D202, "1102050101.217"]) {
     const res = await edit("1", { account_code });
     assert.equal(res.status, 409);
-    assert.match(res.error, /ย้ายเงินนี้เข้าบัญชีลูกหนี้ที่ตัดรายตัวไม่ได้: ค่ารักษา DRG .*คำถามข้อ 16.*เงินจะหายจากสมุดรายวัน ให้คงบัญชีเดิมไว้/);
+    assert.match(res.error, /ย้ายเงินนี้เข้าบัญชีลูกหนี้ที่ตัดรายตัวไม่ได้: ไม่มีหนี้ให้เงินนี้ตัดแล้ว .*ตามกติกาการเงิน ถ้าย้าย เงินจะหายจากสมุดรายวัน ให้คงบัญชีเดิมไว้/);
   }
   assert.equal(byId("1").account_code, REV);
   assert.equal((await edit("2", { account_code: "1102050101.217" })).status, 200);
@@ -650,15 +713,16 @@ test("แก้แถวที่รับแล้วเข้าบัญช�
 
 test("นำแถวกลับมาแล้วลงรับยังตรวจเงินที่มาหลังตัดหนี้ ; ก่อนรัน migration 1510 ตอบ 503 เฉพาะงวดที่มีไฟล์ STM", async () => {
   transfer("1", uc("010201"), 10, CANCELLED);
+  transfer("2", uc("010201", { batch: "B2" }), 10);
   settle("IP");
   assert.equal((await restore("1")).status, 200);
-  await late(() => receive("1"), /ค่ารักษา DRG/);
+  await booked(() => receive("1"), "1", L);
   db.migrated[1510] = false;
-  const res = await receive("1");
+  const res = await receive("2");
   assert.equal(res.status, 503);
   assert.match(res.error, /202612011510_ar_settle_receipt\.sql/);
   db.files = [];
-  assert.equal((await receive("1")).status, 200);
+  await booked(() => receive("2"), "2", D202);
 });
 
 /* ---------- ประวัติส่งออก GL ---------- */

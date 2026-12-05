@@ -9,6 +9,7 @@
 //   เงินโอนที่ได้รับ (kind transfer จาก ar_transfer ไม่ใช่ ar_ledger ; amount ส่งมาติดลบ = รับ): Dr เงินฝากธนาคาร / Cr account_code (รายได้เมื่อขึ้นต้น 4, ทุนเมื่อขึ้นต้น 3 เช่น PRIOR_YEAR_ACCOUNT ของงบปีก่อน) ; บวก (ถูกหักคืน) กลับข้าง
 //     ยกเว้นบัญชีลูกหนี้ที่ settles_by_stm: ไม่ลงบัญชี เพราะเงินก้อนเดียวกันลง Dr เงินฝาก / Cr ลูกหนี้ แล้วตอนตัดรายตัวด้วย STM (ตาม GL ของการเงิน)
 //     เงินเรียกคืน UC IP ปีงบเดียวกัน (RECALL_ACCOUNT) เป็นชนิด diff_under รวมแถวเดียวกับส่วนต่างของ .202 ในงบทดลอง
+//     เงิน UC IP ที่มาหลังตัดหนี้ครบหรืออุทธรณ์ที่ไม่มีหนี้ให้ตัด ปีงบเดียวกัน (LATE_ACCOUNT .232) เป็นชนิด diff_over (diff_over_code ของ .202)
 //   ส่วนต่างตอนรับเงิน (diff ของ stm/manual) ของหนี้ที่บริการปีงบก่อนปีงบที่ลงบัญชี (prior_year จาก SQL): บัญชีคู่ทั้งสองทิศ ชนิด equity ยกมาข้ามปีงบ ไม่ปิด 1 ต.ค.
 //     ลูกหนี้ UC (UC_PRIOR_DEBTORS) = PRIOR_YEAR_ACCOUNT 3102010102.201 (การเงิน 3 ธ.ค. 2569 ข้อ 9, 13) ; บัญชีอื่น = PRIOR_DIFF_ACCOUNT .102 ตาม GL
 //     (GL เคยลง Dr 3102010102.103 ฝั่งขาดหนึ่งใบ เราใช้ .102 อย่างเดียว)
@@ -16,7 +17,7 @@
 //   ส่วนปรับลดค่าแรงที่ สปสช. หักทั้งไฟล์ STM UC IP (kind deduction จาก ar_settle_batch ไม่ใช่ ar_ledger ; amount บวก = ถูกหัก): Dr LABOR_ACCOUNT / Cr เงินฝากธนาคาร
 //     เพราะรับชำระรายตัวลงเงินฝากตามยอดก่อนหัก แต่เงินเข้าจริงหลังหัก ; ไม่กระทบลูกหนี้รายตัว ชนิด diff_under ปิดทุก 1 ต.ค.
 //   โอนคงเหลือของบัตรต่างด้าวที่หมดอายุไปเงินบำรุง (kind release จาก fwf_card_release ไม่ใช่ ar_ledger ; amount บวก): Dr POOL_ACCOUNT / Cr RELEASE_ACCOUNT
-import { CAP_LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT } from "../ar-transfer/transfer";
+import { CAP_LATE_ACCOUNT, LATE_ACCOUNT, PRIOR_YEAR_ACCOUNT, RECALL_ACCOUNT } from "../ar-transfer/transfer";
 
 /** ยอดรวมของ ar_ledger ต่อ (บัญชี, kind, เครื่องหมาย) พร้อมบัญชีคู่จาก ar_account */
 export type JournalGroup = {
@@ -55,7 +56,10 @@ export const LABOR_ACCOUNT = { code: "4301020105.265", name: "ส่วนปร
 /** เงินรับล่วงหน้าบัตรประกันสุขภาพต่างด้าว (บัญชีงบดุล ไม่ปิดสิ้นปีงบ) */
 export const POOL_ACCOUNT = { code: "2103010103.502", name: "รายได้ค่ารักษาแรงงานต่างด้าวรับล่วงหน้า" } as const;
 /** เงินโอนที่ลงบัญชีส่วนต่าง (ไม่ใช่รายได้) */
-const DIFF_TRANSFERS = new Map([RECALL_ACCOUNT, CAP_LATE_ACCOUNT].map((a) => [a.code, a]));
+const DIFF_TRANSFERS = new Map<string, { type: AccountType; code: string; name: string }>([
+  ...[RECALL_ACCOUNT, CAP_LATE_ACCOUNT].map((a) => [a.code, { type: "diff_under" as const, ...a }] as const),
+  [LATE_ACCOUNT.code, { type: "diff_over", ...LATE_ACCOUNT }],
+]);
 /** รายได้ที่รับเงินคงเหลือของบัตรต่างด้าวที่หมดอายุ: code null = การเงินยังไม่กำหนดรหัส ไฟล์ GL ของวันนั้นจึงไม่ปล่อย (กำหนดแล้วแก้ที่นี่ที่เดียว) */
 export const RELEASE_ACCOUNT: { code: string | null; name: string } = { code: null, name: "รายได้เงินบำรุงจากบัตรต่างด้าวหมดอายุ (รอการเงินกำหนดรหัส)" };
 const CAP_SHORT_NAME = "ส่วนต่างค่ารักษาที่สูงกว่าเหมาจ่ายรายหัว";
@@ -71,7 +75,7 @@ export function journalLines(groups: JournalGroup[]): JournalLine[] {
       ? g.account_code?.startsWith("3")
         ? { type: "equity", code: g.account_code, name: g.account_name ?? PRIOR_YEAR_ACCOUNT.name } // บัญชีทุนของเงินโอนมีแค่ PRIOR_YEAR_ACCOUNT (ไม่อยู่ใน ar_account)
         : DIFF_TRANSFERS.has(g.account_code ?? "")
-        ? { type: "diff_under", ...DIFF_TRANSFERS.get(g.account_code ?? "")! }
+        ? DIFF_TRANSFERS.get(g.account_code ?? "")!
         : { type: g.account_code?.startsWith("4") ? "revenue" : "ar", code: g.account_code, name: g.account_name ?? "รายได้" }
       : g.kind === "deduction"
         ? { type: "diff_under", ...LABOR_ACCOUNT }

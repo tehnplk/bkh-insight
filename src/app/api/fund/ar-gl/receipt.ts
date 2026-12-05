@@ -9,7 +9,7 @@ import { formatBaht } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { CASH_NAME, journalLines, type AccountType, type JournalGroup } from "../ar-journal/journal";
 import { LEDGER_START } from "../ar-sync/ledger";
-import { ACCOUNT_RE, PRIOR_YEAR_ACCOUNT, exportBatch, isIpRecall, receiptAccount, rowSide, settleRef, smtIso, unsettledIp, type SmtTransferRow } from "../ar-transfer/transfer";
+import { ACCOUNT_RE, PRIOR_YEAR_ACCOUNT, exportBatch, isIpRecall, lateAccount, receiptAccount, rowSide, settleRef, smtIso, unsettledIp, type SmtTransferRow } from "../ar-transfer/transfer";
 import { stmKey } from "../smt-reconcile/reconcile";
 import { fiscalYearOf } from "../uc-dashboard/dashboard";
 import { GL_BANK, GL_RECEIPT_START, glCode, type GlLine } from "./gl";
@@ -89,10 +89,15 @@ const isPpfs = (t: GlTransfer) => {
 /** เงินเรียกคืน UC IP (ทุกกองทุน ตาม isIpRecall) ที่บัญชีตรงกับที่ receiptAccount คิดจาก smt_key (.231 ปีเดียวกัน, 3102010102.201 ข้ามปี) ; ส่งบัญชีว่างเพื่อไม่ให้ได้ค่าที่บันทึกไว้กลับมา */
 const isRecall = (t: GlTransfer) =>
   isIpRecall(t) && t.account_code === receiptAccount({ smt_key: t.smt_key, account_code: "", amount: t.amount, edited: false }, t.receipt_date ?? "", { accounts: new Set(), ledgerStart: LEDGER_START });
-const isOther201 = (t: GlTransfer) => t.account_code === PRIOR_YEAR_ACCOUNT.code && !isPpfs(t) && !isRecall(t);
-/** เงิน UC ผู้ป่วยในที่ยืนยันวิธีลงแล้ว: ลูกหนี้งวดเปล่าๆ ตั้งแต่เริ่มสมุด (ยอดตัดตรวจแยก), P&P (PPFS หรือ .223 ของงวดตั้งแต่ 6910) และเงินเรียกคืนทุกกองทุน */
+/**
+ * เงิน UC ผู้ป่วยในที่ลงรับตามกติกาเงินที่ไม่มีหนี้ให้ตัด (lateAccount: งวดตรงตัวหลังตัดหนี้ครบ ข้อ 13, อุทธรณ์ยอดบวก ข้อ 9.1) บัญชีตรงกับที่คิดจาก smt_key
+ * ไฟล์ไม่เห็นว่า lateReasons ตัดสินอย่างไร: งวดตรงตัวใน .232/.231 มาจากกติกานี้เท่านั้น ; ใน 3102010102.201 อาจเป็นงวดก่อนเริ่มสมุดที่ bookAccount ลงไว้ ซึ่งการเงินตอบแบบเดียวกัน (ข้ามปีงบ)
+ */
+const isLate = (t: GlTransfer) => !!t.receipt_date && isUc(t) && sideOf(t) === "IP" && t.account_code === lateAccount(t, t.receipt_date);
+const isOther201 = (t: GlTransfer) => t.account_code === PRIOR_YEAR_ACCOUNT.code && !isPpfs(t) && !isRecall(t) && !isLate(t);
+/** เงิน UC ผู้ป่วยในที่ยืนยันวิธีลงแล้ว: ลูกหนี้งวดเปล่าๆ ตั้งแต่เริ่มสมุด (ยอดตัดตรวจแยก), P&P (PPFS หรือ .223 ของงวดตั้งแต่ 6910), เงินเรียกคืนทุกกองทุน และเงินที่ไม่มีหนี้ให้ตัด */
 const ipConfirmed = (t: GlTransfer) =>
-  (t.settles_by_stm && !unsettledIp(t.ref_doc_no, LEDGER_START)) || isPpfs(t) || ((ppPeriod(t) ?? "") >= "6910" && t.account_code === "4301020105.223") || isRecall(t);
+  (t.settles_by_stm && !unsettledIp(t.ref_doc_no, LEDGER_START)) || isPpfs(t) || ((ppPeriod(t) ?? "") >= "6910" && t.account_code === "4301020105.223") || isRecall(t) || isLate(t);
 
 /**
  * รายการที่ไม่ปล่อย (q = เลขข้อคำถามที่ส่งการเงิน 1 ธ.ค. 2569 ที่ยังรอคำตอบ ; null = รอยืนยันกับการเงิน ; manual = การเงินตอบแล้วว่าคีย์ใน GL เอง) แก้ที่ตารางนี้ที่เดียว
@@ -104,14 +109,15 @@ const HOLD_RULES: { q: string | null; manual?: true; text: string; transfer?: (t
     q: "3, 8", text: `เงิน UC ผู้ป่วยนอกที่ลงลูกหนี้หรือ ${PRIOR_YEAR_ACCOUNT.code}`,
     transfer: (t) => isUc(t) && sideOf(t) === "OP" && (t.settles_by_stm || isOther201(t)),
   },
-  // ข้อ 11 (หน้าคำถาม 3 ธ.ค. 2569 ; เดิมข้อ 9.1): เงินเรียกคืนทุกกองทุนตอบแล้ว (isRecall, ข้อ 12) ; อุทธรณ์ยอดบวกและเงินผู้ป่วยในที่ลงรายได้ (เช่น .228) ยังไม่มีคำตอบ
-  { q: "11", text: "เงิน UC ผู้ป่วยในที่ยังไม่ยืนยันวิธีลงบัญชี (เช่น อุทธรณ์ยอดบวก หรือลงรายได้ .228)", transfer: (t) => isUc(t) && sideOf(t) === "IP" && !ipConfirmed(t) },
+  // ข้อ 11 (หน้าคำถาม 3 ธ.ค. 2569 ; เดิมข้อ 9.1): เงินเรียกคืนทุกกองทุน (isRecall, ข้อ 12) และเงินที่ไม่มีหนี้ให้ตัด (isLate, ข้อ 9.1/13) ตอบแล้ว
+  //   ที่เหลือ เช่น เงินผู้ป่วยในที่ลงรายได้ (.228) หรืออุทธรณ์ที่ลงรับเข้าลูกหนี้ไว้ก่อนมีกติกา ยังไม่มีคำตอบ
+  { q: "11", text: "เงิน UC ผู้ป่วยในที่ยังไม่ยืนยันวิธีลงบัญชี (เช่น ลงรายได้ .228 หรืออุทธรณ์ที่ลงลูกหนี้ไว้)", transfer: (t) => isUc(t) && sideOf(t) === "IP" && !ipConfirmed(t) },
   // ข้อ 2, 13, 14 (การเงินตอบ 2 ธ.ค. 2569): สมุดของเราคงกติกาเดิมของปีงบ 2569 ไว้ตรวจความถูกต้องเท่านั้น GL ปีงบ 2569 ทำด้วยโปรแกรมอื่นแล้ว
   //   หนี้ UC IP ก่อน 1 ต.ค. 2569 (รวมเลนส์ ซึ่ง GL ปีงบ 2569 ลงใน .202) ทั้งตัดหนี้และปิดส่วนต่าง ; หนี้เลนส์ปีงบ 2570 ขึ้นไป GL ตั้งใน .217 แล้ว จึงปล่อย
   //   อปท. ไม่ใช้ เพราะ GL ปีงบ 2570 ตัดหนี้เก่า ± 3102010102.102 ตรงกับเราทุก REP
   { q: null, manual: true, text: "หนี้ UC ผู้ป่วยในก่อน 1 ต.ค. 2569 (GL ปีงบ 2569 ลงค่าเลนส์ใน .202 ไม่แยก .217)", ledger: (g) => g.old_debt },
   // ข้อ 7: บัญชีของเงินงบปีก่อน ยกเว้นที่ยืนยันแล้ว
-  { q: "7", text: `เงินที่ลง ${PRIOR_YEAR_ACCOUNT.code} (ไม่ใช่ PPFS ปีงบ 2569 หรือเงินเรียกคืนผู้ป่วยใน)`, transfer: isOther201 },
+  { q: "7", text: `เงินที่ลง ${PRIOR_YEAR_ACCOUNT.code} (ไม่ใช่ PPFS ปีงบ 2569 เงินเรียกคืน หรือเงินที่ไม่มีหนี้ให้ตัดของผู้ป่วยใน)`, transfer: isOther201 },
   // ข้อ 2, 13 (2 ธ.ค. 2569): GL ปิดหนี้ปีงบ 2569 ที่รับเงินบางส่วนตั้งแต่รับครั้งแรก เงินที่มาทีหลังลง 3102010102.102 ถ้าตัดอีกลูกหนี้จะติดลบ (ใช้กับ อปท. ด้วย)
   { q: null, manual: true, text: "หนี้ที่รับเงินบางส่วนก่อน 1 ต.ค. 2569 (GL ปิดหนี้ตั้งแต่รับครั้งแรก เงินที่มาทีหลังลง 3102010102.102)", ledger: (g) => g.old_cash },
 ];

@@ -124,19 +124,40 @@ function ipMonth(ref: string | null): string | null {
 }
 /** แถวผู้ป่วยในที่ตัดรายตัวที่ /fund/ar-settle ไม่ได้ (ไม่ใช่งวดเปล่าๆ หรืองวดก่อนเริ่มสมุด) ถ้าลงลูกหนี้ไว้ = เงินยังไม่ลงสมุด */
 export const unsettledIp = (ref: string | null, ledgerStart: string) => rowSide({ refDocNo: ref }) === "IP" && (ipMonth(ref) ?? "") < ledgerStart.slice(0, 7);
+/** ป้ายของหน้าเงินโอน: อุทธรณ์ผู้ป่วยในยอดบวกที่รอออกใบเสร็จ ได้บัญชีตอนลงรับ (isIpAppeal ต้องใช้ smt_key ซึ่งหน้าไม่มี ; แถว P&P ไม่อยู่ในบัญชีลูกหนี้ตัดรายตัว) */
+export const appealOnReceipt = (ref: string | null, amount: number) => cents(amount) > 0 && appealMonth(ref) !== null;
 
 /** เงินเรียกคืน UC IP ทุกกองทุนของปีงบเดียวกัน ไม่เปิดหนี้ (การเงิน 1 ธ.ค. 2569 ; เลนส์/AE/INST/DMIS 3 ธ.ค. 2569 ข้อ 12 หักจากค่าภาระงาน) ; ชื่อเดียวกับส่วนต่างในสมุดรายวัน */
 export const RECALL_ACCOUNT = { code: "4301020105.231", name: "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง" };
+/** เงิน UC IP ที่มาหลังตัดหนี้ครบ และเงินอุทธรณ์ยอดบวกที่ไม่มีหนี้ให้ตัด ของปีงบเดียวกัน (การเงิน 3 ธ.ค. 2569 ข้อ 13, 2 ธ.ค. 2569 ข้อ 9.1) = diff_over_code ของ .202 */
+export const LATE_ACCOUNT = { code: "4301020105.232", name: "ส่วนต่างค่ารักษาที่ต่ำกว่าข้อตกลง" };
 const APPEAL = "_อุทธรณ์";
 const appealMonth = (ref: string | null) => (trim(ref).endsWith(APPEAL) ? ipMonth(trim(ref).slice(0, -APPEAL.length)) : null);
+/** mophId เป็นลูกหนี้/รายได้ UC (1102050101/4301020105) และไม่ใช่ P&P ; mophId อื่น (เช่น 2103010103.101 เงินจัดสรรล่วงหน้า) ไม่ใช่เงินที่ตัดจากค่ารักษา */
+const ucCareFund = (smtKey: string | null) => {
+  const parts = smtKey?.split("|") ?? [];
+  return parts[0] === "UC" && /^(1102050101|4301020105)\./.test(parts.at(-1) ?? "") && parts.at(-2)?.slice(-6) !== PP_FUND;
+};
 /**
- * แถวที่ สปสช. เรียกคืนเงิน UC IP: งวดอุทธรณ์ IP ยอดติดลบ ทุกกองทุนที่ mophId เป็นลูกหนี้/รายได้ UC (1102050101/4301020105) ดูจากข้อมูล SMT ไม่ใช่ account_code ที่เปลี่ยนตามปีงบ
- * เงินอุทธรณ์ยอดบวกยังรอวิธีลงบัญชีจากการเงิน (ข้อ 11) ; mophId อื่น (เช่น 2103010103.101 เงินจัดสรรล่วงหน้า) ไม่ใช่เงินที่ตัดจากค่ารักษา จึงใช้กฎเดิม
+ * แถวที่ สปสช. เรียกคืนเงิน UC IP: งวดอุทธรณ์ IP ยอดติดลบ ทุกกองทุนของ ucCareFund ดูจากข้อมูล SMT ไม่ใช่ account_code ที่เปลี่ยนตามปีงบ
  * กองทุน P&P (PP_FUND) ไม่นับ: การเงินยังไม่ตอบว่าเงินเรียกคืน P&P ลง .231 (ฐานจริงมี 2 แถว −32,500.00 ของ 4301020105.223) จึงใช้กฎเดิมของ P&P
  */
 export function isIpRecall(r: { smt_key: string | null; ref_doc_no: string | null; amount: string | number }): boolean {
-  const parts = r.smt_key?.split("|") ?? [];
-  return parts[0] === "UC" && /^(1102050101|4301020105)\./.test(parts.at(-1) ?? "") && parts.at(-2)?.slice(-6) !== PP_FUND && cents(r.amount) < 0 && appealMonth(r.ref_doc_no) !== null;
+  return ucCareFund(r.smt_key) && cents(r.amount) < 0 && appealMonth(r.ref_doc_no) !== null;
+}
+/** เงินอุทธรณ์ UC IP ยอดบวก (กองทุนเดียวกับ isIpRecall): ตอนลงรับ lateReasons ตรวจหนี้คงเหลือของรายในส่วนอุทธรณ์ของงวดก่อนเสมอ */
+export const isIpAppeal = (r: { smt_key: string | null; ref_doc_no: string | null; amount: string | number }) =>
+  ucCareFund(r.smt_key) && cents(r.amount) > 0 && appealMonth(r.ref_doc_no) !== null;
+/**
+ * บัญชีของเงิน UC IP ที่ lateReasons ตัดสินว่าไม่มีหนี้ให้ตัด (null = แถวไม่ใช่แบบนี้): งวดตรงตัวที่กองทุนตัดแล้ว (ข้อ 13) หรืออุทธรณ์ยอดบวก (ข้อ 9.1)
+ * ปีงบดูจากเลขงวด เหมือนเงินเรียกคืน: ก่อนปีงบของวันที่ใบเสร็จ = PRIOR_YEAR_ACCOUNT ; ปีเดียวกัน ยอดบวก = LATE_ACCOUNT, ยอดติดลบ = RECALL_ACCOUNT (กฎเงินเรียกคืน)
+ */
+export function lateAccount(r: { smt_key: string | null; amount: string | number }, receiptDate: string): string | null {
+  if (!r.smt_key || !ucCareFund(r.smt_key)) return null;
+  const ref = keyRow(r.smt_key).refDocNo;
+  const month = ipMonth(ref) ?? (isIpAppeal({ ...r, ref_doc_no: ref }) ? appealMonth(ref) : null);
+  if (!month) return null;
+  return isoFy(month) < isoFy(receiptDate) ? PRIOR_YEAR_ACCOUNT.code : cents(r.amount) < 0 ? RECALL_ACCOUNT.code : LATE_ACCOUNT.code;
 }
 
 /** เงินเหมาจ่ายติดลบที่ลงรับหลังตัดหนี้เหมาจ่ายของเดือนในปีงบเดียวกันแล้ว (pool .214 ที่ชุดตัดใช้ส่วนต่าง .229, การเงิน 3 ธ.ค. 2569 ข้อ 14) ; ดู capLateAccount */
@@ -153,6 +174,7 @@ const PP_FUND = "160301", PP_REVENUE = "4301020105.223";
  * เงินเรียกคืน UC IP ทุกกองทุน (isIpRecall) รวมงวดก่อนเริ่มสมุด: ปีงบของเดือนงวดเท่ากับ fy = RECALL_ACCOUNT, ก่อนนั้น = PRIOR_YEAR_ACCOUNT ไม่ใช้งบปีของ SMT ; งวดของปีงบหลัง fy (ผิดปกติ) ใช้กฎที่เหลือ
  *   shortcut: ปีงบดูจากเลขงวด แต่ STM หนึ่งงวดมีบริการของเดือนก่อนหน้าปนได้ งวดต้นปีงบจึงอาจมีบริการปีก่อน, แยกตามวันจำหน่ายรายตัวเมื่อ ar-settle ตัดส่วนอุทธรณ์ได้
  * UC ที่เหลือ: งบปีก่อน = PRIOR_YEAR_ACCOUNT ไม่งั้นตามที่จับคู่ (ผู้ป่วยนอกทุกกรณี เพราะเงิน STM OP ส่วนใหญ่ไม่มีหนี้ให้ตัด ; บัญชีอื่น, ไม่มีงวด, มีคำต่อท้ายเช่น _อุทธรณ์)
+ *   เงินที่มาหลังตัดหนี้และอุทธรณ์ยอดบวกได้บัญชีจริงตอนลงรับ (lateReasons แล้ว receiptAccount late) ค่าที่นี่เป็นแค่ค่าระหว่างรอออกใบเสร็จ
  *   PP_FUND ที่จับคู่ลูกหนี้ตัดรายตัวไว้ใช้ PP_REVENUE แทน กันสมุดข้ามเงินที่ไม่มีการตัดหนี้ แม้มีคนตั้ง mapping กลับ
  * LGO ลงลูกหนี้ .801/.802 เสมอ เพราะตัดรายตัวด้วย REP
  */
@@ -454,10 +476,13 @@ const isoFy = (d: string) => +d.slice(0, 4) + 543 + (+d.slice(5, 7) >= 10 ? 1 : 
 /**
  * บัญชีตอนลงรับ: แถว SMT ที่การเงินยังไม่แก้ ตัดสินด้วย bookAccount อีกครั้งตามปีงบของวันที่ใบเสร็จ เพราะลงบัญชีตามวันที่ใบเสร็จ
  * (เช่น โอน 30 ก.ย. ออกใบเสร็จ ต.ค. = เงินงบปีก่อนที่รับในปีงบใหม่) ; ไม่หา mapping ใหม่ การลงรับใช้ receiveAccount
+ * late = lateReasons ตัดสินว่าไม่มีหนี้ให้ตัด: ใช้ lateAccount แม้แถวที่แก้แล้ว เพราะบัญชีลูกหนี้ตัดรายตัวทำให้เงินหายจากสมุดรายวัน
  */
 export function receiptAccount(
-  r: { smt_key: string | null; account_code: string; amount: string | number; edited: boolean }, receiptDate: string, rule: DebtorRule,
+  r: { smt_key: string | null; account_code: string; amount: string | number; edited: boolean }, receiptDate: string, rule: DebtorRule, late = false,
 ): string {
+  const settled = late ? lateAccount(r, receiptDate) : null;
+  if (settled) return settled;
   return r.edited || !r.smt_key ? r.account_code : bookAccount({ smt_key: r.smt_key, amount: r.amount }, r.account_code, isoFy(receiptDate), rule);
 }
 
@@ -467,9 +492,9 @@ export function receiptAccount(
  * ไม่มี mapping ที่ใช้ได้: ทุกบัญชีที่เป็นไปได้ให้ผลเดียวกัน = ใช้ผลนั้น, ผลขึ้นกับ mapping = null (ห้ามเดา ต้องจับคู่ก่อน)
  */
 export function receiveAccount(
-  r: Parameters<typeof receiptAccount>[0], receiptDate: string, rule: DebtorRule, map: Map<string, FundMapEntry>,
+  r: Parameters<typeof receiptAccount>[0], receiptDate: string, rule: DebtorRule, map: Map<string, FundMapEntry>, late = false,
 ): string | null {
-  const book = (account_code: string) => receiptAccount({ ...r, account_code }, receiptDate, rule);
+  const book = (account_code: string) => receiptAccount({ ...r, account_code }, receiptDate, rule, late);
   const row = r.edited || !r.smt_key ? null : keyRow(r.smt_key);
   if (row?.budgetSource !== "UC") return book(r.account_code);
   const mapped = rowMapping(map, row, rowSide(row));

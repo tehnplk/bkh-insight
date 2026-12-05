@@ -7,12 +7,12 @@ import { closedThrough } from "../../ar-trial-balance/trial-balance";
 import { notMigrated } from "../../ar-settle/sql";
 import { STM_SHARED_ACCOUNTS } from "../../ar-settle/settle";
 import { KEEP_PENDING, capLateAccounts, closedMsg, exportError, exportLock, lateReasons, loadDebtorRule, loadFundMap, lockExports, receiptLock, receiptText, usedReceipts, type SettleKeys } from "../data";
-import { manualDebtorError, parseReceiptAction, receiveAccount, rowSide, sameReceipt, settleRef, type Seen } from "../transfer";
+import { isIpAppeal, manualDebtorError, parseReceiptAction, receiveAccount, rowSide, sameReceipt, settleRef, type Seen } from "../transfer";
 
 /** response ของ POST /api/fund/ar-transfer/receipt */
 export type ReceiptResult = { n: number };
 export type ReceiptLine = { id: string; ref_doc_no: string | null; fund_name: string | null; amount: number };
-/** response 409 เมื่อมีแถวที่ยังลงรับไม่ได้ (lateReasons: เงินมาหลังตัดหนี้ หรือไม่พบ REP ; ยังไม่ลงรับแถวใด) ; rest = รายการที่รับได้ ให้ยืนยันแล้วส่ง ids + n + amount กลับมา ; null = ไม่มี */
+/** response 409 เมื่อมีแถวที่ยังลงรับไม่ได้ (lateReasons hold: เงินที่ยังตัดสินบัญชีไม่ได้ หรือไม่พบ REP ; ยังไม่ลงรับแถวใด) ; rest = รายการที่รับได้ ให้ยืนยันแล้วส่ง ids + n + amount กลับมา ; null = ไม่มี */
 export type LateReceipt = { error: string; late: (ReceiptLine & { reason: string })[]; rest: ({ lines: ReceiptLine[] } & Seen) | null };
 
 class ReceiptError extends Error {
@@ -31,7 +31,7 @@ const PENDING_COLS = "id::text AS id, smt_key, ref_doc_no, fund_key, fund_name, 
 const BATCH_SQL = `SELECT ${PENDING_COLS} FROM ar_transfer
 WHERE source = 'smt' AND transfer_date = $1 AND split_part(smt_key, '|', 3) = $2 AND cancelled_at IS NULL AND receipt_date IS NULL ORDER BY id FOR UPDATE`;
 const ROW_SQL = `SELECT ${PENDING_COLS} FROM ar_transfer WHERE id = $1 AND cancelled_at IS NULL AND receipt_date IS NULL FOR UPDATE`;
-// account_code ตาม receiveAccount (งบปีก่อนปีงบของวันที่ใบเสร็จ -> PRIOR_YEAR_ACCOUNT ยกเว้นงวดที่ตัดรายตัวและเงินเรียกคืน UC IP) ; updated_by คงเดิม นำเข้าใหม่ไม่ทับเพราะรับแล้ว
+// account_code ตาม receiveAccount (งบปีก่อนปีงบของวันที่ใบเสร็จ -> PRIOR_YEAR_ACCOUNT ยกเว้นงวดที่ตัดรายตัวและเงินเรียกคืน UC IP ; เงินที่ไม่มีหนี้ให้ตัด -> lateAccount) ; updated_by คงเดิม นำเข้าใหม่ไม่ทับเพราะรับแล้ว
 const RECEIVE_SQL = `UPDATE ar_transfer t SET receipt_no = $2, receipt_date = $3, received_by = $4, received_at = now(), account_code = x.account_code
 FROM jsonb_to_recordset($1::jsonb) AS x(id bigint, account_code text)
 WHERE t.id = x.id AND t.cancelled_at IS NULL AND t.receipt_date IS NULL`;
@@ -67,7 +67,8 @@ function checkSeen(rows: { amount: string }[], seen: Seen, what: string, action:
  *   ชุดโอน UC ที่ใช้ตัดหนี้แล้วต้องใช้ใบเสร็จเดิม (1 ชุดโอน = 1 ใบเสร็จ) ; REP อปท. ไม่กัน เพราะเงินของ REP เดียวมาคนละชุดโอน/ใบเสร็จได้ (repGate ใช้ใบล่าสุด)
  *   บัญชีของแถวใดขึ้นกับ mapping ที่ยังไม่มี (receiveAccount คืน null) = 409 ไม่ลงรับเลย ; เงินเหมาจ่ายติดลบหลังตัดเดือนแล้วลง .229 (capLateAccounts)
  *   แถวเพิ่มเองที่อยู่บัญชีลูกหนี้ที่ตัดรายตัว = 409 (manualDebtorError)
- *   มีเงินที่มาหลังตัดหนี้ หรือ อปท. ที่ไม่พบบรรทัดของ REP (lateReasons) = 409 LateReceipt ไม่ลงรับเลย ; ผู้ใช้ยืนยันรับเฉพาะที่เหลือแล้วส่ง ids มาใหม่ ซึ่งคำนวณใหม่ใน lock
+ *   เงิน UC IP ที่ไม่มีหนี้ให้ตัด (lateReasons late: มาหลังตัดกองทุนครบ ข้อ 13 หรืออุทธรณ์ยอดบวก ข้อ 9.1) ลงรับเข้า lateAccount (.232/.231/3102010102.201) แทนบัญชีลูกหนี้
+ *   ยังตัดสินไม่ได้ (แยกกองทุนไม่ได้, ตัดทั้งบรรทัดแบบเดิม, อุทธรณ์ที่ยังมีหนี้คงเหลือ) หรือ อปท. ที่ใช้ตัดแล้ว/ไม่พบบรรทัดของ REP (lateReasons hold) = 409 LateReceipt ไม่ลงรับเลย ; ผู้ใช้ยืนยันรับเฉพาะที่เหลือแล้วส่ง ids มาใหม่ ซึ่งคำนวณใหม่ใน lock
  *     และ ids ต้องเป็นแถวที่รับได้ทั้งหมดของชุดพอดี ไม่งั้น 409 จึงไม่มีการข้ามแถวเอง และไม่มีทางรับแถวที่ติดเหตุผลเหล่านี้
  * ยกเลิกการรับ { action: "unreceive", id | ...ReceiptBatch, reason }: แถวเดียว หรือทุกแถวของใบเสร็จหนึ่งใบในชุดโอน (แถวใดยกเลิกไม่ได้ = ไม่ยกเลิกเลย
  *   และ 409 เมื่อจำนวนหรือยอดไม่เท่าที่ผู้ใช้เห็นก่อนยืนยัน) ห้ามเมื่อวันที่ใบเสร็จอยู่ในงวดที่ปิด ใช้ตัดหนี้รายตัวแล้ว หรือถอนทั้งหมดแล้วเงินไม่พอชุดเหมาจ่าย (receiptLock)
@@ -120,7 +121,9 @@ export async function POST(request: Request) {
       capped.forEach((code, i) => (updates[i].account_code = code));
       const denied = rows.map((r, i) => manualDebtorError(r.smt_key, updates[i].account_code!, rule.accounts, STM_SHARED_ACCOUNTS)).find(Boolean);
       if (denied) throw new ReceiptError(denied, 409);
-      const late = await lateReasons(tx, rows.filter((_, i) => rule.accounts.has(updates[i].account_code!)));
+      // อุทธรณ์ยอดบวกที่ยังไม่แก้ตรวจเสมอ: บัญชีระหว่างรอออกใบเสร็จอาจเป็นรายได้หรือ 3102010102.201 ตามงบปี แต่ต้องตัดหนี้ก่อนถ้ายังมี (ข้อ 9.1) ; แถวที่การเงินแก้ไปบัญชีอื่นแล้วคงบัญชีนั้น
+      const { hold: late, late: settled } = await lateReasons(tx, rows.filter((r, i) => rule.accounts.has(updates[i].account_code!) || (!r.edited && isIpAppeal(r))));
+      rows.forEach((r, i) => settled.has(r.id) && (updates[i].account_code = receiveAccount(r, body.receipt_date, rule, map, true)));
       const rest = rows.filter((r) => !late.has(r.id));
       if (body.ids) {
         const ids = new Set(body.ids);
