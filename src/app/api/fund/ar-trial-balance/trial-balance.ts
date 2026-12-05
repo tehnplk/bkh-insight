@@ -93,16 +93,24 @@ const TB_DEDUCTION_SQL = `SELECT CASE WHEN d.entry_date < $1 THEN 'prior' WHEN d
   count(*)::int AS n, SUM(d.amount) AS amount
 FROM ${DEDUCTIONS} WHERE d.amount > 0 AND d.entry_date <= $3
 GROUP BY 1`;
+// โอนคงเหลือบัตรต่างด้าวหมดอายุไปเงินบำรุง ตาม released_on แยกตาม op_pct (journalLines kind release)
+const TB_RELEASE_SQL = `SELECT CASE WHEN r.released_on < $1 THEN 'prior' WHEN r.released_on < $2 THEN 'ytd' ELSE 'month' END AS bucket,
+  NULL AS account_code, NULL AS account_name, 'release' AS kind, 'fwf' AS source, NULL AS revenue_code, NULL AS diff_under_code, NULL AS diff_over_code,
+  t.op_pct, count(*)::int AS n, SUM(r.amount) AS amount
+FROM fwf_card_release r JOIN fwf_card c ON c.id = r.card_id JOIN fwf_card_type t ON t.id = c.card_type_id
+WHERE r.released_on <= $3
+GROUP BY 1, t.op_pct`;
 
 /** งบทดลองของเดือน YYYY-MM ถึงวันที่ to ; query = insightQuery หรือ tx ของ insightTransaction */
 export async function loadTrialBalance(query: Query, month: string, to: string): Promise<TrialBalance> {
   const params = [fiscalStart(month), `${month}-01`, to];
-  const [ledger, transfers, deductions] = await Promise.all([
+  const [ledger, transfers, deductions, releases] = await Promise.all([
     query<TbGroup>(TB_SQL, params),
     ignoreMissingTable(query<TbGroup>(TB_TRANSFER_SQL, params), []),
     query<TbGroup>(TB_DEDUCTION_SQL, params),
+    ignoreMissingTable(query<TbGroup>(TB_RELEASE_SQL, params), []),
   ]);
-  return trialBalance([...ledger, ...transfers, ...deductions]);
+  return trialBalance([...ledger, ...transfers, ...deductions, ...releases]);
 }
 
 /** ar_period_close ยังไม่มี (ก่อนรัน migration) = ยังไม่ปิดงวด หน้า ar-ledger จะได้ไม่พังระหว่าง deploy */

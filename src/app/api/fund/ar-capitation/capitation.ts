@@ -1,5 +1,7 @@
-// ตัดหนี้เหมาจ่ายสิ้นเดือน (/fund/ar-capitation) แบบ pure (ไม่มี import ค่า) ทดสอบด้วย node ได้ตรง (capitation.test.mjs) ยอดคิดเป็นสตางค์
+// ตัดหนี้เหมาจ่ายสิ้นเดือน (/fund/ar-capitation) แบบ pure (import เฉพาะ lib/thai-date ซึ่งเป็น pure ด้วย ใช้ path สัมพัทธ์ไม่มีนามสกุล เทสต์ต้องเติม .ts ให้ผ่าน registerHooks) ทดสอบด้วย node ได้ตรง (capitation.test.mjs) ยอดคิดเป็นสตางค์
 // หนี้ของบัญชีที่มี clear_code (.201/.209 และ STP .701) ที่คงเหลือ ตั้งหนี้ในปีงบถึงสิ้นเดือน เรียงวันที่ตั้งหนี้แล้ว ref ตัดเท่าที่ pool เหลือ ส่วนที่ไม่พอลง diff ทันที หนี้ทุกรายจึงเหลือ 0
+
+import { formatThaiMonth } from "../../../../lib/thai-date";
 
 type Num = string | number;
 const cents = (v: Num | null | undefined) => Math.round(Number(v ?? 0) * 100);
@@ -51,7 +53,7 @@ export function capBlock(x: {
   debts?: number;
 }): string | null {
   if (!x.ended) return "ยืนยันได้เมื่อจบเดือนแล้ว";
-  if (x.through && x.month <= x.through) return `งวดถึงเดือน ${x.through} ปิดแล้ว ตัดหนี้ของเดือนที่ปิดไม่ได้`;
+  if (x.through && x.month <= x.through) return `งวดถึงเดือน ${formatThaiMonth(x.through)} ปิดแล้ว ตัดหนี้ของเดือนที่ปิดไม่ได้`;
   // นับรายการ ไม่ใช่ยอด: ยอดรอรับติดลบ (ถูกหัก) ก็ทำให้ pool ไม่ตรง
   const waiting = [
     ...(x.pending_n > 0 ? [`มีเงินโอนที่จะเข้า ${x.clear_code} รอออกใบเสร็จ ${x.pending_n} รายการ ลงรับที่หน้าเงินโอนที่ได้รับก่อนตัดหนี้`] : []),

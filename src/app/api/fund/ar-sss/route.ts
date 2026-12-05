@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { hisQuery, insightQuery, type InsightTx } from "@/lib/db";
-import { todayIso } from "@/lib/thai-date";
+import { formatThaiMonth, todayIso } from "@/lib/thai-date";
 import { MAX_RECEIPT_NO, isRealDate } from "../ar-settle/settle";
 import { locked } from "../ar-sync/sync";
 import { closedThrough } from "../ar-trial-balance/trial-balance";
@@ -119,7 +119,7 @@ export async function POST(request: Request) {
     const adj = await loadAdjrw(ipAns(await loadDebts(insightQuery, month)));
     const result = await locked(async (tx): Promise<SssResult> => {
       const through = await closedThrough(tx);
-      if (through && date.slice(0, 7) <= through) throw new SssError(`วันที่ใบเสร็จอยู่ในงวดที่ปิดแล้ว (ถึง ${through})`, 409);
+      if (through && date.slice(0, 7) <= through) throw new SssError(`วันที่ใบเสร็จอยู่ในงวดที่ปิดแล้ว (ถึง ${formatThaiMonth(through)})`, 409);
       const [{ used }] = await tx<{ used: boolean }>(SSS_RECEIPT_USED_SQL, [no]);
       if (used) throw new SssError(`เลขที่ใบเสร็จ ${no} ใช้แล้ว (ตัดหนี้ประกันสังคมหรือรับเงินที่บันทึกเอง)`, 409);
       const accounts = await tx<SssAccount>(SSS_ACCOUNTS_SQL, [ACCOUNTS]);

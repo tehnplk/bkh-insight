@@ -26,5 +26,11 @@ export function formatThaiDate(iso: string | null | undefined, style: "short" | 
   return `${d} ${(style === "long" ? THAI_MONTHS : THAI_MONTHS_SHORT)[m - 1]} ${y + 543}`;
 }
 
+/** "YYYY-MM" (หรือวันที่ ISO ที่ขึ้นต้นด้วยเดือน) -> "พ.ย. 2569" ; ค่าว่าง/ผิดรูปแบบคืน "" */
+export function formatThaiMonth(ym: string | null | undefined): string {
+  const m = ym ? /^(\d{4})-(0[1-9]|1[0-2])/.exec(ym) : null;
+  return m ? `${THAI_MONTHS_SHORT[Number(m[2]) - 1]} ${Number(m[1]) + 543}` : "";
+}
+
 /** วันนี้ตามเวลาไทย เป็น YYYY-MM-DD (ค.ศ.) */
 export const todayIso = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date());

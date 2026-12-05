@@ -1,7 +1,20 @@
 // รัน: node --test src/app/api/fund/ar-capitation/capitation.test.mjs
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
-import { capBlock, fyStartOf, planCapitation, poolAvailable } from "./capitation.ts";
+
+// capitation.ts import ../../../../lib/thai-date แบบไม่มีนามสกุล (ตามที่ Next/TS ต้องการ) จึงเติม .ts ให้
+registerHooks({
+  resolve(spec, ctx, next) {
+    try {
+      return next(spec, ctx);
+    } catch (e) {
+      if (spec.startsWith(".")) return next(`${spec}.ts`, ctx);
+      throw e;
+    }
+  },
+});
+const { capBlock, fyStartOf, planCapitation, poolAvailable } = await import("./capitation.ts");
 
 const debt = (ref, ref_date, balance, o = {}) => ({
   ref, vn: `v${ref}`, an: null, patient_type: "OP", ref_date, pttype: "89", hipdata_code: "UCS", hospmain: "10709", hospmain_chwpart: "65",
@@ -63,7 +76,7 @@ test("capBlock: มีเงินโอนรอออกใบเสร็จ 
   assert.match(capBlock({ ...ok, pending_n: 3, unknown_n: 1 }), /รอออกใบเสร็จ 3 รายการ .* · บัญชีของรายการยังไม่แน่ชัด 1 รายการ/);
   assert.match(capBlock({ ...ok, pending_n: 1, clear_short_code: null, entries: 0 }), /รอออกใบเสร็จ/);
   assert.equal(capBlock({ ...ok, ended: false, pending_n: 1 }), "ยืนยันได้เมื่อจบเดือนแล้ว");
-  assert.match(capBlock({ ...ok, through: "2026-10", pending_n: 1 }), /ปิดแล้ว/);
+  assert.equal(capBlock({ ...ok, through: "2026-10", pending_n: 1 }), "งวดถึงเดือน ต.ค. 2569 ปิดแล้ว ตัดหนี้ของเดือนที่ปิดไม่ได้");
   assert.match(capBlock({ ...ok, clear_short_code: null }), /ยังไม่กำหนดบัญชีส่วนต่าง/);
   assert.equal(capBlock({ ...ok, entries: 0 }), "ไม่มีหนี้คงเหลือที่ต้องตัด");
 });

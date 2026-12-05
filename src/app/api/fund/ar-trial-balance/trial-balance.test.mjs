@@ -180,8 +180,8 @@ test("loadTrialBalance รวมยอด deduction (ใช้ทั้งหน
   };
   const tb = await loadTrialBalance(query, "2026-11", "2026-11-30");
   assert.equal(row(tb, "diff_under", "4301020105.265").dr, 10);
-  assert.deepEqual(calls, Array(3).fill(["2026-10-01", "2026-11-01", "2026-11-30"]));
-  for (const table of ["ar_settle_batch", "FROM ar_ledger l", "FROM ar_transfer"]) {
+  assert.deepEqual(calls, Array(4).fill(["2026-10-01", "2026-11-01", "2026-11-30"]));
+  for (const table of ["ar_settle_batch", "FROM ar_ledger l", "FROM ar_transfer", "FROM fwf_card_release"]) {
     const broken = async (sql) => {
       if (sql.includes(table)) throw Object.assign(new Error(table), { code: "42703" });
       return [];
@@ -197,4 +197,18 @@ test("เงินเรียกคืน UC IP (.231) รวมแถวเด
   assert.equal(row(tb, "retained", null).closing_dr, 7);
   assert.equal(row(tb, "cash", null).closing_cr, 20536.31);
   assert.equal(tb.totals.closing_dr, tb.totals.closing_cr);
+});
+
+test("loadTrialBalance รวมโอนบัตรต่างด้าวหมดอายุ (release): .502 ลดตามยอด Cr .503/.504 ตาม op_pct เงินฝาก .101 Dr / .102 Cr ; Dr = Cr", async () => {
+  const release = { bucket: "month", account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, op_pct: "60", n: 1, amount: "1000" };
+  const query = async (sql) => (sql.includes("FROM fwf_card_release") ? [release] : []);
+  const tb = await loadTrialBalance(query, "2026-11", "2026-11-30");
+  const at = (code) => tb.rows.find((r) => r.code === code);
+  assert.deepEqual([at("2103010103.502").dr, at("2103010103.502").closing_dr], [1000, 1000]);
+  assert.equal(at("4301020106.503").cr, 600);
+  assert.equal(at("4301020106.504").cr, 400);
+  assert.equal(at("1101030102.101").dr, 1000);
+  assert.equal(at("1101030102.102").cr, 1000);
+  assert.equal(tb.totals.dr, tb.totals.cr);
+  assert.equal(tb.missing, 0);
 });

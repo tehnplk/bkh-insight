@@ -60,3 +60,10 @@ test("receiptMissing/ReceiptNote: ต้องเลือกวันที่�
   assert.match(note("", "เลือกวันที่ใบเสร็จก่อน"), /^<p id="n"[^>]*><span role="status"[^>]*>เลือกวันที่ใบเสร็จก่อน<\/span><\/p>$/);
   assert.match(note("2026-11-26", null).replace(/<[^>]+>/g, ""), /^ใบเสร็จ 40485\/60 วันที่ 26 พฤศจิกายน 2569$/);
 });
+
+test("formatThaiMonth: YYYY-MM เป็นเดือนย่อ พ.ศ. ; ค่าว่างหรือผิดรูปแบบคืน \"\"", async () => {
+  const { formatThaiMonth } = await import("@/lib/thai-date");
+  assert.equal(formatThaiMonth("2026-11"), "พ.ย. 2569");
+  assert.equal(formatThaiMonth("2026-10-01"), "ต.ค. 2569");
+  for (const bad of ["", null, undefined, "2026-13", "2026-00", "11/2026"]) assert.equal(formatThaiMonth(bad), "", String(bad));
+});
