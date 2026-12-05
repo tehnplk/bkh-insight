@@ -104,4 +104,11 @@ test("ตรวจ body", () => {
   }
   assert.equal(parseTypePatch({ id: "1", label: "x", months: 12, pool_amount: "", active: true }).pool_amount, null);
   assert.ok("error" in parseTypePatch({ id: "1", label: "x", months: 0, active: true }));
+  const op = (op_pct) => parseTypePatch({ id: "1", label: "x", months: 12, active: true, op_pct });
+  assert.equal(op(undefined).op_pct, null);
+  assert.equal(op("").op_pct, null);
+  assert.equal(op(0).op_pct, "0.00");
+  assert.equal(op("33.33").op_pct, "33.33");
+  assert.equal(op(100).op_pct, "100.00");
+  for (const bad of [-1, 100.01, 33.333, "abc"]) assert.ok("error" in op(bad), String(bad));
 });

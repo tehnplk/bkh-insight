@@ -121,13 +121,15 @@ test("สมุดทั่วไป: ตัดเหมาจ่าย, เง�
   assert.equal(v.error, null);
 });
 
-test("สมุดทั่วไป (ข้อ 5): โอนคงเหลือบัตรต่างด้าวหมดอายุ Dr 2103010103.502 ลงวันที่โอน ; บัญชีรายได้ยังไม่กำหนด = ใบวันนั้นใช้ไม่ได้", () => {
-  const rel = { entry_date: "2026-11-15", patient_type: "", account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, prior_ref: false, n: 2, amount: "1500" };
+test("สมุดทั่วไป (ข้อ 5, 5 ธ.ค. 2569): โอนคงเหลือบัตรต่างด้าวหมดอายุลงวันที่โอน Dr .502 / Cr .503 OP + .504 IP ตาม op_pct และ Dr .101 / Cr .102 ; ไม่กำหนดสัดส่วน = ใบวันนั้นใช้ไม่ได้", () => {
+  const rel = { entry_date: "2026-11-15", patient_type: "", account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, prior_ref: false, n: 2, amount: "1500", op_pct: "40.00" };
   const [v] = glBook([rel], "general");
   assert.equal(v.date, "2026-11-15");
-  assert.deepEqual(v.lines.map(pick), [["2103010103.502", 1500, 0]]);
-  assert.match(v.error, /ยังไม่กำหนดบัญชี.*\(รอการเงินกำหนดรหัส\) -1500\.00/);
+  assert.deepEqual(v.lines.map(pick), [["1101030102.101", 1500, 0], ["1101030102.102", 0, 1500], ["4301020106.503", 0, 600], ["4301020106.504", 0, 900], ["2103010103.502", 1500, 0]]);
+  assert.equal(v.error, null);
   assert.deepEqual(glBook([rel], "sales"), []);
+  const [u] = glBook([{ ...rel, op_pct: null }], "general");
+  assert.match(u.error, /ยังไม่กำหนดบัญชี.*ยังไม่กำหนดสัดส่วน OP\) -1500\.00/);
 });
 
 test("แต่ละแถวอยู่ได้ไม่เกินหนึ่งช่วงของหนึ่งสมุด ; settle/diff ของ stm/manual (สมุดเงินรับ) และรับชำระค้างชำระไม่อยู่ในสมุดใดเลย", () => {

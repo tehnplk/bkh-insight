@@ -246,8 +246,8 @@ export function parseRelease(raw: unknown, today: string): ReleaseBody | { error
   return { card_id: id, amount: n.toFixed(2), released_on: b.released_on, ref: ref || null, note: note || null };
 }
 
-export type TypePatch = { id: string; label: string; months: number; pool_amount: string | null; active: boolean; note: string | null };
-/** PATCH ชนิดบัตร (admin): { id, label, months (1–60), pool_amount (null = ยังไม่กำหนด), active, note? } */
+export type TypePatch = { id: string; label: string; months: number; pool_amount: string | null; op_pct: string | null; active: boolean; note: string | null };
+/** PATCH ชนิดบัตร (admin): { id, label, months (1–60), pool_amount (null = ยังไม่กำหนด), op_pct (0–100 สัดส่วนรายได้ OP ตอนโอนเงินบำรุง null = ยังไม่กำหนด), active, note? } */
 export function parseTypePatch(raw: unknown): TypePatch | { error: string } {
   const b = (raw ?? {}) as Record<string, unknown>;
   const id = String(b.id ?? "");
@@ -262,8 +262,14 @@ export function parseTypePatch(raw: unknown): TypePatch | { error: string } {
     if (!Number.isFinite(n) || n < 0 || n >= 1e7 || Math.round(n * 100) !== n * 100) return { error: "ค่าบริการทางการแพทย์ต้องไม่ติดลบ ทศนิยมไม่เกิน 2 ตำแหน่ง" };
     pool = n.toFixed(2);
   }
+  let opPct: string | null = null;
+  if (b.op_pct != null && b.op_pct !== "") {
+    const n = Number(b.op_pct);
+    if (!Number.isFinite(n) || n < 0 || n > 100 || Math.round(n * 100) !== n * 100) return { error: "สัดส่วน OP ต้องอยู่ระหว่าง 0–100 ทศนิยมไม่เกิน 2 ตำแหน่ง" };
+    opPct = n.toFixed(2);
+  }
   if (typeof b.active !== "boolean") return { error: "active ต้องเป็น true/false" };
   const note = str(b.note);
   if (note.length > MAX_REASON) return { error: "หมายเหตุยาวเกินไป" };
-  return { id, label, months, pool_amount: pool, active: b.active, note: note || null };
+  return { id, label, months, pool_amount: pool, op_pct: opPct, active: b.active, note: note || null };
 }
