@@ -9,7 +9,7 @@ export const ECLAIM_ORIGIN = "https://eclaim.nhso.go.th";
 export const DELAY_MS = 300; // เว้นระหว่าง request ไป e-Claim
 export const CHUNK = 4 * 1024 * 1024; // ส่งไฟล์ข้ามแท็บทีละ 4 MB (base64 ~5.3 MB ต่อข้อความ ต่ำกว่าเพดาน 64 MiB ของ runtime messaging)
 export const MAX_BYTES = 30 * 1024 * 1024; // เท่า MAX_FILE_BYTES ของ route นำเข้า
-export const REP_SCHEMES = ["ucs", "ofc", "lgo", "bkk", "bmt"];
+export const REP_SCHEMES = ["ucs", "ofc", "lgo", "bkk", "bmt", "srt"];
 export const EXPIRED = "e-Claim หมดอายุ: login ThaiD ในแท็บ e-Claim ใหม่แล้วลองอีกครั้ง";
 export const APP_EXPIRED = "BKH Insight หมดอายุ: login ใหม่แล้วลองอีกครั้ง";
 export const CANCELLED = "ยกเลิกแล้ว";
@@ -95,8 +95,8 @@ export function beToIso(s) {
   return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? `${y}-${pad(mo)}-${pad(d)}` : null;
 }
 
-// ชนิด REP ที่ /api/fund/rep-import อ่านได้ (rep.ts): UC IP/OP/OP_APPEAL_*/ORF และสิทธิอื่น IP/OP × CS/LGO/BKK/BMT รวม _APPEAL
-const REP_OK = /^(IP|OP|OP_APPEAL\w*|ORF|(IP|OP)(CS|LGO|BKK|BMT)(_APPEAL\w*)?)$/;
+// ชนิด REP ที่ /api/fund/rep-import อ่านได้ (rep.ts): UC IP/OP/OP_APPEAL_*/ORF และสิทธิอื่น IP/OP × CS/LGO/BKK/BMT/SRT รวม _APPEAL
+const REP_OK = /^(IP|OP|OP_APPEAL\w*|ORF|(IP|OP)(CS|LGO|BKK|BMT|SRT)(_APPEAL\w*)?)$/;
 const REP_FILE = /^eclaim_\d+_[A-Za-z0-9_]+?_\d{8}_\d+\.ecd$/;
 
 /** eclaim_{hcode}_{TYPE}_{yyyymmdd พ.ศ.}_{n}.ecd -> TYPE */
@@ -247,7 +247,7 @@ const qs = (o) => Object.entries(o).map(([k, v]) => `${k}=${String(v ?? "").repl
 
 const code = /^[A-Za-z0-9_-]{1,40}$/;
 const FIELD = {
-  m: /^([1-9]|1[0-2])$/, ye: /^25\d\d$/, scheme: /^(ucs|ofc|lgo|bkk|bmt)$/, hcode: /^\d{5}$/, fn: REP_FILE,
+  m: /^([1-9]|1[0-2])$/, ye: /^25\d\d$/, scheme: /^(ucs|ofc|lgo|bkk|bmt|srt)$/, hcode: /^\d{5}$/, fn: REP_FILE,
   fy: /^20\d\d$/, mm: /^(0[1-9]|1[0-2])$/, y: /^20\d\d$/,
   doc: code, personType: /^\d{1,2}$/, hname: /^[^\0-\x1f<>]{0,200}$/u, provinceName: /^[^\0-\x1f<>]{0,200}$/u,
   period: /^\d{4}_OP_\d{2}$/,
@@ -554,7 +554,7 @@ export async function plan(opt, io, { signal, onProgress = () => {}, delayMs = D
       const seen = new Set();
       for (const { y, m } of ms) {
         for (const it of await list(g, `${pad(m)}/${y + 543}`, "ofcList", { zone, province, hcode, y, mm: pad(m) })) {
-          csmbsItem(g, it, seen, "ofcFile", `STM_${it.doc}.xls`, {});
+          csmbsItem(g, it, seen, "ofcFile", `STM_${it.doc}.xls`, { scheme: "OFC" }); // route ไม่เดาสิทธิของไฟล์แบบ OFC แล้ว
         }
       }
     }

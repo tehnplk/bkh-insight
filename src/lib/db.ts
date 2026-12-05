@@ -8,7 +8,7 @@ import type { CustomTypesConfig } from "pg";
 type Db = "HIS" | "INSIGHT";
 
 // Cached on globalThis so dev HMR reuses pools instead of opening new ones on every reload.
-const cache = globalThis as typeof globalThis & { __hisPool?: MysqlPool; __insightPool?: PgPool };
+const cache = globalThis as typeof globalThis & { __hisPool?: MysqlPool; __insightPool?: PgPool; __insightJobs?: Set<string> };
 
 function config(db: Db) {
   const keys = ["HOST", "PORT", "USER", "PASSWORD", "DATABASE"].map((k) => `${db}_${k}`);
@@ -55,7 +55,8 @@ const insightTypes: CustomTypesConfig = {
 
 /** INSIGHT = this app's own PostgreSQL. */
 function insightPool(): PgPool {
-  return (cache.__insightPool ??= new PgPool({
+  if (cache.__insightPool) return cache.__insightPool;
+  const p = new PgPool({
     ...config("INSIGHT"),
     options: "-c timezone=Asia/Bangkok",
     types: insightTypes,
@@ -63,7 +64,12 @@ function insightPool(): PgPool {
     idleTimeoutMillis: 60_000,
     connectionTimeoutMillis: 10_000,
     keepAlive: true,
-  }));
+  });
+  // pg-pool re-emits errors of idle and destroyed clients here; unhandled they are uncaught exceptions.
+  // Code only: the message can hold the host, port, user or database name.
+  p.on("error", (e: Error & { code?: unknown }) =>
+    console.error("insight pool", typeof e.code === "string" && /^[A-Z0-9_]{1,40}$/.test(e.code) ? e.code : "connection error"));
+  return (cache.__insightPool = p);
 }
 
 // ponytail: this guard is only a backstop. The real protection is the HIS DB user having SELECT-only
@@ -125,5 +131,103 @@ export async function insightTransaction<T>(fn: (tx: InsightTx) => Promise<T>): 
     throw e;
   } finally {
     client.release();
+  }
+}
+
+/** Another job holds the lock of `insightExclusive`. This job never started. */
+export class InsightBusyError extends Error {}
+
+/** `insightExclusive` gave up its connection. `commitUnknown`: a COMMIT was sent and its answer never came, so it may have been saved. */
+export class InsightJobError extends Error {
+  reason: "lost" | "timeout" | "finished";
+  commitUnknown: boolean;
+  constructor(reason: InsightJobError["reason"], commitUnknown: boolean, cause?: unknown) {
+    super(`insight job stopped: ${reason}${commitUnknown ? ", commit result unknown" : ""}`, { cause });
+    this.reason = reason;
+    this.commitUnknown = commitUnknown;
+  }
+}
+
+/** `query` and `transaction` work like `insightQuery` and `insightTransaction`, but on the one connection that holds the lock. */
+export type InsightSession = { query: InsightTx; transaction: typeof insightTransaction };
+
+const JOB_CONTROL_MS = 10_000; // lock and unlock statements answer at once unless the connection is dead
+
+/**
+ * Runs `fn` as the only job on `key` (PostgreSQL session lock, never waits: taken = InsightBusyError). The lock lives on one
+ * dedicated connection, so `fn` must write through `db` only: once that connection is lost, or destroyed after `ms`, every
+ * later `db` call throws InsightJobError before reaching PostgreSQL. `fn` itself cannot be cancelled (a hung HIS read keeps going).
+ * Calling it again with the same key inside `fn` is InsightBusyError.
+ */
+export async function insightExclusive<T>(key: string, ms: number, fn: (db: InsightSession) => Promise<T>): Promise<T> {
+  // Checked before checkout so a burst of rejected requests uses no pool connection; the PostgreSQL lock covers other processes.
+  const jobs = (cache.__insightJobs ??= new Set());
+  if (jobs.has(key)) throw new InsightBusyError(key);
+  jobs.add(key);
+  try {
+    const client = await insightPool().connect();
+    const state: { dead?: InsightJobError; committing: boolean } = { committing: false };
+    let stop!: (e: InsightJobError) => void;
+    const stopped = new Promise<never>((_, reject) => (stop = reject));
+    // The error listener stays on a destroyed client: its socket can still report errors.
+    const kill = (reason: "lost" | "timeout", cause?: unknown) => {
+      if (state.dead) return;
+      state.dead = new InsightJobError(reason, state.committing, cause);
+      client.release(true);
+      stop(state.dead);
+    };
+    const onError = (e: Error) => kill("lost", e);
+    client.on("error", onError);
+
+    const query: InsightTx = async <R>(sql: string, params: unknown[] = []) => {
+      if (state.dead) throw state.dead;
+      try {
+        return (await client.query(sql, params)).rows as R[];
+      } catch (e) {
+        // FATAL (e.g. terminated by the server) arrives as a query error before the connection closes.
+        if ((e as { severity?: string }).severity === "FATAL") kill("lost", e);
+        throw state.dead ?? e;
+      }
+    };
+    const transaction: InsightSession["transaction"] = async (run) => {
+      await query("BEGIN");
+      try {
+        const result = await run(query);
+        state.committing = true;
+        await query("COMMIT");
+        state.committing = false;
+        return result;
+      } catch (e) {
+        if (state.committing) kill("lost", e); // never reuse a connection whose COMMIT failed
+        else await query("ROLLBACK").catch((re) => kill("lost", re));
+        throw state.dead ?? e;
+      }
+    };
+
+    let timer = setTimeout(() => kill("lost"), JOB_CONTROL_MS);
+    try {
+      const [{ ok }] = await Promise.race([query<{ ok: boolean }>("SELECT pg_try_advisory_lock(hashtext($1)) AS ok", [key]), stopped]);
+      if (!ok) throw new InsightBusyError(key);
+      clearTimeout(timer);
+      timer = setTimeout(() => kill("timeout"), ms);
+      try {
+        // Promise.race also handles the loser's later rejection, e.g. the job failing after its timeout.
+        return await Promise.race([fn({ query, transaction }), stopped]);
+      } finally {
+        clearTimeout(timer);
+        timer = setTimeout(() => kill("lost"), JOB_CONTROL_MS);
+        const unlocked = await Promise.race([query<{ ok: boolean }>("SELECT pg_advisory_unlock(hashtext($1)) AS ok", [key]), stopped]).catch(() => []);
+        if (!unlocked[0]?.ok) kill("lost"); // closing the connection frees the lock
+      }
+    } finally {
+      clearTimeout(timer);
+      if (!state.dead) {
+        state.dead = new InsightJobError("finished", false); // leftover work must not use the pooled connection
+        client.off("error", onError);
+        client.release();
+      }
+    }
+  } finally {
+    jobs.delete(key);
   }
 }

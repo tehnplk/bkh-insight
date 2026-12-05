@@ -7,7 +7,7 @@ import { todayIso } from "@/lib/thai-date";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { FULL_NAME_SQL, badRequest, fundOf, isAuthed, loadLookups, parseRange, pttypeName, unauthorized } from "../_lib/fund";
 import {
-  ADMIT_LABEL, STATUS_LABEL, buildRows, isMismatch, lockLabel, matches, sortRows, summarize,
+  ADMIT_LABEL, DEBT_LABEL, STATUS_HEAD, STATUS_LABEL, buildRows, isMismatch, lockLabel, matches, sortRows, summarize,
   type Booked, type PrecheckRow, type PrecheckPage, type PrecheckSource, type PrecheckStatus, type PrecheckType, type RxSum,
 } from "./precheck";
 
@@ -117,7 +117,7 @@ async function loadRows(type: PrecheckType, start: string, end: string, today: s
 
 type XlsxRow = PrecheckRow & { lock_label: string; status_label: string };
 const money = (key: keyof PrecheckRow, header: string): XlsxColumn<XlsxRow> => ({ key, header: `${header} (บาท)`, width: 14, type: "money" });
-const MONEY_COLUMNS: XlsxColumn<XlsxRow>[] = [
+const moneyColumns = (type: PrecheckType): XlsxColumn<XlsxRow>[] => [
   money("rx_total", "ค่าใช้จ่าย ใบสั่งยา"),
   money("rx_pay", "ต้องชำระ ใบสั่งยา"),
   money("income", "ค่าใช้จ่าย สรุป"),
@@ -125,11 +125,11 @@ const MONEY_COLUMNS: XlsxColumn<XlsxRow>[] = [
   money("paid_money", "ต้องชำระ สรุป"),
   money("rcpt_money", "ชำระแล้ว"),
   money("uc_money", "ลูกหนี้ สรุป"),
-  money("debt", "ตั้งหนี้แล้ว"),
+  money("debt", DEBT_LABEL[type]),
   money("diff_debt", "ส่วนต่างลูกหนี้"),
   money("booked", "ลงสมุดแล้ว"),
   { key: "lock_label", header: "ล็อกรายการ", width: 12 },
-  { key: "status_label", header: "สถานะ", width: 20 },
+  { key: "status_label", header: STATUS_HEAD, width: 20 },
 ];
 const PERSON: XlsxColumn<XlsxRow>[] = [
   { key: "hn", header: "HN", width: 10 },
@@ -141,8 +141,8 @@ const RIGHTS: XlsxColumn<XlsxRow>[] = [
   { key: "fund", header: "กองทุน", width: 10 },
 ];
 const XLSX_COLUMNS: Record<PrecheckType, XlsxColumn<XlsxRow>[]> = {
-  opd: [{ key: "date", header: "วันที่รับบริการ", width: 12 }, { key: "vn", header: "VN", width: 14 }, ...PERSON, { key: "an", header: "AN", width: 12 }, ...RIGHTS, ...MONEY_COLUMNS],
-  ipd: [{ key: "date", header: "วันจำหน่าย", width: 12 }, { key: "an", header: "AN", width: 12 }, ...PERSON, { key: "regdate", header: "วันรับไว้", width: 12 }, ...RIGHTS, ...MONEY_COLUMNS],
+  opd: [{ key: "date", header: "วันที่รับบริการ", width: 12 }, { key: "vn", header: "VN", width: 14 }, ...PERSON, { key: "an", header: "AN", width: 12 }, ...RIGHTS, ...moneyColumns("opd")],
+  ipd: [{ key: "date", header: "วันจำหน่าย", width: 12 }, { key: "an", header: "AN", width: 12 }, ...PERSON, { key: "regdate", header: "วันรับไว้", width: 12 }, ...RIGHTS, ...moneyColumns("ipd")],
 };
 
 export async function GET(request: NextRequest) {

@@ -3,10 +3,11 @@ import { insightQuery } from "@/lib/db";
 import { formatThaiDate } from "@/lib/thai-date";
 import { closedThrough } from "../ar-trial-balance/trial-balance";
 import { addDays, nextMonth } from "./ledger";
-import { runSync } from "./sync";
+import { queueError, runSync } from "./sync";
 
 // ดึงยอดลูกหนี้จาก HOSxP ลง ar_ledger: { mode: "daily" } ใครที่ login แล้วกดได้, { mode: "backfill", month: "YYYY-MM" } admin เท่านั้น
 // หน้า admin ส่ง backfill ทีละเดือนเรียงจากเก่าไปใหม่ (หนึ่ง request ต่อเดือน ไม่ให้ request เดียวนานเกินไป)
+// 409 มีสองแบบ: งานอื่นในคิวทำอยู่ (code "busy" ยังไม่มีแถว log) และเดือนที่ปิดงวดแล้ว
 export async function POST(request: Request) {
   const session = await auth();
   if (!session) return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -27,6 +28,6 @@ export async function POST(request: Request) {
   } catch (e) {
     if (e instanceof RangeError) return Response.json({ error: e.message }, { status: 400 });
     console.error("ar-sync", (e as Error).message);
-    return Response.json({ error: "ดึงยอดไม่สำเร็จ" }, { status: 500 });
+    return queueError(e) ?? Response.json({ error: "ดึงยอดไม่สำเร็จ" }, { status: 500 });
   }
 }

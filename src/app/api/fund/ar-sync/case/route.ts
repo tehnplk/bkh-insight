@@ -1,6 +1,6 @@
 import { auth } from "@/auth";
 import { parseCase } from "../ledger";
-import { CaseSettledError, runCaseSync } from "../sync";
+import { CaseSettledError, queueError, runCaseSync } from "../sync";
 
 // ดึงใหม่รายราย { vn } หรือ { an }: ใครที่ login แล้วกดได้ (เหมือน daily) เพราะยอดมาจาก HOSxP ตามกติกาเดิม ผู้ใช้ใส่ยอดเองไม่ได้
 // ผู้กดบันทึกใน ar_sync_log.requested_by (mode 'case') แถวที่ลงลิงก์ด้วย sync_id ; งวดปิดแล้ว trigger เลื่อนเข้างวดเปิดเอง
@@ -17,6 +17,6 @@ export async function POST(request: Request) {
   } catch (e) {
     if (e instanceof CaseSettledError) return Response.json({ error: e.message }, { status: 409 });
     console.error("ar-sync case", (e as Error).message);
-    return Response.json({ error: "ดึงใหม่ไม่สำเร็จ" }, { status: 500 });
+    return queueError(e) ?? Response.json({ error: "ดึงใหม่ไม่สำเร็จ" }, { status: 500 });
   }
 }

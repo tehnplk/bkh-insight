@@ -1,9 +1,9 @@
 import { Suspense } from "react";
 import { OpdFund } from "./opd-fund";
 
-export const metadata = { title: "มูลค่าตามกองทุน" };
+export const metadata = { title: "มูลค่า OP ตามกองทุน" };
 
-const title = <h1 className="text-title text-balance">มูลค่าตามกองทุน</h1>;
+const title = <h1 className="text-title text-balance">มูลค่า OP ตามกองทุน</h1>;
 
 export default function Page() {
   return (

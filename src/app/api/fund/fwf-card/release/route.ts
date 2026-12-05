@@ -1,5 +1,6 @@
-import { todayIso } from "@/lib/thai-date";
+import { formatThaiMonth, todayIso } from "@/lib/thai-date";
 import { locked } from "../../ar-sync/sync";
+import { closedThrough } from "../../ar-trial-balance/trial-balance";
 import { CARDS_SQL, fail, loadPool, sessionUser, type CardRow } from "../data";
 import { cardBalance, cents, parseRelease } from "../fwf";
 
@@ -17,6 +18,9 @@ export async function POST(request: Request) {
   if ("error" in body) return fail(body.error);
   try {
     const id = await locked(async (tx) => {
+      // สมุดรายวัน/งบทดลองนับการโอนตาม released_on จึงลงงวดที่ปิดแล้วไม่ได้
+      const through = await closedThrough(tx);
+      if (through && body.released_on.slice(0, 7) <= through) throw new ReleaseError(`งวด ${formatThaiMonth(body.released_on)} ปิดแล้ว ให้ใช้วันที่โอนในงวดที่เปิด`);
       const [card] = await tx<CardRow>(CARDS_SQL.id, [body.card_id]);
       if (!card || card.status !== "active") throw new ReleaseError("ไม่พบบัตรนี้ หรือยกเลิกไปแล้ว");
       if (card.valid_to >= today) throw new ReleaseError("บัตรยังไม่หมดอายุ");

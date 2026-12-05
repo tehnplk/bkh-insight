@@ -97,6 +97,18 @@ test("ตรวจ body", () => {
   assert.ok("error" in parseRelease({ card_id: "1", amount: "10.001", released_on: "2026-01-01" }, today));
   assert.ok("error" in parseRelease({ card_id: "1", amount: 10, released_on: "2026-11-25" }, today));
   assert.equal(parseRelease({ card_id: "1", amount: 10, released_on: today }, today).amount, "10.00");
+  for (const bad of ["2025-13-01", "2025-00-10", "2025-02-30", "2025-01-32"]) {
+    assert.ok("error" in parseRelease({ card_id: "1", amount: 10, released_on: bad }, today), bad);
+    assert.ok("error" in parseAddCard({ hn: "1", card_type_id: "2", sale_date: bad }, today), bad);
+    for (const v of [{ valid_from: bad, valid_to: "2026-01-01" }, { valid_from: "2025-01-01", valid_to: bad }]) assert.ok("error" in parseCardPatch({ id: "1", action: "validity", ...v }), bad);
+  }
   assert.equal(parseTypePatch({ id: "1", label: "x", months: 12, pool_amount: "", active: true }).pool_amount, null);
   assert.ok("error" in parseTypePatch({ id: "1", label: "x", months: 0, active: true }));
+  const op = (op_pct) => parseTypePatch({ id: "1", label: "x", months: 12, active: true, op_pct });
+  assert.equal(op(undefined).op_pct, null);
+  assert.equal(op("").op_pct, null);
+  assert.equal(op(0).op_pct, "0.00");
+  assert.equal(op("33.33").op_pct, "33.33");
+  assert.equal(op(100).op_pct, "100.00");
+  for (const bad of [-1, 100.01, 33.333, "abc"]) assert.ok("error" in op(bad), String(bad));
 });

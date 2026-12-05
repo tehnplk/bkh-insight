@@ -97,7 +97,7 @@ test("capitation: settle Dr clear_code (รายได้) / Cr ลูกหน
   ]);
 });
 
-test("diff ตอนรับเงินของบริการปีงบก่อน (prior_year): บัญชีคู่ 3102010102.102 equity ทั้งสองทิศ ; ปีเดียวกันใช้ diff_under/over เดิม ; Dr = Cr", () => {
+test("diff ตอนรับเงินของบริการปีงบก่อน (prior_year): ลูกหนี้ UC ลง 3102010102.201 บัญชีอื่น 3102010102.102 equity ทั้งสองทิศ ; ปีเดียวกันใช้ diff_under/over เดิม ; Dr = Cr", () => {
   const stm = { source: "stm" };
   const lines = journalLines([
     g("diff", "-200", { ...stm, prior_year: true }),
@@ -107,9 +107,77 @@ test("diff ตอนรับเงินของบริการปีงบ
     g("diff", "40", stm),
   ]);
   assert.deepEqual(lines.map((l) => [l.dr_type, l.dr_code, l.cr_type, l.cr_code, l.amount]), [
-    ["ar", "1102050101.202", "equity", "3102010102.102", 50],
+    ["ar", "1102050101.202", "equity", "3102010102.201", 50],
     ["ar", "1102050101.202", "diff_over", "4301020105.232", 40],
-    ["equity", "3102010102.102", "ar", "1102050101.202", 210],
+    ["equity", "3102010102.201", "ar", "1102050101.202", 210],
     ["diff_under", "4301020105.231", "ar", "1102050101.202", 30],
   ]);
+  // การเงิน 3 ธ.ค. 2569 ข้อ 9: UC = .201 .202 .203 .209 .216 .217 .222 ; สิทธิอื่น (อปท./กรมบัญชีกลาง/UC บัญชีอื่น) คง .102
+  const other = (account_code) => journalLines([g("diff", "-5", { ...stm, prior_year: true, account_code })])[0].dr_code;
+  for (const x of ["201", "202", "203", "209", "216", "217", "222"]) assert.equal(other(`1102050101.${x}`), "3102010102.201", x);
+  for (const code of ["1102050101.204", "1102050101.401", "1102050102.801", "1102050101.701", null]) assert.equal(other(code), "3102010102.102", String(code));
+});
+
+test("transfer เงินเรียกคืน .231 และเหมาจ่ายติดลบหลังตัด .229 เป็น diff_under ชื่อตามบัญชี ไม่ใช่รายได้", () => {
+  const o = { account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "transfer" };
+  const lines = journalLines([g("transfer", "500", { ...o, account_code: "4301020105.229" }), g("transfer", "20", { ...o, account_code: "4301020105.231" })]);
+  assert.deepEqual(lines.map((l) => [l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.amount]), [
+    ["diff_under", "4301020105.229", "ส่วนต่างค่ารักษาที่สูงกว่าเหมาจ่ายรายหัว", "cash", 500],
+    ["diff_under", "4301020105.231", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", "cash", 20],
+  ]);
+});
+
+test("deduction (ar_settle_batch): Dr 4301020105.265 / Cr เงินฝาก ; เงินฝากสุทธิ = ยอดโอนหลังหัก ; เงินโอนต้อกระจกที่ลง .202 ไม่ลงซ้ำ ; ยอด 0 ไม่เกิดบรรทัด", () => {
+  const none = { account_code: null, account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null };
+  const settle = g("settle", "-6121061.38", { source: "stm" });
+  const transfer = g("transfer", "-837000", { ...none, account_code: "1102050101.202", source: "transfer", settles_by_stm: true });
+  const lines = journalLines([settle, transfer, g("deduction", "1118527.00", { ...none, source: "stm" })]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.cr_code, l.amount]), [
+    ["รับชำระ", "cash", null, "เงินฝากธนาคาร", "ar", "1102050101.202", 6121061.38],
+    ["ปรับลดค่าแรง", "diff_under", "4301020105.265", "ส่วนปรับลดค่าแรง IP", "cash", null, 1118527],
+  ]);
+  const cash = lines.reduce((s, l) => s + (l.dr_type === "cash" ? 1 : l.cr_type === "cash" ? -1 : 0) * Math.round(l.amount * 100), 0);
+  assert.equal(cash / 100, 5002534.38);
+  assert.deepEqual(journalLines([settle, g("deduction", "0.00", none)]), journalLines([settle]));
+});
+
+test("เงินเรียกคืน UC IP (transfer ถูกหักคืน): .231 เป็นส่วนต่าง ไม่ใช่รายได้ Dr ครั้งเดียว / Cr เงินฝาก ; ข้ามปีงบลง 3102010102.201", () => {
+  const o = { account_name: null, revenue_code: null, diff_under_code: null, diff_over_code: null, source: "transfer", settles_by_stm: false };
+  const lines = journalLines([g("transfer", "20529.31", { ...o, account_code: "4301020105.231" }), g("transfer", "100", { ...o, account_code: "3102010102.201" })]);
+  assert.deepEqual(lines.map((l) => [l.kind, l.dr_type, l.dr_code, l.dr_name, l.cr_type, l.cr_code, l.amount]), [
+    ["รับเงินโอน", "equity", "3102010102.201", "กำไร/ขาดทุนสะสมจากข้อผิดพลาดเงินกองทุน UC ปีก่อน", "cash", null, 100],
+    ["รับเงินโอน", "diff_under", "4301020105.231", "ส่วนต่างค่ารักษาที่สูงกว่าข้อตกลง", "cash", null, 20529.31],
+  ]);
+});
+
+const rel = (amount, op_pct, o = {}) => ({ account_code: null, account_name: null, kind: "release", source: "fwf", revenue_code: null, diff_under_code: null, diff_over_code: null, n: 2, amount, op_pct, ...o });
+const split = (g) => { const m = Object.fromEntries(relRows([g]).map((r) => [r[2], r[3]])); return [m["4301020106.503"], m["4301020106.504"]]; };
+const relRows = (groups) => journalLines(groups).map((l) => [l.dr_type, l.dr_code, l.cr_code, l.amount]);
+
+test("release (การเงิน 5 ธ.ค. 2569): Dr เงินรับล่วงหน้า / Cr .503 OP กับ .504 IP ตาม op_pct + เงินฝากบำรุง Dr .101 / Cr .102 เต็มยอด", () => {
+  assert.deepEqual(relRows([rel("1500", "40.00")]), [
+    ["cash", "1101030102.101", "1101030102.102", 1500],
+    ["pool", "2103010103.502", "4301020106.503", 600],
+    ["pool", "2103010103.502", "4301020106.504", 900],
+  ]);
+  assert.equal(journalLines([rel("1500", 40)])[0].kind, "โอนเงินบำรุง");
+});
+
+test("release: ปัดสตางค์ OP ให้ IP รับส่วนเหลือ ผลรวมเท่ายอดเดิม (ครึ่งสตางค์ปัดขึ้น) ; 0% และ 100% ไม่มีบรรทัดว่าง", () => {
+  // 100.01 × 33.33% = 33.3333 → OP 33.33 IP 66.68
+  assert.deepEqual(split(rel("100.01", "33.33")), [33.33, 66.68]);
+  // 0.05 × 50% = 0.025 → OP 0.03 (5 สตางค์ × 50% = 2.5 ปัดขึ้น 3) IP 0.02
+  assert.deepEqual(split(rel("0.05", "50")), [0.03, 0.02]);
+  assert.deepEqual(relRows([rel("914", "0")]).map((r) => r[2]), ["1101030102.102", "4301020106.504"]);
+  assert.deepEqual(relRows([rel("914", "100")]).map((r) => r[2]), ["1101030102.102", "4301020106.503"]);
+});
+
+test("release: หลายวัน/หลายสัดส่วนรวมต่อบรรทัด ; ชนิดบัตรไม่กำหนด op_pct = Cr บัญชียังไม่กำหนดเต็มยอด (code null) แต่คู่เงินฝากยังลง", () => {
+  const lines = journalLines([rel("1000", "50"), rel("500", "20"), rel("300", null)]);
+  const byCr = Object.fromEntries(lines.map((l) => [l.cr_code, l.amount]));
+  assert.equal(byCr["4301020106.503"], 600); // 500 + 100
+  assert.equal(byCr["4301020106.504"], 900); // 500 + 400
+  assert.equal(byCr["1101030102.102"], 1800);
+  const unset = lines.find((l) => l.cr_code === null);
+  assert.deepEqual([unset.dr_code, unset.cr_type, unset.amount], ["2103010103.502", "revenue", 300]);
 });

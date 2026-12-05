@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { placeCalendar } from "@/components/thai-date-picker/place";
 
 const MONTHS = ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"];
 const MONTHS_SHORT = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
@@ -28,6 +29,7 @@ export function formatThaiDate(iso: string, long = false) {
   return `${d} ${(long ? MONTHS : MONTHS_SHORT)[m - 1]} ${y + 543}`;
 }
 
+const EMPTY = "ยังไม่ได้เลือก";
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const selectCls = `h-8 rounded-md border border-line bg-surface px-1.5 font-semibold text-foreground tabular-nums hover:bg-hover ${focusRing}`;
 const iconBtn = `grid size-8 place-items-center rounded-md text-muted hover:bg-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-40 ${focusRing}`;
@@ -41,7 +43,7 @@ function Chevron({ dir }: { dir: "left" | "right" }) {
 }
 
 export type ThaiDatePickerProps = {
-  /** YYYY-MM-DD (ค.ศ.) */
+  /** YYYY-MM-DD (ค.ศ.) ; "" = ยังไม่ได้เลือก */
   value: string;
   onChange: (iso: string) => void;
   /** วันแรกที่เลือกได้ YYYY-MM-DD เช่น วันเริ่มของช่วงวันที่ */
@@ -64,10 +66,12 @@ export function ThaiDatePicker({ value, onChange, min, max, label, stepper = tru
   const popRef = useRef<HTMLDivElement>(null);
   const moveFocus = useRef(false);
   const [open, setOpen] = useState(false);
-  const [focus, setFocus] = useState(value);
+  const [focused, setFocus] = useState(value);
   // วันนี้ของเครื่องผู้ใช้อ่านหลัง hydrate เท่านั้น (server/ตอน hydrate = "") นาฬิกาเครื่องคลาดจาก server จะได้ไม่ทำให้ HTML ไม่ตรงกัน
   const today = useSyncExternalStore(noopSubscribe, todayTh, () => "");
   const clamp = (iso: string) => (max && iso > max ? max : min && iso < min ? min : iso);
+  // ยังไม่ได้เลือก: ปฏิทินเปิดที่ max หรือวันนี้ (วันที่คงที่ใช้ก่อน hydrate เท่านั้น ตอนนั้นปฏิทินยังปิดอยู่)
+  const focus = focused || value || clamp(max || today || "2000-01-01");
   const outOfRange = (iso: string) => (!!max && iso > max) || (!!min && iso < min);
 
   useEffect(() => {
@@ -76,17 +80,20 @@ export function ThaiDatePicker({ value, onChange, min, max, label, stepper = tru
     if (!pop || !btn) return;
     const before = (e: Event) => {
       if ((e as ToggleEvent).newState !== "open") return;
-      const r = btn.getBoundingClientRect();
-      pop.style.top = `${r.bottom + 4}px`;
-      // ยังไม่แสดงจึงวัดความกว้างไม่ได้ ใช้ค่า w-72 (288px) แล้วดันเข้าในจอบนหน้าจอแคบ
-      pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 288 - 8))}px`;
+      placeCalendar(pop, btn);
       setFocus(value);
       moveFocus.current = true;
     };
     const toggle = (e: Event) => setOpen((e as ToggleEvent).newState === "open");
+    // ซูมหรือหมุนจอระหว่างเปิดอยู่
+    const resize = () => {
+      if (pop.matches(":popover-open")) placeCalendar(pop, btn);
+    };
     pop.addEventListener("beforetoggle", before);
     pop.addEventListener("toggle", toggle);
+    addEventListener("resize", resize);
     return () => {
+      removeEventListener("resize", resize);
       pop.removeEventListener("beforetoggle", before);
       pop.removeEventListener("toggle", toggle);
     };
@@ -131,11 +138,11 @@ export function ThaiDatePicker({ value, onChange, min, max, label, stepper = tru
   const weeks = Array.from({ length: Math.ceil(cells.length / 7) }, (_, i) => cells.slice(i * 7, i * 7 + 7));
   const nextMonthBlocked = !!max && addMonths(first, 1) > max;
   const prevMonthBlocked = !!min && ymd(y, m, 0) < min;
-  const nextDayBlocked = !!max && value >= max;
-  const prevDayBlocked = !!min && value <= min;
+  const nextDayBlocked = !value || (!!max && value >= max);
+  const prevDayBlocked = !value || (!!min && value <= min);
   const heading = `${MONTHS[m - 1]} ${y + 543}`;
   // ปีให้เลือก: ตาม min/max ถ้ามี ไม่มีให้ย้อน 10 ปี (พอสำหรับรายงานย้อนหลัง) ถึงปีหน้า (ปีงบประมาณถัดไปเริ่ม ต.ค.) และมีปีที่แสดงอยู่เสมอ
-  const refYear = parse(today || value)[0];
+  const refYear = parse(today || focus)[0];
   const fromYear = Math.min(y, min ? parse(min)[0] : refYear - 10);
   const toYear = Math.max(y, max ? parse(max)[0] : refYear + 1);
   const monthBlocked = (month: number) => {
@@ -164,9 +171,9 @@ export function ThaiDatePicker({ value, onChange, min, max, label, stepper = tru
           aria-controls={`${id}-cal`}
           className={`h-8 rounded-md px-2 ${stepper ? "" : "mx-0.5"} font-medium whitespace-nowrap tabular-nums hover:bg-hover ${open ? "bg-hover" : ""} ${focusRing}`}
         >
-          <span aria-hidden="true">{formatThaiDate(value)}</span>
+          <span aria-hidden="true" className={value ? undefined : "text-muted"}>{value ? formatThaiDate(value) : EMPTY}</span>
           <span id={`${id}-value`} className="sr-only">
-            {formatThaiDate(value, true)}
+            {value ? formatThaiDate(value, true) : EMPTY}
           </span>
         </button>
         {stepper && (
@@ -182,7 +189,7 @@ export function ThaiDatePicker({ value, onChange, min, max, label, stepper = tru
         popover="auto"
         role="dialog"
         aria-label={label}
-        className="fixed inset-auto m-0 w-72 rounded-lg border border-line bg-surface p-3 text-sm text-foreground shadow-lg"
+        className="fixed inset-auto m-0 w-72 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-3 text-sm text-foreground shadow-lg"
       >
         <div className="flex items-center justify-between gap-1">
           <button

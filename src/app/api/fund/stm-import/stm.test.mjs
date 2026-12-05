@@ -16,7 +16,7 @@ registerHooks({
     }
   },
 });
-const { amount, csmbsScheme, parseHsub, parseStm, stmDateTime, StmUnsupportedError } = await import("./stm.ts");
+const { amount, csmbsScheme, docScheme, parseHsub, parseStm, stmDateTime, StmUnsupportedError } = await import("./stm.ts");
 
 const top = (doc) => [[null], ["ออกรายงานวันที่ 06/11/2569 เวลา 08:57"], [], ["โรงพยาบาล 11252 รพ.ทดสอบ"], [], [], [`เลขที่เอกสาร ${doc}`], [], []];
 
@@ -211,14 +211,25 @@ test("OFC: REP blocks, odd date spacing, '-' AN, totals per REP", () => {
   assert.deepEqual(p.summaries.map((s) => [s.rep_no, s.cases, s.passed, s.failed, s.paid_total]), [["681200002", 2, 2, 0, 450.25], ["681200008", 1, 1, 0, 700]]);
 });
 
-test("csmbs scheme: REP in the file wins, then the sent scheme, else OFC; conflicts reject", () => {
-  assert.equal(csmbsScheme(null, []), "OFC");
+test("csmbs scheme: REP in the file wins, then the sent scheme, neither = reject (no OFC guess); conflicts reject", () => {
+  assert.throws(() => csmbsScheme(null, []), /เลือกสิทธิของไฟล์/); // ไม่เดาเป็น OFC
+  assert.equal(csmbsScheme("SRT", []), "SRT"); // รถไฟยังไม่มี REP
   assert.equal(csmbsScheme("BMT", []), "BMT"); // REP ของ BMT ยังไม่นำเข้า
   assert.equal(csmbsScheme(null, ["BMT"]), "BMT"); // นำเข้าด้วยมือ ไฟล์ BMT หน้าตาเหมือน OFC
   assert.equal(csmbsScheme("BMT", ["BMT"]), "BMT");
   assert.equal(csmbsScheme(null, ["BKK"]), "BKK");
   assert.throws(() => csmbsScheme("BMT", ["OFC"]), /REP ในไฟล์เป็นสิทธิ OFC ไม่ตรงกับ STM BMT/);
   assert.throws(() => csmbsScheme(null, ["BKK", "OFC"]), /หลายสิทธิ/);
+  // เลขท้ายเลขที่เอกสาร: หลักฐานรองจาก REP มาก่อนค่าที่เลือก ; ขัดกันทุกคู่ = throw ; หลักแรก 4–9 หรือรูปแบบอื่น = ไม่รู้
+  assert.deepEqual(["11252_OP202603_01", "11252_IP202603_02", "11252_OP202603_11", "11252_IP202611_21", "11252_OP202611_31", "11252_OP202611_41", "11252_OP202611_1", "x"].map(docScheme),
+    ["OFC", "OFC", "BKK", "BMT", "SRT", null, null, null]);
+  assert.equal(csmbsScheme(null, [], "11252_OP202611_31"), "SRT");
+  assert.equal(csmbsScheme("SRT", [], "11252_OP202611_31"), "SRT");
+  assert.equal(csmbsScheme(null, ["OFC"], "11252_OP202611_01"), "OFC");
+  assert.equal(csmbsScheme("BKK", [], "11252_OP202611_41"), "BKK");
+  assert.throws(() => csmbsScheme(null, [], "11252_OP202611_41"), /เลือกสิทธิของไฟล์/);
+  assert.throws(() => csmbsScheme(null, ["OFC"], "11252_OP202611_21"), /REP ในไฟล์เป็นสิทธิ OFC ไม่ตรงกับเลขที่เอกสาร 11252_OP202611_21 ซึ่งเป็นของ BMT/);
+  assert.throws(() => csmbsScheme("OFC", [], "11252_OP202611_31"), /เลขที่เอกสาร 11252_OP202611_31 เป็น STM ของ SRT ไม่ตรงกับ STM OFC ที่ระบุ/);
 });
 
 test("OFC: a REP whose detail and summary differ rejects the file", () => {

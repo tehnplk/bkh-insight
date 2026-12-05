@@ -33,6 +33,8 @@ export type FundRule = {
   /** icode ที่ไม่นับแม้ตรงหมวดรายรับ/icode/ADP type */
   exclude_icodes: string[];
   rep_keys: string[];
+  /** REP จ่ายกองทุนนี้เฉพาะแถวที่ rep_row.sub_fund มีค่าใดค่าหนึ่งในนี้ (ว่าง = ไม่ดู sub_fund) ใช้เมื่อคอลัมน์ใน rep_keys ปนหลายกองทุน เช่น DRUG */
+  rep_sub_funds: string[];
   account_op: string | null;
   account_ip: string | null;
   updated_by: string | null;
@@ -47,7 +49,7 @@ export type VisitTotal = { vn: string; pttype: string | null; fund: string; amou
 /** สิทธิของ visit จาก HOSxP (ovst) ใช้บอกเหตุผลของราย REP จ่ายแต่ไม่เข้าเกณฑ์ ; ไม่มีใน map = ไม่พบ visit */
 export type VisitInfo = { pttype: string | null; fund: string };
 export type Diag = { icd10: string; pdx: boolean };
-export type RepRow = { vn: string; key: string; amount: string | number };
+export type RepRow = { vn: string; key: string; amount: string | number; sub_fund?: string[] | null };
 export type CheckCase = { vn: string; his: number; rep: number; reason?: string };
 export type ItemStat = { icode: string; vns: number; paid: number };
 export type RuleCheck = {
@@ -57,6 +59,8 @@ export type RuleCheck = {
   his: { vns: number; amount: number };
   rep: { vns: number; amount: number };
   both: number;
+  /** ราย both (เฉพาะเมื่อเรียกด้วย opts.both ใช้กับตารางรายของ /api/admin/ar-funds/cases) */
+  bothCases?: CheckCase[];
   /** เข้าเกณฑ์ใน HOSxP แต่ REP ไม่จ่ายกองทุนนี้ */
   hisOnly: { vns: number; amount: number; cases: CheckCase[] };
   /** REP จ่ายกองทุนนี้แต่ visit ไม่เข้าเกณฑ์ พร้อมเหตุผล */
@@ -70,6 +74,14 @@ export type RuleCheck = {
 };
 
 export const CASE_LIMIT = 200;
+/** ตารางรายของกติกาเดียว (/api/admin/ar-funds/cases) */
+export type CaseStatus = "match" | "unpaid" | "outside";
+export const CASE_STATUS_LABEL: Record<CaseStatus, string> = { match: "ตรงกัน", unpaid: "เข้าเกณฑ์แต่ REP ไม่จ่าย", outside: "REP จ่ายแต่ไม่เข้าเกณฑ์" };
+export type CaseRow = {
+  vn: string; hn: string | null; date: string | null; name: string | null; pttype: string | null; pttype_name: string | null; fund: string | null;
+  /** ยอดเข้าเกณฑ์ / REP จ่าย (บาท) ไม่มี = null */
+  his: number | null; rep: number | null; status: CaseStatus; reason: string | null;
+};
 export const REASON = {
   noVisit: "ไม่พบ visit ใน HOSxP",
   rights: "สิทธิไม่อยู่ในเงื่อนไข",
@@ -87,6 +99,8 @@ export function monthBounds(month: string, today: string): { start: string; end:
   return { start: `${month}-01`, end: iso(new Date(Date.UTC(y, m, 0))), next: iso(new Date(Date.UTC(y, m, 1))) };
 }
 const cents = (v: string | number) => Math.round(Number(v) * 100);
+/** แถว REP นับเป็นของกติกา: ไม่กำหนด rep_sub_funds หรือ sub_fund ของแถวมีค่าที่กำหนด */
+export const repSubFundOk = (need: string[], subs: string[] | null | undefined) => !need.length || need.some((s) => subs?.includes(s));
 const activeActs = (r: Pick<FundRule, "activities">) => r.activities.filter((a) => a.active);
 /** กติกามีเงื่อนไขพอจะนับฝั่ง HOSxP ได้ */
 export const ruleReady = (r: Pick<FundRule, "match_mode" | "incomes" | "icodes" | "icd10" | "activities" | "adp_types">) =>
@@ -198,6 +212,7 @@ const groupByVn = (items: ItemRow[]) => {
 /**
  * เทียบทุกกติกา
  * - visits: สิทธิของ visit ที่ REP จ่าย (เหตุผลของราย REP จ่ายแต่ไม่เข้าเกณฑ์)
+ * - opts.limit: จำนวนรายสูงสุดต่อรายการ (ค่าเริ่มต้น CASE_LIMIT) ; opts.both: คืนรายที่ตรงกันใน bothCases ด้วย
  */
 export function checkRules(
   rules: FundRule[],
@@ -206,7 +221,9 @@ export function checkRules(
   rep: RepRow[],
   totals: VisitTotal[] = [],
   visits: Map<string, VisitInfo> = new Map(),
+  opts: { limit?: number; both?: boolean } = {},
 ): RuleCheck[] {
+  const limit = opts.limit ?? CASE_LIMIT;
   const itemsByVn = groupByVn(items);
 
   return rules.map((rule) => {
@@ -223,7 +240,7 @@ export function checkRules(
     for (const m of matched.values()) for (const a of m.acts) activityVns[a] = (activityVns[a] ?? 0) + 1;
 
     const paid = new Map<string, number>();
-    for (const r of rep) if (keys.has(r.key)) paid.set(r.vn, (paid.get(r.vn) ?? 0) + cents(r.amount));
+    for (const r of rep) if (keys.has(r.key) && repSubFundOk(rule.rep_sub_funds, r.sub_fund)) paid.set(r.vn, (paid.get(r.vn) ?? 0) + cents(r.amount));
 
     const reasonOf = (vn: string): string => {
       const v = visits.get(vn);
@@ -243,7 +260,7 @@ export function checkRules(
       }));
       const amount = cases.reduce((s, c) => s + Math.round((c.his + c.rep) * 100), 0) / 100;
       cases.sort((a, b) => b.his + b.rep - (a.his + a.rep) || a.vn.localeCompare(b.vn));
-      return { vns: cases.length, amount, cases: cases.slice(0, CASE_LIMIT) };
+      return { vns: cases.length, amount, cases: cases.slice(0, limit) };
     };
     const total = (m: Map<string, number>) => ({ vns: m.size, amount: [...m.values()].reduce((s, c) => s + c, 0) / 100 });
 
@@ -265,9 +282,12 @@ export function checkRules(
       his: total(his),
       rep: total(paid),
       both: [...his.keys()].filter((vn) => paid.has(vn)).length,
+      ...(opts.both && {
+        bothCases: [...his.keys()].filter((vn) => paid.has(vn)).map((vn) => ({ vn, his: (his.get(vn) ?? 0) / 100, rep: (paid.get(vn) ?? 0) / 100 })),
+      }),
       hisOnly: side(his, paid, false),
       repOnly: side(paid, his, true),
-      missingRequired: { vns: missing.length, cases: missing.slice(0, CASE_LIMIT) },
+      missingRequired: { vns: missing.length, cases: missing.slice(0, limit) },
       itemStats: [...stats.values()].sort((a, b) => b.vns - a.vns || a.icode.localeCompare(b.icode)),
       activityVns,
     };
@@ -326,11 +346,32 @@ export function classifyVisits(rules: FundRule[], items: ItemRow[], diags: Map<s
   return out;
 }
 
-/** เทียบกับ REP ล่าสุดของแถว: amounts = fund_amounts ของ REP (ไม่มี REP = undefined) ; keys = rep_keys ของกติกา */
-export function repPay(keys: string[], amounts: Record<string, unknown> | null | undefined): Pick<SubFund, "rep" | "rep_amount"> {
+/**
+ * เทียบกับ REP ล่าสุดของแถว: amounts = fund_amounts ของ REP (ไม่มี REP = undefined) ; keys = rep_keys ของกติกา
+ * need/subs = rep_sub_funds ของกติกากับ sub_fund ของ REP: ไม่ตรง = ไม่จ่าย (ยอด 0) ; ตรง = ยอดของ keys ทั้งคอลัมน์ ซึ่งอาจรวมกองทุนอื่นที่อยู่คอลัมน์เดียวกัน
+ */
+export function repPay(
+  keys: string[], amounts: Record<string, unknown> | null | undefined, need: string[] = [], subs: string[] | null = null,
+): Pick<SubFund, "rep" | "rep_amount"> {
   if (amounts === undefined) return { rep: "none", rep_amount: null };
-  const c = keys.reduce((s, k) => s + (cents(Number(amounts?.[k] ?? 0)) || 0), 0);
+  const c = repSubFundOk(need, subs) ? keys.reduce((s, k) => s + (cents(Number(amounts?.[k] ?? 0)) || 0), 0) : 0;
   return { rep: c > 0 ? "paid" : "unpaid", rep_amount: c / 100 };
+}
+
+/**
+ * ยอด (สตางค์ ไม่ติดลบ) ที่ REP จ่ายกองทุนที่ไม่มีเงื่อนไขใน HOSxP (เช่น AE ของ ar-sync ที่ย้ายตาม REP) ด้วย repPay ของกติกา
+ * others = กติกาอื่นที่ย้ายยอดเข้าบัญชีเดียวกัน: key ที่กติกาอื่นนับจากแถวนี้ได้ด้วย (เช่น DRUG ที่มีทั้ง OPAE-DRUG และ HERB_FS) แยกยอดไม่ได้ จึงไม่นับ ไม่ย้ายซ้ำ
+ * MIXED_SUBS = sub_fund นอกกติกาที่ปนอยู่ใน key เดียวกัน (STM แยกไปคีย์อื่น) มีในแถว = ไม่นับ key นั้นเช่นกัน
+ */
+/** sub_fund ที่ REP รวมไว้ในคอลัมน์เดียวกับกองทุนอื่น (DRUG_DELIVERY: ส่งยาทางไปรษณีย์ 31 แถวปนกับ OPAE-DRUG ใน REP ปีงบ 2569) */
+export const MIXED_SUBS: Record<string, string[]> = { DRUG: ["DRUG_DELIVERY"] };
+export function repOnlyCents(
+  rule: Pick<FundRule, "code" | "rep_keys" | "rep_sub_funds">, others: Pick<FundRule, "code" | "rep_keys" | "rep_sub_funds">[],
+  amounts: Record<string, unknown> | null | undefined, subs: string[] | null,
+): number {
+  const keys = rule.rep_keys.filter((k) =>
+    !others.some((o) => o.code !== rule.code && o.rep_keys.includes(k) && repSubFundOk(o.rep_sub_funds, subs)) && !MIXED_SUBS[k]?.some((x) => subs?.includes(x)));
+  return Math.max(cents(repPay(keys, amounts, rule.rep_sub_funds, subs).rep_amount ?? 0), 0);
 }
 
 /** ค่าตัวกรองหัวคอลัมน์ "subfund": หนึ่งค่าต่อกองทุนของแถว "<รหัส>:<RepPay>" ไม่มีกองทุน = "" */

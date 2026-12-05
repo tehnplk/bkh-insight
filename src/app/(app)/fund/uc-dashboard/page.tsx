@@ -1,18 +1,21 @@
 import { Suspense } from "react";
-import { TITLE, UcDashboard, UcDashboardSkeleton } from "./uc-dashboard";
+import { redirect } from "next/navigation";
+import { dashboardHref } from "@/app/api/fund/schemes/schemes";
+import { fiscalYearOf, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
+import { todayIso } from "@/lib/thai-date";
 
-export const metadata = { title: TITLE };
+// ย้ายไป /fund/schemes/dashboard (dashboard รายสิทธิ) คงไว้ให้ bookmark เดิมยังใช้ได้ ; คง ?fy= ที่ยังใช้ได้
+async function Go({ searchParams }: { searchParams: Promise<{ fy?: string | string[] }> }): Promise<never> {
+  const { fy } = await searchParams;
+  const parsed = typeof fy === "string" ? parseFiscalYear(fy, fiscalYearOf(todayIso())) : null;
+  redirect(parsed ? dashboardHref("UCS", parsed) : "/fund/schemes/dashboard?scheme=UCS");
+}
 
-export default function Page() {
+export default function Page(props: { searchParams: Promise<{ fy?: string | string[] }> }) {
+  // อ่าน searchParams ต้องอยู่ใต้ Suspense (cacheComponents)
   return (
-    // พื้นหน้าเต็มพื้นที่ <main> แบบหน้าแรก (หักล้าง padding ของ AppShell) ให้การ์ด bg-surface ลอยขึ้นมา
-    <div className="-mx-8 -my-7 min-h-[calc(100%+3.5rem)] bg-background px-8 py-7 max-md:-mx-4 max-md:-my-5 max-md:min-h-[calc(100%+2.5rem)] max-md:px-4 max-md:py-5">
-      <div>
-        {/* useSearchParams ต้องอยู่ใต้ Suspense */}
-        <Suspense fallback={<UcDashboardSkeleton />}>
-          <UcDashboard />
-        </Suspense>
-      </div>
-    </div>
+    <Suspense>
+      <Go {...props} />
+    </Suspense>
   );
 }

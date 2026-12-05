@@ -10,12 +10,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type FocusEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { Icon } from "./icons";
-import { adminSection, navItems, type NavItem, type NavLink, type NavSection } from "./nav-items";
+import { adminSection, filterNav, navItems, TRACK_COLOR, type NavLink, type NavSection } from "./nav-items";
+import { recordRecent } from "./recent";
 import { ThemeSwitch } from "./theme-switch";
 import { SIDEBAR_KEY } from "./ui-prefs";
 
@@ -167,6 +169,7 @@ export function AppShell({ children, account }: { children: ReactNode; account?:
             <span className="hidden font-semibold max-md:block">{APP_NAME}</span>
             <Suspense fallback={null}>
               <Breadcrumb />
+              <RecordRecent />
             </Suspense>
             <div className="ml-auto">
               <ThemeSwitch />
@@ -326,20 +329,8 @@ function ActiveNavList(props: NavProps) {
   return <NavList {...props} pathname={usePathname()} />;
 }
 
-function filterItems(query: string): NavItem[] {
-  const q = query.trim().toLowerCase();
-  const shown = navItems.filter((item) => !item.hidden);
-  if (!q) return shown;
-  return shown.flatMap((item) => {
-    if (item.label.toLowerCase().includes(q)) return [item];
-    if (!("children" in item)) return [];
-    const children = item.children.filter((c) => c.label.toLowerCase().includes(q));
-    return children.length ? [{ ...item, children }] : [];
-  });
-}
-
 function NavList({ collapsed, query, onNavigate, pathname }: NavProps & { pathname: string | null }) {
-  const items = filterItems(query);
+  const items = filterNav(navItems, query);
   return (
     <nav aria-label="เมนูหลัก" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-6">
       {items.length === 0 ? (
@@ -401,6 +392,19 @@ function SubLink({ href, label, pathname, onClick }: { href: string; label: stri
   );
 }
 
+// Section icons take the track colour (bound to the section, not its position).
+const CAT_INK = "text-[color-mix(in_oklab,var(--cat)_70%,var(--foreground))]";
+
+// Work steps are numbered so the sidebar reads in revenue-cycle order.
+function SectionLabel({ item }: { item: NavSection }) {
+  return (
+    <>
+      {item.step !== undefined && <span className="mr-1.5 tabular-nums">{item.step}</span>}
+      {item.label}
+    </>
+  );
+}
+
 // Expanded: a collapsible section (whole row toggles, chevron rotates, height animates).
 // Collapsed rail: the icon opens a flyout on hover or focus; Esc closes it, ArrowRight enters it.
 function Section({
@@ -434,6 +438,7 @@ function Section({
 
   return (
     <div
+      style={{ "--cat": TRACK_COLOR[item.track] } as CSSProperties}
       onMouseEnter={showFly}
       onMouseLeave={hideFly}
       onFocus={() => {
@@ -471,8 +476,10 @@ function Section({
         }}
         className={`${itemBase} ${collapsed && hasActive ? tones.active : "border-transparent text-muted hover:bg-hover hover:text-foreground"}`}
       >
-        <Icon name={item.icon} className="size-[18px] shrink-0" />
-        <span className={`truncate text-xs font-semibold ${labelFade}`}>{item.label}</span>
+        <Icon name={item.icon} className={`size-[18px] shrink-0 ${collapsed && hasActive ? "" : CAT_INK}`} />
+        <span className={`truncate text-xs font-semibold ${labelFade}`}>
+          <SectionLabel item={item} />
+        </span>
         <Icon
           name="chevron"
           className={`size-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-90" : ""} ${labelFade}`}
@@ -502,7 +509,9 @@ function Section({
         // pl-3 is a transparent bridge from the rail icon to the card, so the pointer can cross without closing it.
         <div ref={flyRef} id={flyId} style={{ top: flyTop }} className="fixed left-14 z-40 pl-3">
           <div role="group" aria-label={item.label} className="min-w-52 rounded-lg border border-line bg-surface p-1 shadow-lg">
-            <p className="px-3 pt-1.5 pb-1 text-xs font-semibold text-muted">{item.label}</p>
+            <p className="px-3 pt-1.5 pb-1 text-xs font-semibold text-muted">
+              <SectionLabel item={item} />
+            </p>
             <ul className="space-y-0.5">
               {item.children.map((child) => (
                 <li key={child.href}>
@@ -515,6 +524,14 @@ function Section({
       )}
     </div>
   );
+}
+
+/* ---------- "ใช้ล่าสุด" ของหน้าเมนู ---------- */
+
+function RecordRecent() {
+  const pathname = usePathname();
+  useEffect(() => recordRecent(pathname), [pathname]);
+  return null;
 }
 
 /* ---------- topbar breadcrumb ---------- */

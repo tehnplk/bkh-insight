@@ -4,7 +4,7 @@ import { todayIso } from "@/lib/thai-date";
 import { xlsxResponse } from "@/lib/xlsx";
 import { badRequest, isAuthed, unauthorized } from "../_lib/fund";
 import { monthRange } from "../ar-sync/ledger";
-import { ignoreMissingTable } from "../ar-trial-balance/trial-balance";
+import { DEDUCTIONS, ignoreMissingTable } from "../ar-trial-balance/trial-balance";
 import { CASH_NAME, journalLines, type JournalGroup, type JournalLine } from "./journal";
 
 /** response ของ /api/fund/ar-journal?month=YYYY-MM (format=xlsx ส่งไฟล์) */
@@ -24,6 +24,17 @@ const TRANSFER_SQL = `SELECT t.account_code, a.name AS account_name, 'transfer' 
 FROM ar_transfer t LEFT JOIN ar_account a ON a.code = t.account_code
 WHERE t.cancelled_at IS NULL AND t.receipt_date BETWEEN $1 AND $2
 GROUP BY t.account_code, a.name, a.settles_by_stm, sign(t.amount)`;
+// ส่วนปรับลดค่าแรงของชุดตัดหนี้ ; HAVING ไม่ให้ได้แถว NULL เมื่อไม่มีชุด
+const DEDUCTION_SQL = `SELECT NULL AS account_code, NULL AS account_name, 'deduction' AS kind, 'stm' AS source, NULL AS revenue_code, NULL AS diff_under_code, NULL AS diff_over_code,
+  count(*)::int AS n, SUM(d.amount) AS amount
+FROM ${DEDUCTIONS} WHERE d.amount > 0 AND d.entry_date BETWEEN $1 AND $2
+HAVING count(*) > 0`;
+// โอนคงเหลือบัตรต่างด้าวหมดอายุไปเงินบำรุง ตามวันที่โอน released_on แยกตาม op_pct ของชนิดบัตร (journalLines kind release) ; ตารางยังไม่มี = ไม่มียอด
+const RELEASE_SQL = `SELECT NULL AS account_code, NULL AS account_name, 'release' AS kind, 'fwf' AS source, NULL AS revenue_code, NULL AS diff_under_code, NULL AS diff_over_code,
+  t.op_pct, count(*)::int AS n, SUM(r.amount) AS amount
+FROM fwf_card_release r JOIN fwf_card c ON c.id = r.card_id JOIN fwf_card_type t ON t.id = c.card_type_id
+WHERE r.released_on BETWEEN $1 AND $2
+GROUP BY t.op_pct`;
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthed())) return unauthorized();
@@ -31,11 +42,13 @@ export async function GET(request: NextRequest) {
   const month = request.nextUrl.searchParams.get("month") || today.slice(0, 7);
   const range = monthRange(month, today);
   if (!range) return badRequest("month ต้องเป็น YYYY-MM ตั้งแต่ 2025-10 ถึงเดือนปัจจุบัน");
-  const [ledger, transfers] = await Promise.all([
+  const [ledger, transfers, deductions, releases] = await Promise.all([
     insightQuery<JournalGroup>(SQL, [range.from, range.to]),
     ignoreMissingTable(insightQuery<JournalGroup>(TRANSFER_SQL, [range.from, range.to]), []),
+    insightQuery<JournalGroup>(DEDUCTION_SQL, [range.from, range.to]),
+    ignoreMissingTable(insightQuery<JournalGroup>(RELEASE_SQL, [range.from, range.to]), []),
   ]);
-  const lines = journalLines([...ledger, ...transfers]);
+  const lines = journalLines([...ledger, ...transfers, ...deductions, ...releases]);
 
   if (request.nextUrl.searchParams.get("format") === "xlsx") {
     const rows = lines.map((l) => ({ ...l, dr_code: l.dr_code ?? "ยังไม่กำหนด", cr_code: l.cr_code ?? "ยังไม่กำหนด" }));

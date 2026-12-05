@@ -1,11 +1,11 @@
 // รัน: node --test src/app/api/admin/ar-funds/rules.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repPay, ruleReady, ruleSide, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
+import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repOnlyCents, repPay, ruleReady, ruleSide, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
 
 const rule = (o) => ({
   code: "X", name: "x", match_mode: "items", hipdata_codes: ["UCS"], pttypes: [], incomes: [], icodes: [], icd10: [], icd_scope: "any", required_icodes: [], adp_types: [], exclude_icodes: [],
-  rep_keys: ["K"], account_op: null, account_ip: null, updated_by: null, updated_at: "", activities: [], ...o,
+  rep_keys: ["K"], rep_sub_funds: [], account_op: null, account_ip: null, updated_by: null, updated_at: "", activities: [], ...o,
 });
 const it = (vn, icode, income, amount, o = {}) => ({ vn, icode, income, pttype: "89", fund: "UCS", amount, ...o });
 const items = [
@@ -32,6 +32,15 @@ test("income match, fund filter, reasons for REP-only", () => {
   assert.deepEqual(r.hisOnly.cases, [{ vn: "2", his: 0.2, rep: 0 }]);
   assert.deepEqual(Object.fromEntries(r.repOnly.cases.map((c) => [c.vn, c.reason])), { 5: REASON.noVisit, 3: REASON.rights, 4: REASON.noItems });
   assert.deepEqual(r.itemStats, [{ icode: "A", vns: 1, paid: 1 }, { icode: "C", vns: 1, paid: 0 }]);
+});
+
+test("opts: limit ตัดรายต่อรายการ, both คืนรายที่ตรงกัน (ค่าเริ่มต้นไม่คืน)", () => {
+  const [d] = checkRules([rule({ incomes: ["02"] })], items, new Map(), rep, [], visits);
+  assert.equal(d.bothCases, undefined);
+  const [r] = checkRules([rule({ incomes: ["02"] })], items, new Map(), rep, [], visits, { limit: 1, both: true });
+  assert.deepEqual(r.bothCases, [{ vn: "1", his: 100.1, rep: 80 }]);
+  assert.equal(r.repOnly.vns, 3);
+  assert.equal(r.repOnly.cases.length, 1);
 });
 
 test("icd prefix, range, pdx scope", () => {
@@ -112,6 +121,23 @@ test("repPay, ruleSide, filter values", () => {
   assert.equal(subfundFilterLabel("INST:unpaid"), "INST · REP ไม่จ่าย");
 });
 
+test("rep_sub_funds: REP คอลัมน์ปน (DRUG) นับว่าจ่ายเฉพาะแถวที่ sub_fund ตรง ทั้ง checkRules และ repPay", () => {
+  const herb = rule({ icodes: ["A"], rep_keys: ["DRUG"], rep_sub_funds: ["HERB_FS", "CLOPIDOGREL_DRUG"] });
+  const rep = [
+    { vn: "1", key: "DRUG", amount: "60", sub_fund: ["CLOPIDOGREL_DRUG", "TELEMED"] },
+    { vn: "9", key: "DRUG", amount: "80", sub_fund: ["OPAE-DRUG"] }, // DRUG ของ AE ไม่ใช่กองทุนนี้
+    { vn: "8", key: "DRUG", amount: "20", sub_fund: null },
+  ];
+  const [r] = checkRules([herb], items, new Map(), rep);
+  assert.deepEqual([r.rep.vns, r.rep.amount, r.both], [1, 60, 1]);
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, herb.rep_sub_funds, ["OPAE-DRUG"]), { rep: "unpaid", rep_amount: 0 });
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, herb.rep_sub_funds, ["HERB_FS", "HERB_GB"]), { rep: "paid", rep_amount: 80 });
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 0 }, herb.rep_sub_funds, ["HERB_FS"]), { rep: "unpaid", rep_amount: 0 });
+  assert.deepEqual(repPay(["DRUG"], undefined, herb.rep_sub_funds, null), { rep: "none", rep_amount: null });
+  // ไม่กำหนด = ไม่ดู sub_fund
+  assert.deepEqual(repPay(["DRUG"], { DRUG: 80 }, [], null), { rep: "paid", rep_amount: 80 });
+});
+
 test("ADP type: expands to icodes minus exclusions, exclusions also drop income matches", () => {
   const adp = [{ icode: "A", adp_type: 2 }, { icode: "C", adp_type: "2" }, { icode: "X", adp_type: 2 }, { icode: "B", adp_type: 3 }];
   const inst = rule({ code: "INST", adp_types: ["2"], exclude_icodes: ["X", "C"] });
@@ -124,4 +150,21 @@ test("ADP type: expands to icodes minus exclusions, exclusions also drop income 
   assert.equal(expandAdpTypes([rule({ icodes: ["B"] })], adp)[0].icodes[0], "B");
   const byIncome = classifyVisits([rule({ incomes: ["02"], exclude_icodes: ["A"] })], items, new Map());
   assert.deepEqual([...byIncome.keys()], ["2"]);
+});
+
+test("repOnlyCents: AE/AE_DRUG ตาม REP ล่าสุด ; DRUG ที่กติกา CR อื่นนับได้ด้วย (HERB_FS) หรือมี DRUG_DELIVERY แยกไม่ได้ จึงไม่นับ ; ติดลบ/ไม่มี REP = 0", () => {
+  const OPAE = "อุบัติเหตุฉุกเฉิน (AE) / OPAE (1.1*4*5)";
+  const herb = rule({ code: "HC_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["HERB_FS"] });
+  const ae = rule({ code: "AE", rep_keys: [OPAE], rep_sub_funds: [] });
+  const aeDrug = rule({ code: "AE_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["OPAE-DRUG", "OPAE-DRUG_85"] });
+  const all = [herb, ae, aeDrug];
+  const amounts = { [OPAE]: 400.25, DRUG: 50.1, "ค่าใช้จ่ายสูง (HC) / OPHC": 99 };
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG"])), [40025, 5010]);
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG", "HERB_FS"])), [40025, 0]);
+  assert.equal(repOnlyCents(aeDrug, all, amounts, ["HERB_FS"]), 0); // DRUG ของสมุนไพรไม่ใช่ AE
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG", "DRUG_DELIVERY"])), [40025, 0]); // ค่าส่งยาปนใน DRUG
+  assert.equal(repOnlyCents(ae, all, { [OPAE]: -30 }, ["OPAE"]), 0);
+  assert.equal(repOnlyCents(ae, all, undefined, null), 0);
+  // กติกาอื่นที่อ่านคอลัมน์เดียวกันโดยไม่กรอง sub_fund = ปนทุกแถว ไม่นับ
+  assert.equal(repOnlyCents(aeDrug, [...all, rule({ code: "Y", rep_keys: ["DRUG"] })], amounts, ["OPAE-DRUG"]), 0);
 });

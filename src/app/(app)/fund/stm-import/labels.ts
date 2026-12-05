@@ -4,6 +4,9 @@ import { THAI_MONTHS_SHORT } from "@/lib/thai-date";
 
 export const SCHEMES: Record<string, string> = { UCS: "UC", OFC: "OFC" };
 
+/** สิทธิที่เลือกให้ไฟล์ STM แบบ OFC ตอนอัปโหลดเอง (ค่าต้องตรง CSMBS_SCHEMES ใน api/fund/stm-import/stm.ts ; หน้าไม่ import ไฟล์นั้นเพราะมีตัวอ่าน xls) */
+export const CSMBS_OPTIONS: [string, string][] = [["OFC", "OFC ข้าราชการ"], ["BKK", "BKK กทม."], ["BMT", "BMT ขสมก."], ["SRT", "SRT รถไฟ"]];
+
 /** "2025-12-01" -> "ธ.ค. 2568" */
 export function periodLabel(iso: string) {
   const [y, m] = iso.split("-").map(Number);

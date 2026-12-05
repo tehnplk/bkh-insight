@@ -150,7 +150,7 @@ export async function POST(request: Request) {
   const sentDate = form.get("transfer_date");
   const badDate = "วันที่ออก STM ไม่ถูกต้อง";
   if (sentDate !== null && !validTransferDate(sentDate)) return result({ ...base, status: "error", error: badDate }, 400);
-  // สิทธิของ STM แบบ csmbs (นำเข้าอัตโนมัติส่ง BMT) ไม่ส่ง = ตาม REP ในไฟล์ หรือ OFC (csmbsScheme)
+  // สิทธิของ STM แบบ csmbs (นำเข้าอัตโนมัติส่ง OFC/BMT, อัปโหลดเองเลือกในหน้า) ไม่ส่ง = ตาม REP ในไฟล์ ไม่มี REP = 400 ให้เลือก (csmbsScheme)
   const sentScheme = form.get("scheme");
   if (sentScheme !== null && (typeof sentScheme !== "string" || !CSMBS_SCHEMES.includes(sentScheme))) {
     return result({ ...base, status: "error", error: "สิทธิของ STM ไม่ถูกต้อง" }, 400);
@@ -174,7 +174,7 @@ export async function POST(request: Request) {
   if (p.layout === "csmbs") {
     const reps = await insightQuery<{ scheme: string }>(REP_SCHEME_SQL, [[...new Set(p.rows.map((r) => r.rep_no))]]);
     try {
-      scheme = csmbsScheme(sentScheme, reps.map((r) => r.scheme));
+      scheme = csmbsScheme(sentScheme, reps.map((r) => r.scheme), p.docNo);
     } catch (e) {
       return result({ ...done, status: "error", error: (e as Error).message }, 400);
     }

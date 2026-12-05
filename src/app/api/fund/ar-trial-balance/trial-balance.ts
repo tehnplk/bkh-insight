@@ -83,12 +83,34 @@ const TB_TRANSFER_SQL = `SELECT CASE WHEN t.receipt_date < $1 THEN 'prior' WHEN 
 FROM ar_transfer t LEFT JOIN ar_account a ON a.code = t.account_code
 WHERE t.cancelled_at IS NULL AND t.receipt_date <= $3
 GROUP BY 1, t.account_code, a.name, a.settles_by_stm, sign(t.amount)`;
+// ส่วนปรับลดค่าแรงต่อชุดตัดหนี้ (d.entry_date, d.amount) ; วันที่ = entry_date จริงของแถว settle ในชุด (trigger เลื่อนออกจากงวดที่ปิดได้) ไม่มีแถว settle = ไม่ลง
+// shortcut: อ่าน deduction ผ่าน to_jsonb ให้ก่อนรัน migration 202612011510 ได้ NULL (= ไม่มียอด) โดยไม่ต้องดัก error, รันครบทุกฐานแล้วเปลี่ยนเป็น b.deduction
+export const DEDUCTIONS = `(SELECT e.entry_date, (to_jsonb(b)->>'deduction')::numeric AS amount
+  FROM ar_settle_batch b JOIN (SELECT settle_batch_id, min(entry_date) AS entry_date FROM ar_ledger
+    WHERE settle_batch_id IS NOT NULL AND kind = 'settle' GROUP BY settle_batch_id) e ON e.settle_batch_id = b.id) d`;
+const TB_DEDUCTION_SQL = `SELECT CASE WHEN d.entry_date < $1 THEN 'prior' WHEN d.entry_date < $2 THEN 'ytd' ELSE 'month' END AS bucket,
+  NULL AS account_code, NULL AS account_name, 'deduction' AS kind, 'stm' AS source, NULL AS revenue_code, NULL AS diff_under_code, NULL AS diff_over_code,
+  count(*)::int AS n, SUM(d.amount) AS amount
+FROM ${DEDUCTIONS} WHERE d.amount > 0 AND d.entry_date <= $3
+GROUP BY 1`;
+// โอนคงเหลือบัตรต่างด้าวหมดอายุไปเงินบำรุง ตาม released_on แยกตาม op_pct (journalLines kind release)
+const TB_RELEASE_SQL = `SELECT CASE WHEN r.released_on < $1 THEN 'prior' WHEN r.released_on < $2 THEN 'ytd' ELSE 'month' END AS bucket,
+  NULL AS account_code, NULL AS account_name, 'release' AS kind, 'fwf' AS source, NULL AS revenue_code, NULL AS diff_under_code, NULL AS diff_over_code,
+  t.op_pct, count(*)::int AS n, SUM(r.amount) AS amount
+FROM fwf_card_release r JOIN fwf_card c ON c.id = r.card_id JOIN fwf_card_type t ON t.id = c.card_type_id
+WHERE r.released_on <= $3
+GROUP BY 1, t.op_pct`;
 
 /** งบทดลองของเดือน YYYY-MM ถึงวันที่ to ; query = insightQuery หรือ tx ของ insightTransaction */
 export async function loadTrialBalance(query: Query, month: string, to: string): Promise<TrialBalance> {
   const params = [fiscalStart(month), `${month}-01`, to];
-  const [ledger, transfers] = await Promise.all([query<TbGroup>(TB_SQL, params), ignoreMissingTable(query<TbGroup>(TB_TRANSFER_SQL, params), [])]);
-  return trialBalance([...ledger, ...transfers]);
+  const [ledger, transfers, deductions, releases] = await Promise.all([
+    query<TbGroup>(TB_SQL, params),
+    ignoreMissingTable(query<TbGroup>(TB_TRANSFER_SQL, params), []),
+    query<TbGroup>(TB_DEDUCTION_SQL, params),
+    ignoreMissingTable(query<TbGroup>(TB_RELEASE_SQL, params), []),
+  ]);
+  return trialBalance([...ledger, ...transfers, ...deductions, ...releases]);
 }
 
 /** ar_period_close ยังไม่มี (ก่อนรัน migration) = ยังไม่ปิดงวด หน้า ar-ledger จะได้ไม่พังระหว่าง deploy */

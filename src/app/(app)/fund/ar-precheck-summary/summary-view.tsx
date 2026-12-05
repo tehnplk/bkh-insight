@@ -6,6 +6,7 @@ import { Search } from "lucide-react";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { Notice, Panel, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
+import { STATUS_LABEL } from "@/app/api/fund/ar-precheck/precheck";
 import type { SummaryPanel, SummaryResponse, SummaryTotals } from "@/app/api/fund/ar-precheck-summary/summary";
 
 type Type = "opd" | "ipd";
@@ -45,7 +46,7 @@ function DetailLink({ href, label }: { href: string; label: string }) {
 }
 
 function Status({ t, href }: { t: SummaryTotals; href: string }) {
-  if (!t.mismatch) return <span className={`${badge} border-success-line bg-success-soft text-success`}>ตรง</span>;
+  if (!t.mismatch) return <span className={`${badge} border-success-line bg-success-soft text-success`}>{STATUS_LABEL.ok}</span>;
   return (
     <Link href={href} className={`${badge} border-danger-line bg-danger-soft text-danger underline-offset-2 hover:underline ${focusRing}`}>
       ไม่ตรง {formatCount(t.mismatch)} ราย

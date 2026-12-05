@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useId, useState } from "react";
 import { ClipboardPlus } from "lucide-react";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
 import { copyable } from "@/components/copy-button/copy-button";
@@ -12,8 +12,9 @@ import { formatThaiDate } from "@/lib/thai-date";
 import { Money, btn, focusRing, num, useUrlParams } from "../_components/ui";
 import { DebtorItems, Fact, Facts } from "../uc-debtor/uc-debtor-detail";
 import { CaseResync } from "../_components/case-resync";
+import { ADJUST_ADVICE } from "@/app/api/fund/ar-sync/ledger";
 import {
-  MAX_STALE_VNS, STALE_SLIP_REASON, STATUS_LABEL, lockLabel,
+  DEBT_LABEL, MAX_STALE_VNS, STALE_SLIP_REASON, STATUS_HEAD, STATUS_LABEL, lockLabel,
   type PrecheckPage, type PrecheckRow, type PrecheckStatus, type PrecheckTotals, type PrecheckType, type StaleSlipResult,
 } from "@/app/api/fund/ar-precheck/precheck";
 
@@ -71,7 +72,7 @@ const rights = [
   col.accessor("pttype_name", { header: "สิทธิ", cell: (c) => c.getValue() || dash, meta: { ...nowrap, filter: true } }),
   col.accessor("fund", { header: "กองทุน", cell: (c) => <span title={c.row.original.fund_name}>{c.getValue()}</span>, meta: { ...nowrap, filter: true } }),
 ];
-const amounts = [
+const amounts = (type: PrecheckType) => [
   money("rx_total", "ค่าใช้จ่าย ใบสั่งยา"),
   money("rx_pay", "ต้องชำระ ใบสั่งยา"),
   money("income", "ค่าใช้จ่าย สรุป"),
@@ -79,7 +80,7 @@ const amounts = [
   money("paid_money", "ต้องชำระ สรุป"),
   money("rcpt_money", "ชำระแล้ว"),
   money("uc_money", "ลูกหนี้ สรุป"),
-  money("debt", "ตั้งหนี้แล้ว"),
+  money("debt", DEBT_LABEL[type]),
   diff("diff_debt", "ส่วนต่างลูกหนี้"),
   money("booked", "ลงสมุดแล้ว"),
   col.accessor("finance_lock", {
@@ -88,7 +89,7 @@ const amounts = [
     cell: (c) => <span className={c.getValue() === "Y" ? undefined : "text-muted"}>{lockLabel(c.getValue())}</span>,
     meta: nowrap,
   }),
-  col.accessor("status", { header: "สถานะ", cell: (c) => <Status status={c.getValue()} />, meta: { filter: true } }),
+  col.accessor("status", { header: STATUS_HEAD, cell: (c) => <Status status={c.getValue()} />, meta: { filter: true } }),
 ];
 
 /** ใบค้างหลัง admit ที่เลือกไว้ขอปรับปรุง (key = vn คงอยู่ข้ามหน้าและตัวกรอง) */
@@ -133,12 +134,12 @@ const COLUMNS = {
     dateCol("วันที่รับบริการ"), text("vn", "VN"), text("hn", "HN"), name,
     // id admit = ตัวกรอง "admit แล้ว/ไม่ admit" ส่วนค่าที่แสดงคือ AN
     col.accessor("an", { id: "admit", header: "AN", cell: (c) => c.getValue() || dash, meta: { className: "whitespace-nowrap tabular-nums", filter: true } }),
-    ...rights, ...amounts,
+    ...rights, ...amounts("opd"),
   ]),
   ipd: col.columns([
     dateCol("วันจำหน่าย"), text("an", "AN"), text("hn", "HN"), name,
     col.accessor("regdate", { header: "วันรับไว้", cell: (c) => formatThaiDate(c.getValue() ?? "") || dash, meta: { className: "whitespace-nowrap tabular-nums" } }),
-    ...rights, ...amounts,
+    ...rights, ...amounts("ipd"),
   ]),
 };
 
@@ -151,7 +152,7 @@ const renderDetail = (r: PrecheckRow) => {
   return (
     <div className="text-sm">
       <Facts>
-        <Fact label="สถานะ"><Status status={r.status} /></Fact>
+        <Fact label={STATUS_HEAD}><Status status={r.status} /></Fact>
         <Fact label="ส่วนต่างค่าใช้จ่าย (บาท)"><Diff value={r.diff_total} /></Fact>
         <Fact label="ส่วนต่างลูกหนี้ (บาท)"><Diff value={r.diff_debt} /></Fact>
         <Fact label="ลงสมุดแล้ว (บาท)"><Money value={r.booked} /></Fact>
@@ -183,11 +184,11 @@ const th = "px-3 py-1.5 font-medium whitespace-nowrap";
 const td = "px-3 py-1.5";
 const box = "max-w-full overflow-x-auto rounded-lg border border-line";
 
-/** รายที่เปิดดูใน modal: fund ว่าง = ทุกกองทุน, mismatch = เฉพาะสถานะที่ไม่ใช่ "ตรง" */
+/** รายที่เปิดดูใน modal: fund ว่าง = ทุกกองทุน, mismatch = เฉพาะสถานะที่ต้องแก้ (isMismatch) */
 type Scope = { fund: string; mismatch: boolean };
 
 function Match({ t, onOpen }: { t: PrecheckTotals; onOpen: () => void }) {
-  if (!t.mismatch) return <span className={`${badge} ${TONE.success}`}>ตรง</span>;
+  if (!t.mismatch) return <span className={`${badge} ${TONE.success}`}>{STATUS_LABEL.ok}</span>;
   return (
     <button
       type="button"
@@ -200,7 +201,7 @@ function Match({ t, onOpen }: { t: PrecheckTotals; onOpen: () => void }) {
   );
 }
 
-function Summary({ data, onOpen }: { data: PrecheckPage; onOpen: (p: Scope) => void }) {
+function Summary({ data, type, onOpen }: { data: PrecheckPage; type: PrecheckType; onOpen: (p: Scope) => void }) {
   const { total: t, funds } = data.summary;
   const fundCells = (f: PrecheckTotals, fund: string) => (
     <>
@@ -229,9 +230,9 @@ function Summary({ data, onOpen }: { data: PrecheckPage; onOpen: (p: Scope) => v
                 <th className={`${th} ${num}`}>ต้องชำระ สรุป (บาท)</th>
                 <th className={`${th} ${num}`}>ชำระแล้ว (บาท)</th>
                 <th className={`${th} ${num}`}>ลูกหนี้ (บาท)</th>
-                <th className={`${th} ${num}`}>ตั้งหนี้แล้ว (บาท)</th>
+                <th className={`${th} ${num}`}>{DEBT_LABEL[type]} (บาท)</th>
                 <th className={`${th} ${num}`}>ลงสมุดแล้ว (บาท)</th>
-                <th className={th}>สถานะ</th>
+                <th className={th}>{STATUS_HEAD}</th>
               </tr>
             </thead>
             <tbody className="font-semibold">
@@ -262,7 +263,7 @@ function Summary({ data, onOpen }: { data: PrecheckPage; onOpen: (p: Scope) => v
                   <th className={`${th} ${num}`}>ต้องชำระ (บาท)</th>
                   <th className={`${th} ${num}`}>ชำระแล้ว (บาท)</th>
                   <th className={`${th} ${num}`}>ลูกหนี้ (บาท)</th>
-                  <th className={`${th} ${num}`}>ตั้งหนี้แล้ว (บาท)</th>
+                  <th className={`${th} ${num}`}>{DEBT_LABEL[type]} (บาท)</th>
                   <th className={th}>สถานะ</th>
                   <th className={th}><span className="sr-only">ดูรายตัว</span></th>
                 </tr>
@@ -324,6 +325,7 @@ const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accen
 
 /** ส่งคำขอปรับปรุงลูกหนี้ของใบค้างที่เลือก แล้วแสดงผลรายราย (server ตรวจซ้ำกับ HOSxP และสมุดก่อนสร้างคำขอ) */
 function StaleSlipDialog({ open, onClose, vns, onSent }: { open: boolean; onClose: () => void; vns: string[]; onSent: () => void }) {
+  const adviceId = useId();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StaleSlipResult | null>(null);
@@ -391,10 +393,14 @@ function StaleSlipDialog({ open, onClose, vns, onSent }: { open: boolean; onClos
             <Fact label="จำนวนเงิน">ลดหนี้ให้คงเหลือ 0 ทุกใบของรายที่เลือก</Fact>
             <Fact label="เหตุผล">{STALE_SLIP_REASON}</Fact>
           </Facts>
+          <div id={adviceId} className="max-w-[75ch] space-y-1 text-sm text-warning">
+            <p>{ADJUST_ADVICE}</p>
+            <p>แม้เหตุผลระบุว่า HOSxP XE ยกเลิกใบไม่ได้ ต้องให้การเงินตรวจก่อนส่งคำขอว่าใบที่เลือกยังอาจถูกยกเลิกหรือออกใบใหม่แทนใน HOSxP ได้หรือไม่</p>
+          </div>
           {error && <p role="alert" className="text-danger">{error}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={close} className={btn}>ยกเลิก</button>
-            <button type="button" disabled={sending} onClick={send} className={primary}>
+            <button type="button" disabled={sending} onClick={send} aria-describedby={adviceId} className={primary}>
               {sending ? "กำลังส่ง…" : `ส่งคำขอ ${formatCount(vns.length)} ราย`}
             </button>
           </div>
@@ -468,7 +474,7 @@ export function PrecheckGrid() {
         detailInColumn="patient_name"
         detailTitle={detailTitle}
         detailSize="medium"
-        renderSummary={(data) => <Summary data={data} onOpen={setPick} />}
+        renderSummary={(data) => <Summary data={data} type={type} onOpen={setPick} />}
         exportPlacement="summary"
         summaryActions={
           type === "opd" && (

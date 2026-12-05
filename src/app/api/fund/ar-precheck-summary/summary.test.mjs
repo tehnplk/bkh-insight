@@ -1,7 +1,21 @@
 // รัน: node --test src/app/api/fund/ar-precheck-summary/summary.test.mjs (node >= 23.6 อ่าน .ts ได้เอง)
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { summarizePanel } from "./summary.ts";
+
+// precheck.ts import ไฟล์ข้างเคียงแบบไม่มีนามสกุล (ตามที่ Next/TS ต้องการ) จึงเติม .ts ให้
+registerHooks({
+  resolve(spec, ctx, next) {
+    try {
+      return next(spec, ctx);
+    } catch (e) {
+      if (spec.startsWith(".")) return next(`${spec}.ts`, ctx);
+      throw e;
+    }
+  },
+});
+const { buildRows, isMismatch } = await import("../ar-precheck/precheck.ts");
 
 const line = (fund, extra = {}) => ({
   fund, fund_name: `ชื่อ ${fund}`, rx_total: 100, rx_pay: 40, income: 100, paid_money: 40, rcpt_money: 40, pp: 0, mismatch: false, ...extra,
@@ -40,6 +54,16 @@ test("ไม่มีข้อมูลสรุป (null) นับเป็น
   assert.deepEqual(p.funds.map((f) => [f.fund, f.count, f.mismatch]), [["A9", 1, 0], ["UCS", 2, 1], ["UNKNOWN", 1, 1]]);
   assert.equal(p.funds.at(-1).income, 0);
   assert.deepEqual([p.total.count, p.total.mismatch, p.total.income], [4, 2, 300]);
+});
+
+test("ผู้ป่วยในที่ยังไม่ lock: ปีงบ 2569 ไม่นับเป็นไม่ตรง ปีงบ 2570 นับ ยอดลูกหนี้ของสรุปไม่ขึ้นกับ lock", () => {
+  const panel = (date, finance_lock) => {
+    const s = { key: "A", vn: null, an: "A", date, fund: "UCS", fund_name: "UC", has_stat: 1, income: "100", paid_money: "40", rcpt_money: "40", uc_money: "60", debt_amount: null, finance_lock };
+    const rows = buildRows("ipd", [s], [{ key: "A", n_items: 1, rx_total: "100", rx_pay: "40", rx_debt: "60" }], null, "2026-12-01");
+    const { total } = summarizePanel(rows.map((r) => ({ ...r, pp: 0, mismatch: isMismatch(r.status) })));
+    return [total.mismatch, total.debt];
+  };
+  assert.deepEqual([["2026-09-30", "N"], ["2026-09-30", "Y"], ["2026-10-01", "N"], ["2026-10-01", "Y"]].map((x) => panel(...x)), [[0, 60], [0, 60], [1, 60], [0, 60]]);
 });
 
 test("ไม่มีราย = ยอด 0 และไม่มีกลุ่มสิทธิ", () => {

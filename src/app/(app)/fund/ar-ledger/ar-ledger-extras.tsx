@@ -1,10 +1,11 @@
 "use client";
 
-import { Fragment, useState, useTransition, type ReactNode } from "react";
+import { Fragment, useId, useState, useTransition, type ReactNode } from "react";
 import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
+import { ReceiptNote, receiptMissing } from "../_components/receipt-note";
 import type { ArJournal } from "@/app/api/fund/ar-journal/route";
 import { CASH_NAME } from "@/app/api/fund/ar-journal/journal";
 import type { AdjustData, DecideResult } from "@/app/api/fund/ar-adjust/route";
@@ -12,22 +13,29 @@ import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
 import type { ArTrialBalance } from "@/app/api/fund/ar-trial-balance/route";
 import type { TbRow } from "@/app/api/fund/ar-trial-balance/trial-balance";
 import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
-import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
+import { ADJUST_ADVICE, LEDGER_START, mayHaveSaved } from "@/app/api/fund/ar-sync/ledger";
 import { MAX_RECEIPT_NO } from "@/app/api/fund/ar-settle/settle";
+import { GlExports } from "./gl-receipt";
 
 const TH = "px-3 py-2.5 font-medium";
 const TD = "px-3 py-1.5 align-top";
-const FIELD = `h-9 min-w-0 rounded-md border border-line bg-surface px-3 ${focusRing}`;
-const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-wait disabled:opacity-60 ${focusRing}`;
+export const FIELD = `h-9 min-w-0 rounded-md border border-line bg-surface px-3 ${focusRing}`;
+export const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-wait disabled:opacity-60 ${focusRing}`;
 const thaiDateTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
 const missing = <span className="text-warning">ยังไม่กำหนด</span>;
-const checkbox = `size-4 cursor-pointer accent-accent ${focusRing}`;
+export const checkbox = `size-4 cursor-pointer accent-accent ${focusRing}`;
 
-async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; body: T } | { ok: false; error: string }> {
+/** unsure = ไม่ทราบผล (ไม่มีคำตอบ, 5xx หรืออ่านคำตอบไม่ได้: mayHaveSaved) คำขอที่เขียนข้อมูลอาจบันทึกไปแล้ว */
+export async function send<T = unknown>(url: string, init: RequestInit): Promise<{ ok: true; status: number; body: T } | { ok: false; status: number | null; error: string; unsure: boolean }> {
   const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...init }).catch(() => null);
   const body = await res?.json().catch(() => null);
-  return res?.ok ? { ok: true, body } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` };
+  const status = res?.status ?? null;
+  return res?.ok && body
+    ? { ok: true, status: res.status, body }
+    : { ok: false, status, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`, unsure: mayHaveSaved(status, body) };
 }
+/** ข้อความเมื่อบันทึกรับเงินไม่ทราบผล ห้ามบอกว่ายังไม่ได้บันทึก */
+export const RECEIPT_UNSURE = "ไม่ทราบผลการบันทึกรับเงิน ระบบอาจบันทึกไปแล้ว ตรวจรายการในสมุดลูกหนี้ก่อนลองใหม่";
 
 function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
   return (
@@ -46,22 +54,6 @@ function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
 
 export function Journal({ month, monthText }: { month: string; monthText: string }) {
   const { data, error, retry } = useJson<ArJournal>(`/api/fund/ar-journal?${new URLSearchParams({ month })}`);
-  const [gl, setGl] = useState<{ month: string; busy: boolean; error?: string }>({ month, busy: false });
-  const glError = gl.month === month ? gl.error : undefined;
-  // zip สมุดขายผู้ป่วยนอกใบละวันสำหรับนำเข้าโปรแกรม GL (ตาราง TB1) ; fetch แทน <a download> เพื่อแสดง error ได้
-  const exportGl = async () => {
-    setGl({ month, busy: true });
-    const res = await fetch(`/api/fund/ar-gl?${new URLSearchParams({ month })}`).catch(() => null);
-    if (res?.ok) {
-      const url = URL.createObjectURL(await res.blob());
-      Object.assign(document.createElement("a"), { href: url, download: `gl-sales-op-${month}.zip` }).click();
-      URL.revokeObjectURL(url);
-      setGl({ month, busy: false });
-    } else {
-      const body = await res?.json().catch(() => null);
-      setGl({ month, busy: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` });
-    }
-  };
   const account =(code: string | null, name: string) => (
     <>
       {code ? <span className="whitespace-nowrap tabular-nums">{code}</span> : name === CASH_NAME ? null : missing} <span className="text-muted">{name}</span>
@@ -71,18 +63,16 @@ export function Journal({ month, monthText }: { month: string; monthText: string
     <section className="flex flex-col gap-2">
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
         <h2 className="text-title">สมุดรายวัน · {monthText}</h2>
-        {data && data.lines.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={`${btn} disabled:cursor-wait disabled:opacity-60`} onClick={exportGl} disabled={gl.busy}>
-              {gl.busy ? "กำลังสร้างไฟล์ GL…" : "ส่งออก GL (สมุดขาย OP)"}
-            </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* แสดงแม้สมุดรายวันว่าง เพราะใบเสร็จที่ยังไม่ตัดหนี้ไม่มีบรรทัดในสมุด แต่ต้องเห็นเหตุผลที่ไม่ปล่อย ; key = ล้างผลของงวดก่อน */}
+          <GlExports key={month} month={month} monthText={monthText} />
+          {data && data.lines.length > 0 && (
             <a href={`/api/fund/ar-journal?${new URLSearchParams({ month, format: "xlsx" })}`} className={btn} download>
               ส่งออก Excel
             </a>
-          </div>
-        )}
+          )}
+        </div>
       </div>
-      {glError && <Notice title={`ส่งออก GL ไม่สำเร็จ: ${glError}`} action={<button type="button" className={btn} onClick={exportGl}>ลองอีกครั้ง</button>} />}
       {error ? (
         <Notice title={`โหลดสมุดรายวันไม่สำเร็จ: ${error}`} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />
       ) : !data ? (
@@ -215,8 +205,15 @@ export function TrialBalance({ month, monthText }: { month: string; monthText: s
 
 /* ---------- คำขอปรับปรุงลูกหนี้ ---------- */
 
+/** คำเตือนหนี้ผู้ป่วยนอก แสดงก่อนส่งหรืออนุมัติ (ไม่เปลี่ยนเงื่อนไขการอนุมัติ) */
+const OpdAdvice = ({ id }: { id: string }) => (
+  <p id={id} className="max-w-[75ch] text-sm text-warning">{ADJUST_ADVICE}</p>
+);
+
 /** ฟอร์มขอปรับปรุงหนึ่งหนี้ (อยู่ใน modal รายละเอียดของแถวสมุดลูกหนี้) */
 export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" | "IP"; debtRef: string }) {
+  const adviceId = useId();
+  const opd = patientType === "OP";
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [pending, startTransition] = useTransition();
@@ -240,6 +237,7 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
       className="mt-4 flex flex-col gap-2 border-t border-line pt-4 text-sm"
     >
       <h3 className="font-semibold">ขอปรับปรุงลูกหนี้รายนี้</h3>
+      {opd && <OpdAdvice id={adviceId} />}
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1">
           <span className="text-muted">จำนวนเงิน (บาท) เพิ่มหนี้ใส่บวก ลดหนี้ใส่ลบ</span>
@@ -249,7 +247,7 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
           <span className="text-muted">เหตุผล</span>
           <input required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} className={`${FIELD} min-w-56`} />
         </label>
-        <button type="submit" disabled={pending} className={primary}>{pending ? "กำลังส่ง…" : "ส่งคำขอ"}</button>
+        <button type="submit" disabled={pending} aria-describedby={opd ? adviceId : undefined} className={primary}>{pending ? "กำลังส่ง…" : "ส่งคำขอ"}</button>
       </div>
       {result && <p role={result.ok ? "status" : "alert"} className={result.ok ? "text-success" : "text-danger"}>{result.text}</p>}
     </form>
@@ -259,28 +257,38 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
 /** บันทึกรับเงินที่ไม่ได้มาจาก STM (บัญชีที่ไม่ตัดด้วย STM) ลงรับชำระ (Dr เงินฝากธนาคาร) และปิดส่วนต่างเมื่อติ๊ก */
 export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType: "OP" | "IP"; debtRef: string; onDone?: () => void }) {
   const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(todayIso);
+  const noteId = useId();
+  const [date, setDate] = useState("");
   const [no, setNo] = useState("");
+  const missing = receiptMissing(no, date, "วันที่รับเงิน");
   const [close, setClose] = useState(false);
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
   function submit() {
     setResult(undefined);
     startTransition(async () => {
-      const r = await send<ReceiptResult>("/api/fund/ar-ledger/receipt", {
+      const r = await send<{ results: ReceiptResult[] }>("/api/fund/ar-ledger/receipt", {
         method: "POST",
-        body: JSON.stringify({ patient_type: patientType, ref: debtRef, amount: Number(amount), receipt_date: date, receipt_no: no, close }),
+        body: JSON.stringify({ items: [{ patient_type: patientType, ref: debtRef, amount: Number(amount), close }], receipt_date: date, receipt_no: no }),
       });
-      if (!r.ok) return setResult({ ok: false, text: r.error });
-      const x = r.body;
+      const reset = () => {
+        setAmount("");
+        setDate("");
+        setNo("");
+        setClose(false);
+        onDone?.();
+      };
+      if (!r.ok) {
+        if (!r.unsure) return setResult({ ok: false, text: `ยังไม่ได้บันทึก: ${r.error}` });
+        setResult({ ok: false, text: RECEIPT_UNSURE });
+        return reset();
+      }
+      const [x] = r.body.results;
       setResult({
         ok: true,
         text: `บันทึกรับเงิน ${formatBaht(x.settle)} บาท${x.diff ? ` · ปิดส่วนต่าง ${formatBaht(x.diff)} บาท` : ""} · คงเหลือ ${formatBaht(x.balance)} บาท${x.shifted ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
       });
-      setAmount("");
-      setNo("");
-      setClose(false);
-      onDone?.();
+      reset();
     });
   }
   return (
@@ -306,7 +314,8 @@ export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType:
           <input type="checkbox" checked={close} onChange={(e) => setClose(e.target.checked)} className={checkbox} />
           ปิดส่วนต่าง
         </label>
-        <button type="submit" disabled={pending} className={primary}>{pending ? "กำลังบันทึก…" : "บันทึกรับเงิน"}</button>
+        <button type="submit" disabled={pending || !!missing} aria-describedby={noteId} className={primary}>{pending ? "กำลังบันทึก…" : "บันทึกรับเงิน"}</button>
+        <ReceiptNote id={noteId} no={no} date={date} missing={missing} />
       </div>
       {result && <p role={result.ok ? "status" : "alert"} className={`tabular-nums ${result.ok ? "text-success" : "text-danger"}`}>{result.text}</p>}
     </form>
@@ -317,6 +326,7 @@ const STATUS = { pending: "รออนุมัติ", approved: "อนุม
 
 /** รายการคำขอ: รออนุมัติทั้งหมด + ตัดสินแล้วล่าสุด ผู้ดูแลระบบอนุมัติ/ไม่อนุมัติได้ (ยกเว้นคำขอของตัวเอง) */
 export function AdjustRequests() {
+  const adviceId = useId();
   const { data, error, retry } = useJson<AdjustData>("/api/fund/ar-adjust");
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
@@ -324,6 +334,7 @@ export function AdjustRequests() {
   if (error) return <Notice title={`โหลดคำขอปรับปรุงไม่สำเร็จ: ${error}`} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />;
   if (!data) return null;
   const waiting = data.requests.filter((r) => r.status === "pending").length;
+  const opd = data.requests.some((r) => r.status === "pending" && r.patient_type === "OP");
   const approvable = data.requests.filter((r) => r.status === "pending" && data.canApprove && r.requested_by !== data.me).map((r) => r.id);
   // ที่เลือกเฉพาะที่ยังอนุมัติได้ในรายการล่าสุด
   const chosen = approvable.filter((id) => picked.has(id));
@@ -372,6 +383,7 @@ export function AdjustRequests() {
       <h2 className="text-title">
         คำขอปรับปรุงลูกหนี้ {waiting > 0 && <span className="text-warning">· รออนุมัติ {formatCount(waiting)}</span>}
       </h2>
+      {opd && <OpdAdvice id={adviceId} />}
       {result && <p role={result.ok ? "status" : "alert"} className={`text-sm whitespace-pre-line ${result.ok ? "text-success" : "text-danger"}`}>{result.text}</p>}
       {approvable.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
@@ -379,6 +391,7 @@ export function AdjustRequests() {
             type="button"
             disabled={pending || !chosen.length || chosen.length > MAX_DECIDE_IDS}
             onClick={approveChosen}
+            aria-describedby={opd ? adviceId : undefined}
             title={chosen.length > MAX_DECIDE_IDS ? `อนุมัติได้ครั้งละไม่เกิน ${formatCount(MAX_DECIDE_IDS)} รายการ` : undefined}
             className={`${primary} disabled:cursor-not-allowed disabled:opacity-50`}
           >
@@ -429,7 +442,7 @@ export function AdjustRequests() {
                 )}
               </td>
               <td className={`${TD} tabular-nums`}>{r.id}</td>
-              <td className={`${TD} whitespace-nowrap tabular-nums`}>{r.patient_type} {r.an ? `AN ${r.an}` : r.vn ? `VN ${r.vn}` : r.ref}</td>
+              <td className={`${TD} whitespace-nowrap tabular-nums`}>{r.patient_type} {r.an ? `AN ${r.ref}` : r.vn ? `VN ${r.vn}` : r.ref}</td>
               <td className={`${TD} tabular-nums`}>{r.account_code ?? "–"}</td>
               <td className={`${TD} ${num}`}><Money value={r.balance == null ? null : Number(r.balance)} /></td>
               <td className={`${TD} ${num}`}><Money value={Number(r.amount)} /></td>

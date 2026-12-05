@@ -4,7 +4,8 @@ import { useState, useTransition, type ReactNode } from "react";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "@/app/(app)/fund/_components/ui";
-import { LOCS, LOC_LABEL, ledgerMonths, type Loc, type PatientType } from "@/app/api/fund/ar-sync/ledger";
+import { HeldCases } from "@/app/(app)/fund/_components/held-cases";
+import { LOCS, LOC_LABEL, MISSING_RULE, arrearsSummary, backfillStart, failedRunRule, ledgerMonths, mayHaveSaved, mergeHeld, movedText, recomputeError, recomputeView, type HeldLog, type Loc, type PatientType } from "@/app/api/fund/ar-sync/ledger";
 import type { ArAccount, ArAccountsData, Edited, RuleRow, Unassigned } from "@/app/api/admin/ar-accounts/route";
 import type { RecomputeResult, SyncLog } from "@/app/api/fund/ar-sync/sync";
 import { AccountPicker } from "@/components/account-picker/account-picker";
@@ -15,10 +16,13 @@ const TD = "px-3 py-1.5";
 const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-wait disabled:opacity-60 ${focusRing}`;
 const monthLabel = (m: string) => `${THAI_MONTHS_SHORT[+m.slice(5, 7) - 1]} ${+m.slice(0, 4) + 543}`;
 
-async function send(url: string, init: RequestInit): Promise<{ ok: true; body: unknown } | { ok: false; error: string }> {
+const UNREADABLE = "อ่านผลจากระบบไม่ได้";
+
+async function send(url: string, init: RequestInit): Promise<{ unsure: boolean } & ({ ok: true; body: unknown } | { ok: false; error: string })> {
   const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...init }).catch(() => null);
   const body = await res?.json().catch(() => null);
-  return res?.ok ? { ok: true, body } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}` };
+  const unsure = mayHaveSaved(res?.status ?? null, body);
+  return res?.ok ? { ok: true, body, unsure } : { ok: false, error: body?.error ?? `ไม่สำเร็จ${res ? ` (HTTP ${res.status})` : ""}`, unsure };
 }
 
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
@@ -49,7 +53,7 @@ function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
 
 /* ---------- backfill ---------- */
 
-type MonthState = { month: string; status: "pending" | "running" | "done" | "error"; text?: string };
+type MonthState = { month: string; status: "pending" | "running" | "done" | "error"; text?: string; log?: SyncLog };
 
 function Backfill() {
   const months = ledgerMonths(todayIso()).reverse(); // เก่าไปใหม่
@@ -58,25 +62,34 @@ function Backfill() {
   const [states, setStates] = useState<MonthState[]>([]);
   const [running, setRunning] = useState(false);
 
-  // ทีละเดือนจากเก่าไปใหม่ ให้ยกเลิกหนี้ของเดือนหลังเจอหนี้ที่ตั้งในเดือนก่อน หยุดที่เดือนแรกที่ error
+  const start = backfillStart(states, months, from, to);
+  const resume = start.resume && !running;
+
+  // ทีละเดือนจากเก่าไปใหม่ ให้ยกเลิกหนี้ของเดือนหลังเจอหนี้ที่ตั้งในเดือนก่อน
+  // หยุดที่เดือนแรกที่ error (รวมงานอื่นทำอยู่) แล้วเลื่อน "ตั้งแต่" ไปเดือนนั้นให้กดต่อได้ ; เปลี่ยน "ตั้งแต่" = เริ่มใหม่
   async function run() {
-    const list = months.filter((m) => m >= from && m <= to);
-    setStates(list.map((month) => ({ month, status: "pending" })));
+    setStates([...start.done, ...start.list.map((month): MonthState => ({ month, status: "pending" }))]);
     setRunning(true);
-    for (const [i, month] of list.entries()) {
-      const update = (s: Partial<MonthState>) => setStates((prev) => prev.map((x, j) => (j === i ? { ...x, ...s } : x)));
+    for (const month of start.list) {
+      const update = (s: Partial<MonthState>) => setStates((prev) => prev.map((x) => (x.month === month ? { ...x, ...s } : x)));
       update({ status: "running" });
       const r = await send("/api/fund/ar-sync", { method: "POST", body: JSON.stringify({ mode: "backfill", month }) });
-      if (!r.ok) {
-        update({ status: "error", text: r.error });
+      if (!r.ok || !r.body) {
+        update({ status: "error", text: `${r.ok ? UNREADABLE : r.error}${r.unsure ? ` · ${failedRunRule("backfill")}` : ""}` });
+        setFrom(month);
         break;
       }
-      const c = (r.body as SyncLog).counts;
+      const log = r.body as SyncLog;
+      const c = log.counts;
       const n = (k: string) => formatCount(c[k] ?? 0);
-      update({ status: "done", text: `OPD ${n("opd_set")} ราย · IPD ${n("ipd_set")} ราย · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}` });
+      update({
+        status: "done", log,
+        text: `OPD ${n("opd_set")} ราย · IPD ${n("ipd_set")} ราย · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))} · พักไว้ ${formatCount(log.held?.total ?? 0)} ราย · คงการแยกเดิม ${formatCount((c.opd_split_kept ?? 0) + (c.ipd_split_kept ?? 0))} ราย${c.opd_cancel_touched ? ` · ใบยกเลิกลดหนี้ที่ตัดหรือปรับด้วยมือแล้ว ${n("opd_cancel_touched")} ใบ ตรวจคงเหลือที่ติดลบก่อนตัดหนี้` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกเดือน ${n("opd_outside_set")} ใบ` : ""}${c.opd_missing ? ` · ใบที่ HOSxP ไม่ส่งมาแล้ว ${n("opd_missing")} ใบ ${MISSING_RULE}` : ""}${c.opd_moved ? ` · ${movedText(n("opd_moved"))}` : ""}${c.opd_changed ? ` · ข้ามเพราะสมุดเปลี่ยน ${n("opd_changed")} visit ให้ดึงเดือนนี้ใหม่` : ""}${arrearsSummary(c, formatCount)}`,
+      });
     }
     setRunning(false);
   }
+  const held = mergeHeld(states.flatMap(({ log }) => (log ? [{ found_at: log.started_at, held: log.held }] : [])).reverse());
 
   const STATUS = { pending: "รอ", running: "กำลังดึง…", done: "เสร็จ", error: "ไม่สำเร็จ" } as const;
   return (
@@ -95,9 +108,14 @@ function Backfill() {
           </select>
         </label>
         <button type="button" onClick={run} disabled={running} className={primary}>
-          {running ? "กำลังดึงยอด…" : "ดึงย้อนหลัง"}
+          {running ? "กำลังดึงยอด…" : resume ? `ดึงต่อจาก ${monthLabel(from)}` : "ดึงย้อนหลัง"}
         </button>
       </div>
+      {resume && (
+        <p role="alert" className="text-sm text-warning">
+          หยุดที่ {monthLabel(from)} ทำตามข้อความของเดือนนี้ แล้วกดดึงต่อ เดือนที่เสร็จแล้วจะไม่ดึงซ้ำ
+        </p>
+      )}
       {states.length > 0 && (
         <ol aria-live="polite" className="flex flex-col gap-1 text-sm tabular-nums">
           {states.map((s) => (
@@ -109,6 +127,7 @@ function Backfill() {
           ))}
         </ol>
       )}
+      <HeldCases held={held} />
     </Section>
   );
 }
@@ -401,16 +420,19 @@ function Recompute({ reload }: { reload: () => void }) {
   const [pending, startTransition] = useTransition();
   const [preview, setPreview] = useState<RecomputeResult>();
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
+  const [held, setHeld] = useState<HeldLog | null>(null); // ของผลดูก่อนปรับหรือผลที่ปรับแล้วล่าสุด
 
   const run = (apply: boolean) => {
     setResult(undefined);
     startTransition(async () => {
       const r = await send("/api/admin/ar-accounts/recompute", { method: "POST", body: JSON.stringify({ apply }) });
-      if (!r.ok) return setResult({ ok: false, text: r.error });
-      const body = r.body as RecomputeResult;
-      if (!apply) return setPreview(body);
-      setPreview(undefined);
-      setResult({ ok: true, text: `ปรับสมุดแล้ว · ย้ายบัญชี ${formatCount(body.rows_moved)} แถว · ลงรายการใหม่ ${formatCount(body.rows_inserted)} แถว` });
+      const body = r.ok ? (r.body as RecomputeResult | null) : null;
+      const view = recomputeView(apply, body);
+      setPreview(view.preview);
+      setHeld(view.held);
+      if (!body) return setResult({ ok: false, text: recomputeError(apply, r.ok ? UNREADABLE : r.error, r.unsure) });
+      if (!apply) return;
+      setResult({ ok: true, text: `ปรับสมุดแล้ว · ย้ายบัญชี ${formatCount(body.rows_moved)} แถว · ลงรายการใหม่ ${formatCount(body.rows_inserted)} แถว · พักไว้ ${formatCount(body.held?.total ?? 0)} ราย${body.settled_no_account ? ` · ตัดแล้วแต่ไม่มีบัญชี ${formatCount(body.settled_no_account)} ราย ถามการเงินก่อนปิดงวด` : ""}` });
       reload();
     });
   };
@@ -449,10 +471,21 @@ function Recompute({ reload }: { reload: () => void }) {
             <li>กลับรายการสิทธิที่ไม่ตั้งลูกหนี้ {formatCount(preview.reversed.refs)} ราย · <Money value={preview.reversed.amount} /> บาท</li>
             <li>กลับรายการหนี้ผู้ป่วยนอกของ visit ที่ admit {formatCount(preview.admit_reversed.refs)} ราย · <Money value={preview.admit_reversed.amount} /> บาท</li>
             <li>ไม่มีกติกา คงบัญชีเดิม {formatCount(preview.no_rule.refs)} ราย</li>
-            <li>แยก HC/INST จาก .201 ไป .216 {formatCount(preview.cr_split.refs)} ราย · <Money value={preview.cr_split.amount} /> บาท</li>
-            <li>ตัดหนี้แล้ว ไม่ลงส่วนต่าง/ไม่แยก {formatCount(preview.settled_skipped)} ราย</li>
+            <li>แยก OP HC/INST ไป .216 และ IP ค่าพาหนะ/เลนส์ ไป .217 {formatCount(preview.cr_split.refs)} ราย · <Money value={preview.cr_split.amount} /> บาท</li>
+            <li>ตัดหรือปรับด้วยมือแล้ว คงไว้ตามเดิม {formatCount(preview.settled_skipped)} ราย</li>
+            <li className={preview.settled_no_account ? "text-warning" : undefined}>ตัดแล้วแต่ไม่มีบัญชี {formatCount(preview.settled_no_account)} ราย</li>
+            <li>พักไว้ ไม่ลงรายการ {formatCount(preview.held?.total ?? 0)} ราย</li>
             <li>ข้อมูลสิทธิเปลี่ยนตาม HOSxP {formatCount(preview.coverage_updated)} ราย</li>
           </ul>
+          <p className="max-w-[75ch] text-muted">
+            หนี้ที่ตัดแล้ว แม้ตัดเฉพาะหนี้หลักหรือหนี้ย่อย ระบบคงบัญชี ข้อมูลสิทธิ ส่วนต่าง และการแยกหนี้เดิมทั้งราย ถ้าต้องแก้ ให้ถามการเงิน (คำถามข้อ 21) ห้ามขอปรับปรุงลูกหนี้เพื่อเปลี่ยนบัญชี
+            ส่วนหนี้ที่ปรับด้วยมือแต่ยังไม่ตัด ระบบคงแค่การแยกหนี้ย่อย บัญชีและข้อมูลสิทธิยังปรับตามกติกา ยกเว้นรายที่พักไว้ ซึ่งเปลี่ยนได้เฉพาะเมื่อพักเพราะ admit
+          </p>
+          {preview.settled_no_account > 0 && (
+            <p className="max-w-[75ch] text-warning">
+              ระบบไม่เติมบัญชีให้หนี้ที่ตัดแล้ว ให้ถามการเงิน (คำถามข้อ 21) ก่อนปิดงวด งวดที่มีรายการไม่มีบัญชีจะปิดไม่ได้
+            </p>
+          )}
           {moves.length > 0 && (
             <Table head={<><th className={TH}>บัญชีเดิม</th><th className={TH}>บัญชีใหม่</th><th className={`${TH} ${num}`}>จำนวนราย</th><th className={`${TH} ${num}`}>ค่ารักษา (บาท)</th></>}>
               {moves.map(({ row, n, amount }) => (
@@ -484,10 +517,11 @@ function Recompute({ reload }: { reload: () => void }) {
                 {pending ? "กำลังปรับสมุด…" : "ยืนยันปรับสมุดลูกหนี้"}
               </button>
             )}
-            <button type="button" onClick={() => setPreview(undefined)} disabled={pending} className={btn}>ปิด</button>
+            <button type="button" onClick={() => { setPreview(undefined); setHeld(null); }} disabled={pending} className={btn}>ปิด</button>
           </div>
         </div>
       )}
+      <HeldCases held={mergeHeld([{ found_at: "", held }])} />
     </Section>
   );
 }

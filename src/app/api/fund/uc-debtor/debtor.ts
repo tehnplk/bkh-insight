@@ -58,7 +58,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export const compensationOf = (rep: Pick<LatestRep, "net_nhso" | "net_affiliation">) =>
   round2(Number(rep.net_nhso ?? 0) + Number(rep.net_affiliation ?? 0));
 
-/** ใช้ทั้ง /api/fund/uc-debtor (HisDebtor เต็ม) และ /api/fund/uc-dashboard (แค่ key/date/debtor) */
+/** ใช้ทั้ง /api/fund/uc-debtor (HisDebtor เต็ม) และ /api/fund/schemes/dashboard (แค่ key/date/debtor) */
 export function mergeDebtors<D extends Pick<HisDebtor, "key" | "debtor">>(debtors: D[], reps: LatestRep[]): (D & DebtorMatch)[] {
   const byKey = new Map(reps.map((r) => [r.key, r]));
   return debtors.map((d): D & DebtorMatch => {

@@ -1,7 +1,20 @@
 // รัน: node --test src/app/api/fund/ar-capitation/capitation.test.mjs
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
-import { capBlock, fyStartOf, planCapitation, poolAvailable } from "./capitation.ts";
+
+// capitation.ts import ../../../../lib/thai-date แบบไม่มีนามสกุล (ตามที่ Next/TS ต้องการ) จึงเติม .ts ให้
+registerHooks({
+  resolve(spec, ctx, next) {
+    try {
+      return next(spec, ctx);
+    } catch (e) {
+      if (spec.startsWith(".")) return next(`${spec}.ts`, ctx);
+      throw e;
+    }
+  },
+});
+const { capBlock, fyStartOf, planCapitation, poolAvailable } = await import("./capitation.ts");
 
 const debt = (ref, ref_date, balance, o = {}) => ({
   ref, vn: `v${ref}`, an: null, patient_type: "OP", ref_date, pttype: "89", hipdata_code: "UCS", hospmain: "10709", hospmain_chwpart: "65",
@@ -56,12 +69,30 @@ test("ปีงบและ pool คงเหลือ", () => {
 });
 
 test("capBlock: มีเงินโอนรอออกใบเสร็จ = ยืนยันไม่ได้ (ก่อนเหตุอื่นของบัญชี) ; ไม่มีเหตุ = null", () => {
-  const ok = { ended: true, month: "2026-10", through: "2026-09", code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020104.229", pending_n: 0, entries: 5 };
+  const ok = { ended: true, month: "2026-10", through: "2026-09", code: "1102050101.201", clear_code: "4301020105.214", clear_short_code: "4301020104.229", pending_n: 0, unknown_n: 0, entries: 5 };
   assert.equal(capBlock(ok), null);
   assert.match(capBlock({ ...ok, pending_n: 3 }), /4301020105\.214 รอออกใบเสร็จ 3 รายการ/);
+  assert.equal(capBlock({ ...ok, unknown_n: 2 }), "บัญชีของรายการยังไม่แน่ชัด 2 รายการ อาจเข้า 4301020105.214 ให้ผู้ดูแลจับคู่กองทุนแล้วตรวจอีกครั้ง");
+  assert.match(capBlock({ ...ok, pending_n: 3, unknown_n: 1 }), /รอออกใบเสร็จ 3 รายการ .* · บัญชีของรายการยังไม่แน่ชัด 1 รายการ/);
   assert.match(capBlock({ ...ok, pending_n: 1, clear_short_code: null, entries: 0 }), /รอออกใบเสร็จ/);
   assert.equal(capBlock({ ...ok, ended: false, pending_n: 1 }), "ยืนยันได้เมื่อจบเดือนแล้ว");
-  assert.match(capBlock({ ...ok, through: "2026-10", pending_n: 1 }), /ปิดแล้ว/);
+  assert.equal(capBlock({ ...ok, through: "2026-10", pending_n: 1 }), "งวดถึงเดือน ต.ค. 2569 ปิดแล้ว ตัดหนี้ของเดือนที่ปิดไม่ได้");
   assert.match(capBlock({ ...ok, clear_short_code: null }), /ยังไม่กำหนดบัญชีส่วนต่าง/);
   assert.equal(capBlock({ ...ok, entries: 0 }), "ไม่มีหนี้คงเหลือที่ต้องตัด");
+});
+
+test("OP ANYWHERE: ระบุจากเลขที่เอกสารของแถว SMT UC เท่านั้น ; แผนไม่ลงส่วนต่างเมื่อ short = false", async () => {
+  const { isAnywhere, anywhereSql } = await import("./capitation.ts");
+  const key = "UC|25691014|3384|OP ANYWHERE ในจังหวัด ปี 69|69010101|4301020105.214";
+  assert.equal(isAnywhere({ smt_key: key, ref_doc_no: "OP ANYWHERE ในจังหวัด ปี 69" }), true);
+  assert.equal(isAnywhere({ smt_key: key, ref_doc_no: "op anywhere" }), true);
+  assert.equal(isAnywhere({ smt_key: key.replace("UC|", "LGO|"), ref_doc_no: "OP ANYWHERE" }), false);
+  assert.equal(isAnywhere({ smt_key: null, ref_doc_no: "OP ANYWHERE" }), false); // เพิ่มเอง
+  assert.equal(isAnywhere({ smt_key: key, ref_doc_no: "OP REFER6909" }), false);
+  assert.equal(isAnywhere({ smt_key: key, ref_doc_no: null }), false);
+  assert.equal(anywhereSql("t"), "COALESCE(t.smt_key LIKE 'UC|%' AND upper(t.ref_doc_no) LIKE '%OP ANYWHERE%', false)");
+  const p = planCapitation([debt("1", "2026-10-01", "100", { account_code: "1102050101.203" }), debt("2", "2026-10-02", "50")], "120", FROM, END, false, "เงิน OP ANYWHERE");
+  assert.deepEqual(p.rows.map((r) => [r.ref, r.account_code, r.settle, r.diff]), [["1", "1102050101.203", 100, 0], ["2", "1102050101.201", 20, 0]]);
+  assert.deepEqual(p.entries.map((e) => [e.kind, e.amount, e.note]), [["settle", "-100.00", "ตัดด้วยเงิน OP ANYWHERE"], ["settle", "-20.00", "ตัดด้วยเงิน OP ANYWHERE"]]);
+  assert.equal(capBlock({ ended: true, month: "2026-10", through: null, code: "ANYWHERE", clear_code: "x", clear_short_code: "y", pending_n: 0, unknown_n: 0, entries: 0, debts: 2 }), "ไม่มีเงินเหลือให้ตัด");
 });
