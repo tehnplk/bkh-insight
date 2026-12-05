@@ -16,6 +16,8 @@ const MOPH_TYPES = new Set(["5", "7"]);
 export const MAX_BATCH_DAYS = 31;
 export const DAILY_OPD_DAYS = 14;
 export const DAILY_IPD_DAYS = 120;
+/** รายวันอ่านซ้ำ (ตาม VN) visit ที่ REP จ่ายกองทุน CR_SPLIT.rep และรับบริการก่อนช่วง OPD ไม่เกินกี่วัน: REP มาถึง 2–22 วันหลังรับบริการ เลยช่วง 14 วัน */
+export const DAILY_REP_DAYS = 45;
 
 export type PatientType = "OP" | "IP";
 export type Source = "rcpt_debt" | "ipt";
@@ -102,10 +104,13 @@ export type HisIpd = {
 };
 
 /**
- * UC OP ใน CUP (.201) แบบโปรแกรม Claim: ยอด HC + INST ของ visit (กองทุนย่อยที่ account_op = .216) แยกเป็นหนี้ ref "<debt_id>:CR" บัญชี .216
+ * UC OP ใน CUP (.201) แบบโปรแกรม Claim: ยอด CR ของ visit (กองทุนย่อยที่ account_op = .216: HC_DRUG/INST จาก HOSxP + rep จาก REP) แยกเป็นหนี้ ref "<debt_id>:CR" บัญชี .216
  * source/vn/ref_date เดียวกับหนี้หลัก แล้วลด .201 เท่ากัน ยอดรวมต่อ visit จึงเท่ายอด HOSxP ; CR ตัดด้วย STM ส่วน .201 ตัดด้วยเหมาจ่าย
+ * rep = กติกาที่ยอดมาจาก REP ล่าสุด ไม่ใช่รายการใน HOSxP (repOnlyCents): AE/AE_DRUG แยกตอนตั้งหนี้ไม่ได้ จึงย้ายหลังนำเข้า REP (การเงิน 4 ธ.ค. 2569 ข้อ 4 แบบ ก.)
  */
-export const CR_SPLIT = { from: "1102050101.201", to: "1102050101.216", parts: [{ suffix: ":CR", note: "แยก HC/INST ไปบัญชี CR" }] };
+export const CR_SPLIT = {
+  from: "1102050101.201", to: "1102050101.216", rep: ["AE", "AE_DRUG"], parts: [{ suffix: ":CR", note: "แยก HC_DRUG/INST/AE ไปบัญชี CR" }],
+};
 /**
  * UC IP (.202): หนึ่งกองทุนย่อย (code ของ ar_fund_rule) = หนึ่งหนี้ ref "<an><suffix>" บัญชี .217 ; ยอดเกินหนี้ = ให้ตามลำดับใน parts
  * - ค่าพาหนะส่งต่อ (CARREF = รายการรหัสเบิก S18xx): ผู้ใช้เลือก 27 พ.ย. 2569 ตามที่ สปสช. จ่ายจริง (STM AE)
@@ -831,6 +836,8 @@ export function dailyWindows(today: string, lastDaily: string | null) {
     opd: { from: maxDate(addDays(today, 1 - DAILY_OPD_DAYS), LEDGER_START), to: today },
     cancel: { from: lastDaily ? maxDate(addDays(lastDaily, -1), LEDGER_START) : LEDGER_START, to: today },
     ipd: { from: maxDate(addDays(today, 1 - DAILY_IPD_DAYS), LEDGER_START), to: today },
+    /** วันรับบริการ from ถึงก่อน before (ไม่รวม) ของ REP ที่อ่านซ้ำตาม VN */
+    rep: { from: maxDate(addDays(today, 1 - DAILY_REP_DAYS), LEDGER_START), before: maxDate(addDays(today, 1 - DAILY_OPD_DAYS), LEDGER_START) },
   };
 }
 

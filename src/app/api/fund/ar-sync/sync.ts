@@ -2,8 +2,9 @@ import "server-only";
 import { hisQuery, insightExclusive, insightQuery, insightTransaction, InsightBusyError, InsightJobError, type InsightTx } from "@/lib/db";
 import { todayIso } from "@/lib/thai-date";
 import { inList, loadLookups } from "@/app/api/fund/_lib/fund";
-import { loadSubfunds } from "@/app/api/fund/_lib/subfund";
-import { byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
+import { latestRep, loadSubfunds } from "@/app/api/fund/_lib/subfund";
+import { repOnlyCents, repSubFundOk } from "@/app/api/admin/ar-funds/rules";
+import { REP_SQL, byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
 import { heldItems } from "../ar-cases/cases";
 import { registerCases } from "../ar-cases/sql";
 import {
@@ -184,11 +185,12 @@ async function insert(tx: InsightTx, entries: Entry[], syncId: string | null, co
 
 const bump = (c: SyncCounts, k: string, n = 1) => (c[k] = (c[k] ?? 0) + n);
 
-// visit ที่ admit แล้ว (ovst PK vn) ทีละ 1,000: loadCr ตัด HC/INST และ recomputeLedger กลับรายการหนี้ OPD
+// visit ที่ admit แล้ว (ovst PK vn) ทีละ 1,000: loadCr ตัด CR และ recomputeLedger กลับรายการหนี้ OPD
 const ADMITTED_SQL = (n: number) => `SELECT vn FROM ovst WHERE ${inList("vn", n)} AND an IS NOT NULL`;
 
 /**
- * ยอด HC + INST (สตางค์) ต่อ vn ของผู้ป่วยนอก = กองทุนย่อยที่ account_op เป็นบัญชี CR (กติกาเดียวกับ /admin/ar-funds ผ่าน loadSubfunds)
+ * ยอด CR (สตางค์) ต่อ vn ของผู้ป่วยนอก = กองทุนย่อยที่ account_op เป็นบัญชี CR: HC_DRUG/INST จากรายการ HOSxP (กติกาเดียวกับ /admin/ar-funds ผ่าน loadSubfunds)
+ *   + กติกาใน CR_SPLIT.rep จาก REP ล่าสุดของ vn (repOnlyCents ; ยังไม่มี REP = 0 จนกว่าจะนำเข้า แล้วรายวันอ่านซ้ำตาม lateRepVns)
  * อ่านตาม VN เสมอ (ไม่ส่ง range: loadSubfunds อ่าน opitemrece/ovstdiag ทีละ 1,000 VN ด้วย ix_vn) เพราะรายการ paidst 02 และ ovstdiag
  *   บางแถวลงวันต่างจาก visit (พบ −4 ถึง +316 วัน) การอ่านตามช่วงวันจึงไม่เห็น และรายวัน ย้อนหลัง รายราย recompute ได้ CR ไม่เท่ากัน
  * CR ที่เปลี่ยนหลังใบพ้นช่วงรายวัน 14 วันยังต้องดึงย้อนหลังหรือรายรายเหมือนเดิม
@@ -198,12 +200,33 @@ async function loadCr(vns: (string | null)[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const keys = [...new Set(vns.filter((vn) => vn !== null))];
   if (!keys.length) return out;
-  const codes = (await loadFundRules()).filter((r) => r.account_op === CR_SPLIT.to).map((r) => r.code);
-  if (!codes.length) return out;
-  for (const [vn, funds] of await loadSubfunds("OP", keys, await loadLookups(), { codes }))
-    out.set(vn, funds.reduce((sum, f) => sum + toCents(f.amount), 0));
+  const cr = (await loadFundRules()).filter((r) => r.account_op === CR_SPLIT.to);
+  const fromRep = cr.filter((r) => CR_SPLIT.rep.includes(r.code));
+  const codes = cr.filter((r) => !CR_SPLIT.rep.includes(r.code)).map((r) => r.code);
+  if (codes.length)
+    for (const [vn, funds] of await loadSubfunds("OP", keys, await loadLookups(), { codes }))
+      out.set(vn, funds.reduce((sum, f) => sum + toCents(f.amount), 0));
+  if (fromRep.length)
+    for (const [vn, rep] of await latestRep("OP", keys)) {
+      const n = fromRep.reduce((sum, r) => sum + repOnlyCents(r, cr, rep.fund_amounts, rep.sub_fund), 0);
+      if (n) out.set(vn, (out.get(vn) ?? 0) + n);
+    }
   for (const r of await byChunks<{ vn: string }>([...out.keys()], ADMITTED_SQL)) out.delete(r.vn);
   return out;
+}
+
+/**
+ * VN ที่ REP ล่าสุด (UCS) จ่ายกองทุนใน CR_SPLIT.rep และรับบริการในช่วง rep ของ dailyWindows (ก่อนช่วง OPD ของรายวัน): รายวันอ่านทุกใบของ VN เหล่านี้ซ้ำ
+ * เพราะ REP มาหลังใบพ้นช่วง 14 วัน ; อ่านตาม VN ไม่ขยายช่วงใบ ; REP_SQL เดียวกับ /admin/ar-funds
+ * shortcut: REP ที่มาช้ากว่า DAILY_REP_DAYS หรือ REP ใหม่ที่ไม่จ่ายแล้ว (CR ต้องลด) รายวันไม่เห็น ต้องดึงย้อนหลังหรือรายราย (ทำก่อนตัดเหมาจ่ายและตัดหนี้อยู่แล้ว)
+ */
+async function lateRepVns(q: InsightTx, w: { from: string; before: string }): Promise<string[]> {
+  if (w.from >= w.before) return [];
+  const rules = (await loadFundRules()).filter((r) => r.account_op === CR_SPLIT.to && CR_SPLIT.rep.includes(r.code));
+  const keys = [...new Set(rules.flatMap((r) => r.rep_keys))];
+  if (!keys.length) return [];
+  const rows = await q<{ vn: string; key: string; sub_fund: string[] | null }>(REP_SQL, [w.from, w.before, keys]);
+  return [...new Set(rows.filter((x) => rules.some((r) => r.rep_keys.includes(x.key) && repSubFundOk(r.rep_sub_funds, x.sub_fund))).map((x) => x.vn))];
 }
 
 /** ยอด (สตางค์) ต่อ ref ย่อยของ AN ("<an>:CR" ค่าพาหนะส่งต่อ, "<an>:LENS" เลนส์) = กองทุนย่อยใน IP_CR_SPLIT.parts ของ loadSubfunds (opitemrece ตาม AN ด้วย ix_an) ; อ่าน his ก่อนถือ lock ; error = ทั้งรอบล้ม */
@@ -309,12 +332,12 @@ async function postOpd(tx: InsightTx, p: OpdPlan, rules: AccountRules, today: st
 
 /**
  * ใบในช่วง debt_date + ทุกใบของ VN ที่ต้องแบ่ง CR เพราะ CR เป็นยอดของทั้ง visit: VN ในช่วงที่ HOSxP มี CR หรือสมุดมีหนี้ :CR (CR อาจลดเป็น 0)
- * และ VN นอกช่วงที่ใบซึ่งถือ CR กำลังถูกยกเลิกแต่ยังมีใบอื่น (กรณีเดียวที่อ่าน opitemrece เพิ่ม ตาม VN เหมือน loadCr ทุกครั้ง) ; VN ที่ admit ไม่อ่านเพิ่ม
+ * และ VN นอกช่วงที่ใบซึ่งถือ CR กำลังถูกยกเลิกแต่ยังมีใบอื่น หรือที่ REP เพิ่งจ่ายกองทุน CR (late จาก lateRepVns) ซึ่งอ่าน opitemrece เพิ่มตาม VN เหมือน loadCr ทุกครั้ง ; VN ที่ admit ไม่อ่านเพิ่ม
  * ใบนอกช่วงใช้กติกาเดียวกับใบในช่วงและรายราย (วันตั้งหนี้ = วันรับบริการ ไม่ใช่เดือนที่รัน) แต่การแยกหลัก/CR ขึ้นกับลำดับรอบได้ตามเงื่อนไขใน allowedSplit เท่านั้น
  * shortcut: VN เดิมของใบที่ย้ายออกซึ่ง HOSxP ไม่มีใบเหลือ ไม่อ่าน opitemrece เพิ่ม CR ที่คืนจากใบยกเลิกจึงขาดจน recompute (ไม่เกิน HOSxP แล้วนิ่ง)
  *   ใบที่ย้ายห้ามตัดหนี้ทั้งสอง VN อยู่แล้ว ; แก้เมื่อต้องปล่อยให้ตัดใบที่ย้ายได้
  */
-async function syncOpd({ db, syncId, today, counts, held }: Job, w: { from: string; to: string }, rules: AccountRules, cancels: HisCancel[]) {
+async function syncOpd({ db, syncId, today, counts, held }: Job, w: { from: string; to: string }, rules: AccountRules, cancels: HisCancel[], late: string[] = []) {
   const ranged = await hisQuery<HisDebt>(OPD_DEBT_SQL(BY_RANGE.opd), [w.from, w.to]);
   bump(counts, "opd_rows", ranged.length);
   const cr = await loadCr(ranged.map((d) => d.vn));
@@ -322,7 +345,8 @@ async function syncOpd({ db, syncId, today, counts, held }: Job, w: { from: stri
   const admitted = new Set(ranged.flatMap((d) => (d.an ? [d.vn] : [])));
   const inLedger = await db.query<VnRef>(VN_REFS_SQL, [[...inRange]]);
   const shared = new Set([...[...cr].flatMap(([vn, n]) => (n > 0 ? [vn] : [])), ...inLedger.flatMap((r) => (isSubRef(r.ref) ? [r.vn] : []))].filter((vn) => !admitted.has(vn)));
-  const freed = new Set<string>();
+  const freed = new Set(late.filter((vn) => !inRange.has(vn)));
+  const repReads = freed.size;
   for (const s of (await loadStates(db.query, "rcpt_debt", cancels.map((c) => String(c.debt_id)))).values())
     if (isSubRef(s.ref) && s.vn && !s.cancelled && s.balance > 0 && !inRange.has(s.vn)) freed.add(s.vn);
   const known = [...inLedger, ...(freed.size ? await db.query<VnRef>(VN_REFS_SQL, [[...freed]]) : [])];
@@ -337,8 +361,8 @@ async function syncOpd({ db, syncId, today, counts, held }: Job, w: { from: stri
   const found: HeldMap = new Map();
   const { set, missing, changed, moved } = await db.locked((tx) => postOpd(tx, plan, rules, today, syncId, counts, found));
   addHeld(held, found);
-  // นับหลัง COMMIT จำนวนล้วน: ใบนอกช่วงที่อ่านเพิ่ม, ที่ตั้งใหม่, VN ที่อ่าน opitemrece เพิ่ม, ใบที่ HOSxP ไม่คืนแล้ว, VN ที่ข้ามเพราะสมุดเปลี่ยน, ใบที่อยู่คนละ VN กับสมุด
-  const extra = { opd_extra_rows: outside.size, opd_outside_set: set.filter((ref) => outside.has(ref)).length, opd_cr_reads: freedVns.length, opd_missing: missing, opd_changed: changed, opd_moved: moved };
+  // นับหลัง COMMIT จำนวนล้วน: ใบนอกช่วงที่อ่านเพิ่ม, ที่ตั้งใหม่, VN ที่อ่าน opitemrece เพิ่ม, VN นอกช่วงที่ REP จ่าย AE (opd_rep_reads ก่อนตัดราย admit/ไม่มีใบ), ใบที่ HOSxP ไม่คืนแล้ว, VN ที่ข้ามเพราะสมุดเปลี่ยน, ใบที่อยู่คนละ VN กับสมุด
+  const extra = { opd_extra_rows: outside.size, opd_outside_set: set.filter((ref) => outside.has(ref)).length, opd_cr_reads: freedVns.length, opd_rep_reads: repReads, opd_missing: missing, opd_changed: changed, opd_moved: moved };
   for (const [k, n] of Object.entries(extra)) if (n) bump(counts, k, n);
 }
 
@@ -405,7 +429,7 @@ export async function runSync(
   const m = input.mode === "backfill" ? monthRange(input.month, today) : null;
   if (input.mode === "backfill" && !m) throw new RangeError("month ต้องเป็น YYYY-MM ตั้งแต่ 2025-10 ถึงเดือนปัจจุบัน");
   return queued(async (db) => {
-    let windows;
+    let windows: Omit<ReturnType<typeof dailyWindows>, "rep"> & { rep?: { from: string; before: string } };
     if (m) windows = { opd: m, cancel: m, ipd: m };
     else {
       const [last] = await db.query<{ day: string | null }>(
@@ -435,7 +459,7 @@ export async function runSync(
       await step("ผู้ป่วยนอก", async () => {
         const cancels = await readCancels(job, windows.cancel);
         // ตั้งก่อนยกเลิก ให้หนี้ที่ตั้งและยกเลิกในรอบเดียวกันลดได้ทันที ; คนละ transaction ล้มระหว่างสองขั้นดู failedRunRule
-        await syncOpd(job, windows.opd, rules, cancels.flat());
+        await syncOpd(job, windows.opd, rules, cancels.flat(), windows.rep ? await lateRepVns(db.query, windows.rep) : []);
         await syncCancels(job, cancels);
       });
       await step("ผู้ป่วยใน", () => syncIpd(job, windows.ipd, rules));

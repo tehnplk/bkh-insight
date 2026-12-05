@@ -162,7 +162,9 @@ test("date windows: ≤31-day chunks, daily windows clamp to ledger start, month
     opd: { from: "2026-10-27", to: "2026-11-09" },
     cancel: { from: "2026-10-31", to: "2026-11-09" },
     ipd: { from: "2026-07-13", to: "2026-11-09" },
+    rep: { from: "2026-09-26", before: "2026-10-27" },
   });
+  assert.deepEqual(dailyWindows("2025-10-05", null).rep, { from: "2025-10-01", before: "2025-10-01" }); // ว่าง lateRepVns ไม่อ่าน
   assert.deepEqual(dailyWindows("2025-10-05", null).ipd, { from: "2025-10-01", to: "2025-10-05" });
   assert.deepEqual(monthRange("2026-02", "2026-11-09"), { from: "2026-02-01", to: "2026-02-28" });
   assert.deepEqual(monthRange("2026-11", "2026-11-09"), { from: "2026-11-01", to: "2026-11-09" });

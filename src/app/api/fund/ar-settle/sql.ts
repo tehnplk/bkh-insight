@@ -15,7 +15,7 @@ export const FILE_SQL = `SELECT id::text AS id, scheme, patient_type, doc_no, pe
   transfer_date::text AS transfer_date, net_total, deduction
 FROM stm_file WHERE id = $1`;
 // S2 บรรทัด STM ของไฟล์ ($1 = stm_file_id): vn/an จาก stm_row หรือ rep_row ของ scheme เดียวกัน (tran_id ชนข้าม scheme ได้, OFC ไม่มี tran_id)
-//   cr_paid = ส่วนที่ให้หนี้ CR ก่อน: UC IP ค่าพาหนะส่งต่อ (กองทุน AE) ให้ .217 ; UC OP HC + HC_DRUG + INST (กติกา account_op .216 ที่ ar-sync แยกเป็น "<debt_id>:CR")
+//   cr_paid = ส่วนที่ให้หนี้ CR ก่อน: UC IP ค่าพาหนะส่งต่อ (กองทุน AE) ให้ .217 ; UC OP HC + HC_DRUG + INST + AE + AE_DRUG (กติกา account_op .216 ที่ ar-sync แยกเป็น "<debt_id>:CR" ; AE/AE_DRUG แยกตาม REP)
 //   section ถึง inst_rep ใช้ตัด UC ผู้ป่วยในทีละใบเสร็จ (cutPlan) ; done_keys = กองทุนที่ตัดแล้ว ("" = แถวแบบเดิมที่ตัดทั้งบรรทัด)
 //   settled = ยอดที่ตัดด้วยบรรทัดนี้ไปแล้ว (แยกบรรทัด UC OP ที่ตัดรวม PP ไปก่อน)
 export const LINES_SQL = `SELECT r.id::text AS id, f.patient_type, r.rep_no, r.tran_id, r.hn,
@@ -23,7 +23,7 @@ export const LINES_SQL = `SELECT r.id::text AS id, f.patient_type, r.rep_no, r.t
   r.paid_total, EXISTS (SELECT 1 FROM ar_ledger l WHERE l.stm_row_id = r.id) AS done,
   CASE WHEN f.scheme = 'UCS' AND f.patient_type = 'IP' THEN (r.fund_amounts->>'AE')::numeric
     WHEN f.scheme = 'UCS' AND f.patient_type = 'OP' THEN COALESCE((r.fund_amounts->>'HC')::numeric, 0) + COALESCE((r.fund_amounts->>'HC_DRUG')::numeric, 0)
-      + COALESCE((r.fund_amounts->>'INST')::numeric, 0) END AS cr_paid,
+      + COALESCE((r.fund_amounts->>'INST')::numeric, 0) + COALESCE((r.fund_amounts->>'AE')::numeric, 0) + COALESCE((r.fund_amounts->>'AE_DRUG')::numeric, 0) END AS cr_paid,
   r.section, r.fund_amounts,
   ARRAY(SELECT DISTINCT COALESCE(l.settle_key, '') FROM ar_ledger l WHERE l.stm_row_id = r.id AND l.kind = 'settle') AS done_keys,
   (SELECT -SUM(l.amount) FROM ar_ledger l WHERE l.stm_row_id = r.id AND l.kind = 'settle') AS settled,

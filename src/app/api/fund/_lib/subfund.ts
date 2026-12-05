@@ -25,6 +25,14 @@ const DIAG_SQL = {
 
 const uniq = <T,>(xs: T[]) => [...new Set(xs)];
 
+export type LatestRep = { fund_amounts: Record<string, unknown> | null; sub_fund: string[] | null };
+/** REP ล่าสุดต่อ key (OP = VN, IP = AN) ; ไม่มี REP = ไม่มีใน map */
+export async function latestRep(side: SubFundSide, keys: string[]): Promise<Map<string, LatestRep>> {
+  if (!keys.length) return new Map();
+  const rows = await insightQuery<LatestRep & { k: string }>(REP_FUNDS_SQL[side], [keys]);
+  return new Map(rows.map((r) => [r.k, r]));
+}
+
 /**
  * กองทุนย่อยต่อ key (OP = VN, IP = AN) จากกติกาที่ตั้งเงื่อนไขแล้ว (ruleReady) และใช้กับฝั่งนี้ (ruleSide) ; ไม่เข้าเกณฑ์ = ไม่มีใน map
  * range: ช่วงวันรับบริการของ OP ทุก key ต้องอยู่ในช่วงนี้ เมื่อ key เกิน CHUNK อ่าน opitemrece ตามวันครั้งเดียวแทนหลายชุด
@@ -84,8 +92,7 @@ export async function loadSubfunds(
 
   const funds = classifyVisits(rules, items, diags, totals);
   if (!funds.size) return funds;
-  const reps = await insightQuery<{ k: string; fund_amounts: Record<string, unknown> | null; sub_fund: string[] | null }>(REP_FUNDS_SQL[side], [[...funds.keys()]]);
-  const repOf = new Map(reps.map((r) => [r.k, r]));
+  const repOf = await latestRep(side, [...funds.keys()]);
   const ruleOf = new Map(rules.map((r) => [r.code, r]));
   const all = [...funds.values()].flat();
   for (const [k, list] of funds)

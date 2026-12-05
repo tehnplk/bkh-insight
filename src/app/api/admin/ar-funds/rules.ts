@@ -358,6 +358,22 @@ export function repPay(
   return { rep: c > 0 ? "paid" : "unpaid", rep_amount: c / 100 };
 }
 
+/**
+ * ยอด (สตางค์ ไม่ติดลบ) ที่ REP จ่ายกองทุนที่ไม่มีเงื่อนไขใน HOSxP (เช่น AE ของ ar-sync ที่ย้ายตาม REP) ด้วย repPay ของกติกา
+ * others = กติกาอื่นที่ย้ายยอดเข้าบัญชีเดียวกัน: key ที่กติกาอื่นนับจากแถวนี้ได้ด้วย (เช่น DRUG ที่มีทั้ง OPAE-DRUG และ HERB_FS) แยกยอดไม่ได้ จึงไม่นับ ไม่ย้ายซ้ำ
+ * MIXED_SUBS = sub_fund นอกกติกาที่ปนอยู่ใน key เดียวกัน (STM แยกไปคีย์อื่น) มีในแถว = ไม่นับ key นั้นเช่นกัน
+ */
+/** sub_fund ที่ REP รวมไว้ในคอลัมน์เดียวกับกองทุนอื่น (DRUG_DELIVERY: ส่งยาทางไปรษณีย์ 31 แถวปนกับ OPAE-DRUG ใน REP ปีงบ 2569) */
+export const MIXED_SUBS: Record<string, string[]> = { DRUG: ["DRUG_DELIVERY"] };
+export function repOnlyCents(
+  rule: Pick<FundRule, "code" | "rep_keys" | "rep_sub_funds">, others: Pick<FundRule, "code" | "rep_keys" | "rep_sub_funds">[],
+  amounts: Record<string, unknown> | null | undefined, subs: string[] | null,
+): number {
+  const keys = rule.rep_keys.filter((k) =>
+    !others.some((o) => o.code !== rule.code && o.rep_keys.includes(k) && repSubFundOk(o.rep_sub_funds, subs)) && !MIXED_SUBS[k]?.some((x) => subs?.includes(x)));
+  return Math.max(cents(repPay(keys, amounts, rule.rep_sub_funds, subs).rep_amount ?? 0), 0);
+}
+
 /** ค่าตัวกรองหัวคอลัมน์ "subfund": หนึ่งค่าต่อกองทุนของแถว "<รหัส>:<RepPay>" ไม่มีกองทุน = "" */
 export const subfundFilterValues = (keys: string[], funds: Map<string, SubFund[]>) =>
   keys.flatMap((k) => {

@@ -22,6 +22,7 @@ const STUBS = {
   "../_lib/fund": stub(`export const badRequest = (error) => Response.json({ error }, { status: 400 }), unauthorized = () => Response.json({}, { status: 401 });
     export const isAuthed = async () => !!globalThis.fake.session, round2 = Number;`),
   "@/app/api/fund/ar-sync/sync": new URL("./sync.ts", import.meta.url).href,
+  "@/app/api/admin/ar-funds/rules": new URL("../../admin/ar-funds/rules.ts", import.meta.url).href,
   "@/lib/ar-case-access": new URL("../../../../lib/ar-case-access.ts", import.meta.url).href,
   "@/app/api/fund/_lib/fund": stub('export const inList = (e, n) => `${e} IN (${Array(n).fill("?")})`; export const loadLookups = async () => ({});'),
   // เหมือน loadSubfunds จริง: OP ที่ส่ง range และเกิน 1,000 key อ่านตามวัน จึงไม่เห็นรายการที่ลงวันนอกช่วง (fake.late)
@@ -32,14 +33,14 @@ const STUBS = {
       const funds = [...(globalThis.fake.funds[an] ?? []), ...(byDate ? [] : globalThis.fake.late?.[an] ?? [])];
       return globalThis.fake.funds[an] || funds.length ? [[an, funds]] : [];
     }));
-  };`),
+  }, latestRep = async (side, keys) => new Map(keys.flatMap((k) => (globalThis.fake.rep?.[k] ? [[k, globalThis.fake.rep[k]]] : [])));`),
   // byChunks: visit ที่ admit (ADMITTED_SQL) จาก fake.admitted ; SQL อื่น (ค้างชำระ) ส่งเข้า his จำลองทีละ 1,000 เหมือนตัวจริง
   "@/app/api/admin/ar-funds/sql": stub(`export const byChunks = async (vns, sql, tail = []) => {
     if (sql(1).includes("FROM ovst WHERE")) return (globalThis.fake.admitted ?? []).filter((vn) => vns.includes(vn)).map((vn) => ({ vn }));
     const out = [];
     for (let i = 0; i < vns.length; i += 1000) out.push(...(await globalThis.fake.his(sql(vns.slice(i, i + 1000).length), [...vns.slice(i, i + 1000), ...tail])));
     return out;
-  }, loadFundRules = async () => globalThis.fake.fundRules ?? [];`),
+  }, loadFundRules = async () => globalThis.fake.fundRules ?? [], REP_SQL = "REP_SQL";`),
 };
 registerHooks({
   resolve(spec, ctx, next) {
@@ -177,6 +178,7 @@ beforeEach(() => {
         return db.ledger.filter((l) => l.source === "arrears" && hit.has(l.ref));
       }
       if (sql === HELD_RUNS_SQL) return db.heldRuns ?? [];
+      if (sql === "REP_SQL") return (db.repSql ??= []).push(params) && (fake.repRows ?? []);
       if (sql === CANCEL_TOUCHED_SQL && db.cancelTouchedError) throw new Error("invalid input syntax for type integer");
       if (sql === CANCEL_TOUCHED_SQL) return [{ n: db.logs.reduce((n, l) => n + (l.stored?.opd_cancel_touched ?? 0), 0), found_at: null }];
       if (sql.startsWith("UPDATE ar_ledger l SET")) {
@@ -1374,6 +1376,64 @@ test("C1 แถวผิดเดิม 300/300: sync รอบถัดไป�
     assert.deepEqual(crs(1, 2), [300, 300]);
     assert.ok(out && (first === "apply" ? both.settled_skipped : both.counts.opd_split_kept) >= 1);
     assert.deepEqual(await added(async () => { await onDay("2026-12-04"); await month("2026-11"); await apply(); }), []);
+  }
+});
+
+// AE/AE_DRUG ย้ายตาม REP ล่าสุด (CR_SPLIT.rep): REP มาหลังใบพ้นช่วงรายวัน 14 วัน รายวันอ่าน VN ซ้ำจาก REP_SQL ; ตัดเหมาจ่ายแล้วไม่ย้าย (opd_split_kept)
+const OPAE = "อุบัติเหตุฉุกเฉิน (AE) / OPAE (1.1*4*5)";
+const AE_RULES = [
+  { account_op: CR_OP, code: "HC_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["HERB_FS"] },
+  { account_op: CR_OP, code: "AE", rep_keys: [OPAE], rep_sub_funds: [] },
+  { account_op: CR_OP, code: "AE_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["OPAE-DRUG"] },
+];
+test("AE จาก REP: รายวันที่ใบพ้นช่วงแล้วย้าย 450 ไป :CR ครั้งเดียว ทุกทางนิ่ง ; REP ไม่จ่ายแล้วดึงย้อนหลังคืน .201 ; ตัดเหมาจ่ายแล้วคงไว้และนับ", async () => {
+  const start = () => {
+    opStart([slip(1, "2026-11-20", 1000)], {});
+    fake.fundRules = AE_RULES;
+    fake.rep = {};
+    fake.repRows = [];
+    db.repSql = [];
+  };
+  const repArrives = () => {
+    fake.rep[V1] = { fund_amounts: { [OPAE]: 400, DRUG: 50 }, sub_fund: ["OPAE", "OPAE-DRUG"] };
+    fake.repRows = [{ vn: V1, key: OPAE, sub_fund: ["OPAE", "OPAE-DRUG"] }];
+  };
+  try {
+    start();
+    await onDay("2026-11-21");
+    assert.deepEqual([crs(1), hosxp(1)], [[0], 1000]);
+    repArrives();
+    const log = await onDay("2026-12-10");
+    assert.deepEqual([crs(1), hosxp(1), log.counts.opd_rows ?? 0, log.counts.opd_rep_reads], [[450], 550, 0, 1]);
+    assert.deepEqual(db.repSql.at(-1), ["2026-10-27", "2026-11-27", [OPAE, "DRUG"]]);
+    assert.deepEqual(db.ledger.filter((l) => l.ref === "1:CR").map((l) => [l.kind, l.account_code, l.entry_date]), [["set", CR_OP, "2026-10-20"]]); // แยกครั้งแรกลงวันรับบริการ
+    assert.deepEqual(await added(async () => { await onDay("2026-12-11"); await apply(); await caseOf(V1); await month("2026-11"); }), []);
+    // REP ใหม่ไม่จ่าย AE: รายวันไม่เห็น (shortcut) ดึงย้อนหลังคืนยอด
+    fake.rep[V1] = { fund_amounts: {}, sub_fund: [] };
+    fake.repRows = [];
+    await onDay("2026-12-12");
+    assert.deepEqual(crs(1), [450]);
+    await month("2026-11");
+    assert.deepEqual([crs(1), hosxp(1)], [[0], 1000]);
+
+    // recompute อย่างเดียวได้ผลเดียวกับรายวัน
+    start();
+    await onDay("2026-11-21");
+    repArrives();
+    await apply();
+    assert.deepEqual(crs(1), [450]);
+    assert.deepEqual(await added(async () => { await onDay("2026-12-10"); await caseOf(V1); }), []);
+
+    // ตัดเหมาจ่ายก่อน REP มา: ไม่ย้าย นับ split_kept
+    start();
+    await onDay("2026-11-21");
+    db.ledger.push(onRef({ source: "capitation", kind: "settle", ref: "1", amount: "-1000.00" }));
+    repArrives();
+    const kept = await onDay("2026-12-10");
+    assert.deepEqual([crs(1), kept.counts.opd_split_kept], [[0], 1]);
+  } finally {
+    fake.rep = {};
+    fake.repRows = [];
   }
 });
 

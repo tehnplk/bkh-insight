@@ -1,7 +1,7 @@
 // รัน: node --test src/app/api/admin/ar-funds/rules.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repPay, ruleReady, ruleSide, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
+import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repOnlyCents, repPay, ruleReady, ruleSide, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
 
 const rule = (o) => ({
   code: "X", name: "x", match_mode: "items", hipdata_codes: ["UCS"], pttypes: [], incomes: [], icodes: [], icd10: [], icd_scope: "any", required_icodes: [], adp_types: [], exclude_icodes: [],
@@ -150,4 +150,21 @@ test("ADP type: expands to icodes minus exclusions, exclusions also drop income 
   assert.equal(expandAdpTypes([rule({ icodes: ["B"] })], adp)[0].icodes[0], "B");
   const byIncome = classifyVisits([rule({ incomes: ["02"], exclude_icodes: ["A"] })], items, new Map());
   assert.deepEqual([...byIncome.keys()], ["2"]);
+});
+
+test("repOnlyCents: AE/AE_DRUG ตาม REP ล่าสุด ; DRUG ที่กติกา CR อื่นนับได้ด้วย (HERB_FS) หรือมี DRUG_DELIVERY แยกไม่ได้ จึงไม่นับ ; ติดลบ/ไม่มี REP = 0", () => {
+  const OPAE = "อุบัติเหตุฉุกเฉิน (AE) / OPAE (1.1*4*5)";
+  const herb = rule({ code: "HC_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["HERB_FS"] });
+  const ae = rule({ code: "AE", rep_keys: [OPAE], rep_sub_funds: [] });
+  const aeDrug = rule({ code: "AE_DRUG", rep_keys: ["DRUG"], rep_sub_funds: ["OPAE-DRUG", "OPAE-DRUG_85"] });
+  const all = [herb, ae, aeDrug];
+  const amounts = { [OPAE]: 400.25, DRUG: 50.1, "ค่าใช้จ่ายสูง (HC) / OPHC": 99 };
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG"])), [40025, 5010]);
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG", "HERB_FS"])), [40025, 0]);
+  assert.equal(repOnlyCents(aeDrug, all, amounts, ["HERB_FS"]), 0); // DRUG ของสมุนไพรไม่ใช่ AE
+  assert.deepEqual([ae, aeDrug].map((r) => repOnlyCents(r, all, amounts, ["OPAE", "OPAE-DRUG", "DRUG_DELIVERY"])), [40025, 0]); // ค่าส่งยาปนใน DRUG
+  assert.equal(repOnlyCents(ae, all, { [OPAE]: -30 }, ["OPAE"]), 0);
+  assert.equal(repOnlyCents(ae, all, undefined, null), 0);
+  // กติกาอื่นที่อ่านคอลัมน์เดียวกันโดยไม่กรอง sub_fund = ปนทุกแถว ไม่นับ
+  assert.equal(repOnlyCents(aeDrug, [...all, rule({ code: "Y", rep_keys: ["DRUG"] })], amounts, ["OPAE-DRUG"]), 0);
 });
