@@ -1,5 +1,5 @@
 import { insightQuery } from "@/lib/db";
-import { repFilterValues, type RepCand, type RepInfo, type RepStatus } from "@/app/api/ipd/admissions/admissions";
+import { repFilterValues, type RawRep, type RepCand, type RepInfo } from "@/app/api/ipd/admissions/admissions";
 
 const REP_LABEL = { pass: "ผ่าน", c: "ติด C", deny: "Deny" } as const;
 /** ชื่อค่าของตัวกรองหัวคอลัมน์ REP ("" แสดงเป็น "(ว่าง)" ที่ DataGrid) */
@@ -27,10 +27,10 @@ WHERE r.patient_type = '${pt}' AND r.${col} = ANY($1::text[])
 ORDER BY r.${col}, r.tran_id::bigint DESC`;
 
 /**
- * ตัวกรองหัวคอลัมน์ "rep" ของ opd/ipd admissions: สถานะ REP อยู่ insight (JOIN กับ his ไม่ได้)
- * จึงดูสถานะของทุกแถวที่ผ่านตัวกรองอื่น (cands จาก his) แล้วจัดค่าในโค้ด ; sql = latestRepSql ของหน้า (คอลัมน์ key = keyCol)
+ * ตัวกรองหัวคอลัมน์ "rep" (สถานะ) และ "rep_no" (เลขที่ REP) ของ opd/ipd admissions: REP อยู่ insight (JOIN กับ his ไม่ได้)
+ * จึงดู REP ล่าสุดของทุกแถวที่ผ่านตัวกรองอื่น (cands จาก his) แล้วจัดค่าในโค้ด ; sql = latestRepSql ของหน้า (คอลัมน์ key = keyCol)
  */
 export async function loadRepFilterValues(cands: RepCand[], sql: string, keyCol: "vn" | "an", fundOf: (pttype: string | null) => string) {
-  const reps = cands.length ? await insightQuery<Record<"vn" | "an", string> & { status: RepStatus }>(sql, [cands.map((c) => c.k)]) : [];
-  return repFilterValues(cands, new Map(reps.map((r) => [r[keyCol], r.status])), fundOf);
+  const reps = cands.length ? await insightQuery<Record<"vn" | "an", string> & Pick<RawRep, "status" | "rep_no">>(sql, [cands.map((c) => c.k)]) : [];
+  return repFilterValues(cands, new Map(reps.map((r) => [r[keyCol], r])), fundOf);
 }
