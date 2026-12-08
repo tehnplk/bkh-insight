@@ -37,23 +37,31 @@ const fmt = (n: number) => n.toFixed(2);
  * C562 ไม่พบรหัสใน catalog ; C573 วันที่จ่ายยาก่อนวันที่มีผลแรกสุดของรหัสนั้น ;
  * C195 ราคาเบิกไม่เท่าราคาใน catalog ณ วันที่จ่าย (ฉบับที่ DATEEFFECTIVE ล่าสุดที่ไม่เกินวันที่จ่าย) ; C574 PRODUCTCAT ของฉบับนั้นไม่ใช่ 1–5
  */
-export function checkDru(rows: DruCheckRow[], versions: CatalogVersion[]): CheckFinding[] {
-  const byCode = new Map<string, CatalogVersion[]>();
+/** จัดกลุ่มฉบับตามรหัส เรียงเก่าไปใหม่: วันที่มีผล แล้ววันที่อนุมัติ แล้วแถวในไฟล์ (ตรงกับลำดับที่หน้าตั้งค่ารหัสมาตรฐานใช้เลือกฉบับล่าสุด) */
+export function groupVersions<T extends CatalogVersion>(versions: T[]): Map<string, T[]> {
+  const byCode = new Map<string, T[]>();
   for (const v of versions) {
     let list = byCode.get(v.code);
     if (!list) byCode.set(v.code, (list = []));
     list.push(v);
   }
-  // เก่าไปใหม่: วันที่มีผล แล้ววันที่อนุมัติ แล้วแถวในไฟล์ (ตรงกับลำดับที่หน้าตั้งค่ารหัสมาตรฐานใช้เลือกฉบับล่าสุด)
   const key = (v: CatalogVersion) => `${v.date_effective ?? ""}|${v.date_approved ?? ""}|${String(v.line_no).padStart(9, "0")}`;
   for (const list of byCode.values()) list.sort((a, b) => key(a).localeCompare(key(b)));
+  return byCode;
+}
 
+/** ฉบับที่มีผล ณ วันที่ (DATEEFFECTIVE ล่าสุดที่ไม่เกินวันนั้น) จากรายการที่เรียงด้วย groupVersions ; ไม่มี = จ่ายก่อนวันที่มีผล (C573) */
+export const versionAt = <T extends CatalogVersion>(sorted: T[], day: string): T | undefined =>
+  sorted.filter((v) => v.date_effective && v.date_effective.slice(0, 10) <= day).at(-1);
+
+export function checkDru(rows: DruCheckRow[], versions: CatalogVersion[]): CheckFinding[] {
+  const byCode = groupVersions(versions);
   const out: CheckFinding[] = [];
   rows.forEach((r, row) => {
     const list = byCode.get(r.icode);
     if (!list?.length) return void out.push({ row, codes: ["562"], found: `icode ${r.icode} ไม่มีใน Drug Catalog` });
     const day = r.date_serv?.slice(0, 10) ?? "";
-    const effective = list.filter((v) => v.date_effective && v.date_effective.slice(0, 10) <= day).at(-1);
+    const effective = versionAt(list, day);
     if (!effective) return void out.push({ row, codes: ["573"], found: `จ่าย ${day} ก่อน DATEEFFECTIVE ${list[0].date_effective?.slice(0, 10) ?? "–"}` });
     const codes: string[] = [];
     const notes: string[] = [];
