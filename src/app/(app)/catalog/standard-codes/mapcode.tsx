@@ -10,6 +10,7 @@ import type { CatalogFileInfo, DrugNhsoImportResult, DrugNhsoItem } from "@/app/
 import type { LabFdhItem } from "@/app/api/catalog/lab-fdh/parse";
 import { Money, Notice, btn, num, useUrlParams } from "@/app/(app)/fund/_components/ui";
 import { Segmented } from "@/app/(app)/quality/pending/segmented";
+import { DrugCompare } from "./drug-compare";
 import { LabCompare } from "./lab-compare";
 
 const TABS = [
@@ -148,7 +149,29 @@ function CatalogUpload({ endpoint, accept, fileLabel, buttonLabel, hint, itemNou
   );
 }
 
+const VIEWS = [
+  { value: "list", label: "รายการ" },
+  { value: "compare", label: "เทียบกับ HOSxP" },
+] as const;
+
 function DrugNhsoTab({ canImport }: { canImport: boolean }) {
+  const { view, set } = useUrlParams(["view", "q", "sort", "dir", "cf", "start", "end"] as const);
+  const current = view === "compare" ? "compare" : "list";
+  return (
+    <div className="flex flex-col gap-4">
+      {/* สองมุมมองเป็นคนละตาราง เปลี่ยนแล้วล้างคำค้น sort ตัวกรองคอลัมน์ และช่วงวันที่จ่ายยา */}
+      <Segmented
+        label="มุมมอง Drug catalog สปสช."
+        options={VIEWS}
+        value={current}
+        onChange={(v) => set({ view: v === "list" ? null : v, q: null, sort: null, dir: null, cf: null, start: null, end: null })}
+      />
+      {current === "compare" ? <DrugCompare /> : <DrugNhsoList canImport={canImport} />}
+    </div>
+  );
+}
+
+function DrugNhsoList({ canImport }: { canImport: boolean }) {
   const [gridKey, setGridKey] = useState(0);
   return (
     <div className="flex flex-col gap-4">
@@ -179,18 +202,13 @@ function DrugNhsoTab({ canImport }: { canImport: boolean }) {
   );
 }
 
-const LAB_VIEWS = [
-  { value: "list", label: "รายการ" },
-  { value: "compare", label: "เทียบกับ HOSxP" },
-] as const;
-
 function LabFdhTab({ canImport }: { canImport: boolean }) {
   const { view, set } = useUrlParams(["view", "q", "sort", "dir", "cf"] as const);
   const current = view === "compare" ? "compare" : "list";
   return (
     <div className="flex flex-col gap-4">
       {/* สองมุมมองเป็นคนละตาราง เปลี่ยนแล้วล้างคำค้น sort และตัวกรองคอลัมน์ */}
-      <Segmented label="มุมมอง Lab catalog FDH" options={LAB_VIEWS} value={current} onChange={(v) => set({ view: v === "list" ? null : v, q: null, sort: null, dir: null, cf: null })} />
+      <Segmented label="มุมมอง Lab catalog FDH" options={VIEWS} value={current} onChange={(v) => set({ view: v === "list" ? null : v, q: null, sort: null, dir: null, cf: null })} />
       {current === "compare" ? (
         <LabCompare />
       ) : (
