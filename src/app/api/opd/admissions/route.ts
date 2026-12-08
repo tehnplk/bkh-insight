@@ -134,9 +134,9 @@ function filterDefs(lk: Lookups, statusOf: Map<string, string>, appVns: string[]
     admit: { expr: ADMIT_SQL, labels: ADMIT_LABEL },
   };
 }
-// rep (สถานะ REP), srm_status (ผลตรวจสิทธิ srm_right_check) และ claim (สถานะเคลม) ใช้ข้อมูล insight ส่วน subfund (กองทุนย่อย) คำนวณในโค้ด
+// rep (สถานะ REP), rep_no (เลขที่ REP ล่าสุด), srm_status (ผลตรวจสิทธิ srm_right_check) และ claim (สถานะเคลม) ใช้ข้อมูล insight ส่วน subfund (กองทุนย่อย) คำนวณในโค้ด
 // จึงไม่อยู่ใน filterDefs: route จัดค่าในโค้ดแล้วกรองด้วย VN ที่ตรง
-const KEY_FILTERS = ["rep", "subfund", "srm_status", "claim"] as const;
+const KEY_FILTERS = ["rep", "rep_no", "subfund", "srm_status", "claim"] as const;
 const FILTERABLE = ["vn", "hn", "patient_name", "fund", "hospmain", "pttype_name", "codes", "vstdate", "vsttime", "dep_name", "pdx", "ovst_status", "rcpt_no", "admit", ...KEY_FILTERS] as const;
 type FilterKey = (typeof FILTERABLE)[number];
 
@@ -232,6 +232,7 @@ export async function GET(request: NextRequest) {
     const toFund = (pttype: string | null) => fundOf(lk, pttype);
     /** VN ที่สถานะ REP / กองทุนย่อย / ผลตรวจสิทธิ ตรงตัวกรองหัวคอลัมน์ rep / subfund / srm_status (null = ไม่กรอง) */
     let repVns: string[] | null = null;
+    let repNoVns: string[] | null = null;
     let subVns: string[] | null = null;
     let srmVns: string[] | null = null;
     let claimVns: string[] | null = null;
@@ -266,12 +267,12 @@ export async function GET(request: NextRequest) {
         parts.push(`NOT ${CLOSED_ANY_SQL(appVns.length)}`);
         args.push(...appVns);
       }
-      for (const [key, vns] of [["rep", repVns], ["subfund", subVns], ["srm_status", srmVns], ["claim", claimVns]] as const)
+      for (const [key, vns] of [["rep", repVns], ["rep_no", repNoVns], ["subfund", subVns], ["srm_status", srmVns], ["claim", claimVns]] as const)
         if (vns && except !== key) {
           parts.push(vns.length ? inList("o.vn", vns.length) : "1 = 0");
           args.push(...vns);
         }
-      const cfw = columnFilterWhere(defs, { ...filters, rep: undefined, subfund: undefined, srm_status: undefined, claim: undefined }, except);
+      const cfw = columnFilterWhere(defs, { ...filters, rep: undefined, rep_no: undefined, subfund: undefined, srm_status: undefined, claim: undefined }, except);
       return { sql: `WHERE ${[...parts, ...cfw.parts].join("\n  AND ")}`, params: [...args, ...cfw.params] };
     };
 
@@ -280,13 +281,23 @@ export async function GET(request: NextRequest) {
     // กองทุนย่อยเกิน 1,000 VN อ่าน opitemrece ตามช่วงวัน (ix_vstdate) ครั้งเดียว ~0.5 วินาที/31 วัน
     // ผลตรวจสิทธิ: cache ไม่เกิน 24 ชม. ต่อ HN (PK hn) เทียบกับสิทธิของแต่ละ visit ด้วย compareSrm สูตรเดียวกับคอลัมน์
     // ตัวที่เป็น facet ทำทีหลังสุด จึงได้ค่าตามตัวกรองตัวอื่นด้วย
+    /** REP ล่าสุดของทุก visit ที่ผ่านตัวกรองอื่นยกเว้น key */
+    const repVals = async (key: "rep" | "rep_no") => {
+      const w = whereFor(key);
+      return loadRepFilterValues(await hisQuery<RepCand>(`SELECT o.vn AS k, o.pttype ${FROM}\n${w.sql}`, w.params), REP_SQL, "vn", toFund);
+    };
     const keyFilters = {
       rep: async () => {
-        const w = whereFor("rep");
-        const vals = await loadRepFilterValues(await hisQuery<RepCand>(`SELECT o.vn AS k, o.pttype ${FROM}\n${w.sql}`, w.params), REP_SQL, "vn", toFund);
+        const vals = await repVals("rep");
         if (facet === "rep") return facetRows(vals, (r) => r.v, facetQ, (v) => REP_FILTER_LABEL[v] ?? v);
         const sel = new Set(filters.rep);
         repVns = vals.filter((r) => sel.has(r.v)).map((r) => r.k);
+      },
+      rep_no: async () => {
+        const vals = await repVals("rep_no");
+        if (facet === "rep_no") return facetRows(vals, (r) => r.no, facetQ);
+        const sel = new Set(filters.rep_no);
+        repNoVns = vals.filter((r) => sel.has(r.no)).map((r) => r.k);
       },
       subfund: async () => {
         const w = whereFor("subfund");

@@ -79,7 +79,7 @@ const REP_SQL = latestRepSql("an", "an", "IP");
 const REP_SENT_SQL = "SELECT COUNT(DISTINCT an)::int AS n FROM rep_row WHERE patient_type = 'IP' AND an = ANY($1::text[])";
 
 // ตัวกรองหัวคอลัมน์ (allowlist) ; RW/AdjRW/เงินเป็นตัวเลขต่อเนื่อง จึงไม่มีตัวกรอง
-// rep (สถานะ REP) อยู่ insight และ subfund (กองทุนย่อย) คำนวณในโค้ด จึงไม่อยู่ใน filterDefs: route จัดค่าในโค้ดแล้วกรองด้วย AN ที่ตรง
+// rep (สถานะ REP) / rep_no (เลขที่ REP ล่าสุด) อยู่ insight และ subfund (กองทุนย่อย) คำนวณในโค้ด จึงไม่อยู่ใน filterDefs: route จัดค่าในโค้ดแล้วกรองด้วย AN ที่ตรง
 const CODES_LABEL: Record<string, string> = {
   YY: "มี Authen และ Claim Code",
   YN: "มี Authen ไม่มี Claim Code",
@@ -110,12 +110,12 @@ function filterDefs(lk: Lookups): ColumnFilterDefs {
 }
 const FILTERABLE = [
   "an", "hn", "patient_name", "fund", "pttype_name", "codes", "regdate", "dchdate", "dchstts_name", "dch_reason", "ward_name",
-  "los_days", "days_since_dch", "ipt_summary_status_id", "pdx", "drg", "finance_lock", "rep", "subfund", "claim",
+  "los_days", "days_since_dch", "ipt_summary_status_id", "pdx", "drg", "finance_lock", "rep", "rep_no", "subfund", "claim",
 ] as const;
 type FilterKey = (typeof FILTERABLE)[number];
 /** ตัวกรองที่จัดค่าในโค้ดแล้วกรองด้วย AN ที่ตรง (ไม่อยู่ใน filterDefs) */
-const KEY_FILTERS = ["rep", "subfund", "claim"] as const;
-const KEY_LABEL = { rep: "สถานะ REP", subfund: "กองทุนย่อย", claim: "สถานะเคลม" } as const;
+const KEY_FILTERS = ["rep", "rep_no", "subfund", "claim"] as const;
+const KEY_LABEL = { rep: "สถานะ REP", rep_no: "เลขที่ REP", subfund: "กองทุนย่อย", claim: "สถานะเคลม" } as const;
 
 /** ผู้สมัครของสถานะเคลม: IP ปิดสิทธิแล้ว = ปิดสิทธิการเงิน (finance_lock) ; fdh_claim_status ไม่ใช้กับผู้ป่วยใน */
 type ClaimRaw = { k: string; pttype: string | null; dchdate: string | null; uc_money: number | string | null; finance_lock: string | null };
@@ -190,6 +190,7 @@ export async function GET(request: NextRequest) {
   const toFund = (pttype: string | null) => fundOf(lk, pttype);
   /** AN ที่สถานะ REP / กองทุนย่อย ตรงตัวกรองหัวคอลัมน์ rep / subfund (null = ไม่กรอง) */
   let repAns: string[] | null = null;
+  let repNoAns: string[] | null = null;
   let subAns: string[] | null = null;
   let claimAns: string[] | null = null;
   /** ค่าตัวกรอง claim ของทุก AN ที่ผ่านตัวกรองอื่น ใช้ทั้งตัวกรองและจำนวนในแถบสรุป */
@@ -198,21 +199,31 @@ export async function GET(request: NextRequest) {
   const whereFor = (except: FilterKey | null) => {
     const like = `%${escapeLike(q)}%`;
     const base = `WHERE i.dchdate BETWEEN ? AND ?${pttypes ? ` AND ${inList("i.pttype", pttypes.length)}` : ""}${wards ? ` AND ${inList("i.ward", wards.length)}` : ""}${dx ? ` AND EXISTS (SELECT 1 FROM iptdiag dg WHERE dg.an = i.an AND ${dx.sql})` : ""}${q ? ` AND (i.an LIKE ? OR i.hn LIKE ? OR ${FULL_NAME_SQL} LIKE ?)` : ""}${adjMin != null ? " AND i.adjrw >= ?" : ""}${adjMax != null ? " AND i.adjrw <= ?" : ""}`;
-    const lists = ([["rep", repAns], ["subfund", subAns], ["claim", claimAns]] as const).filter(([k, v]) => v && except !== k).map(([, v]) => v as string[]);
-    const cfw = columnFilterWhere(defs, { ...filters, rep: undefined, subfund: undefined, claim: undefined }, except);
+    const lists = ([["rep", repAns], ["rep_no", repNoAns], ["subfund", subAns], ["claim", claimAns]] as const).filter(([k, v]) => v && except !== k).map(([, v]) => v as string[]);
+    const cfw = columnFilterWhere(defs, { ...filters, rep: undefined, rep_no: undefined, subfund: undefined, claim: undefined }, except);
     const parts = [...lists.map((l) => (l.length ? inList("i.an", l.length) : "1 = 0")), ...cfw.parts];
     const params: SqlValue[] = [start, end, ...(pttypes ?? []), ...(wards ?? []), ...(dx?.params ?? []), ...(q ? [like, like, like] : []), ...(adjMin != null ? [adjMin] : []), ...(adjMax != null ? [adjMax] : []), ...lists.flat(), ...cfw.params];
     return { sql: parts.length ? `${base}\n  AND ${parts.join("\n  AND ")}` : base, params };
   };
   // ตัวกรอง/facet ของ REP และกองทุนย่อย: ไม่ใช้ = ไม่มี query เพิ่ม ; ใช้ = จัดค่าของทุก AN ที่ผ่านตัวกรองอื่น (90 วันราว 2,400 AN)
   // กองทุนย่อยอ่าน opitemrece ตาม AN (ix_an) ชุดละ 1,000 ; ตัวที่เป็น facet ทำทีหลัง จึงได้ค่าตามตัวกรองอีกตัวด้วย
+  /** REP ล่าสุดของทุก AN ที่ผ่านตัวกรองอื่นยกเว้น key */
+  const repVals = async (key: "rep" | "rep_no") => {
+    const w = whereFor(key);
+    return loadRepFilterValues(await hisQuery<RepCand>(`SELECT i.an AS k, i.pttype ${FROM}\n${w.sql}`, w.params), REP_SQL, "an", toFund);
+  };
   const keyFilters = {
     rep: async () => {
-      const w = whereFor("rep");
-      const vals = await loadRepFilterValues(await hisQuery<RepCand>(`SELECT i.an AS k, i.pttype ${FROM}\n${w.sql}`, w.params), REP_SQL, "an", toFund);
+      const vals = await repVals("rep");
       if (facet === "rep") return facetRows(vals, (r) => r.v, facetQ, (v) => REP_FILTER_LABEL[v] ?? v);
       const sel = new Set(filters.rep);
       repAns = vals.filter((r) => sel.has(r.v)).map((r) => r.k);
+    },
+    rep_no: async () => {
+      const vals = await repVals("rep_no");
+      if (facet === "rep_no") return facetRows(vals, (r) => r.no, facetQ);
+      const sel = new Set(filters.rep_no);
+      repNoAns = vals.filter((r) => sel.has(r.no)).map((r) => r.k);
     },
     subfund: async () => {
       const w = whereFor("subfund");

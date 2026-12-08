@@ -166,6 +166,13 @@ const columns = col.columns([
     cell: (c) => <RepBadge rep={c.row.original.rep} type="opd" repKey={c.row.original.vn} title={detailTitle(c.row.original)} />,
     meta: { filter: true },
   }),
+  // เลขที่ REP ล่าสุด (ซ้ำกับป้าย REP) มีไว้เป็นตัวกรองหัวคอลัมน์ rep_no เพราะคอลัมน์หนึ่งมีตัวกรองได้ตัวเดียว
+  col.display({
+    id: "rep_no",
+    header: "เลขที่ REP",
+    cell: (c) => c.row.original.rep?.rep_no || dash,
+    meta: filterable,
+  }),
   // กองทุนย่อยตามกติกาของ /admin/ar-funds สีตามผลเทียบ REP ; คำนวณใน route จึงไม่มี sort ตัวกรองเป็น "<รหัส>:<ผล REP>"
   col.display({
     id: "subfund",

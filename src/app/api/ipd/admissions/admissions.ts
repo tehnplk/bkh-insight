@@ -208,11 +208,14 @@ export function buildRows(raws: RawAdmission[], reps: RawRep[] | undefined, fund
 /** แถวผู้สมัครของตัวกรองหัวคอลัมน์ REP: key (VN/AN) + สิทธิ จาก his */
 export type RepCand = { k: string; pttype: string | null };
 /**
- * ค่าตัวกรองหัวคอลัมน์ REP ต่อแถว (สูตรเดียวกับ rep ของ buildRows): สถานะ REP ล่าสุด (pass/c/deny),
- * none = ยังไม่มี REP (เฉพาะ REP_FUND), "" = ไม่มีสถานะ (กองทุนอื่นที่ไม่พบ REP แสดงขีด)
+ * ค่าตัวกรองหัวคอลัมน์ REP ต่อแถว (สูตรเดียวกับ rep ของ buildRows): v = สถานะ REP ล่าสุด (pass/c/deny),
+ * none = ยังไม่มี REP (เฉพาะ REP_FUND), "" = ไม่มีสถานะ (กองทุนอื่นที่ไม่พบ REP แสดงขีด) ; no = เลขที่ REP ล่าสุด ("" = ไม่มี REP)
  */
-export function repFilterValues(cands: RepCand[], statusOf: Map<string, RepStatus>, fundOf: (pttype: string | null) => string) {
-  return cands.map((c) => ({ k: c.k, v: statusOf.get(c.k) ?? (fundOf(c.pttype) === REP_FUND ? "none" : "") }));
+export function repFilterValues(cands: RepCand[], repOf: Map<string, Pick<RawRep, "status" | "rep_no">>, fundOf: (pttype: string | null) => string) {
+  return cands.map((c) => {
+    const rep = repOf.get(c.k);
+    return { k: c.k, v: rep?.status ?? (fundOf(c.pttype) === REP_FUND ? "none" : ""), no: rep?.rep_no ?? "" };
+  });
 }
 
 /** รายละเอียด admission (modal) */

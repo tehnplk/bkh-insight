@@ -99,10 +99,12 @@ test("rateCase: SQL params follow placeholders, built from ADJRW_RATES/UC_HIPDAT
 test("REP header filter value: latest status on any fund, none only on UCS, blank for other funds without REP", () => {
   const vals = repFilterValues(
     [{ k: "1", pttype: "89" }, { k: "2", pttype: "O1" }, { k: "3", pttype: "89" }, { k: "4", pttype: "O1" }, { k: "5", pttype: null }],
-    new Map([["1", "c"], ["2", "pass"]]),
+    new Map([["1", { status: "c", rep_no: "690012" }], ["2", { status: "pass", rep_no: null }]]),
     fundOf,
   );
   assert.deepEqual(vals.map((r) => r.v), ["c", "pass", "none", "", ""]);
+  // เลขที่ REP ล่าสุด: ไม่มี REP หรือ REP ไม่มีเลขที่ = "" (ช่องว่างของตัวกรอง rep_no)
+  assert.deepEqual(vals.map((r) => r.no), ["690012", "", "", "", ""]);
 });
 
 test("missing PDx: pending within 7 days after discharge, late after (or no discharge date)", () => {

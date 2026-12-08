@@ -382,6 +382,13 @@ const columns = col.columns([
     ),
     meta: { filter: true },
   }),
+  // เลขที่ REP ล่าสุด (ซ้ำกับป้าย REP) มีไว้เป็นตัวกรองหัวคอลัมน์ rep_no เพราะคอลัมน์หนึ่งมีตัวกรองได้ตัวเดียว
+  col.display({
+    id: "rep_no",
+    header: "เลขที่ REP",
+    cell: (c) => c.row.original.rep?.rep_no || dash,
+    meta: filterable,
+  }),
   // กองทุนย่อยตามกติกาของ /admin/ar-funds สีตามผลเทียบ REP ; คำนวณใน route จึงไม่มี sort
   col.display({
     id: "subfund",
