@@ -80,6 +80,14 @@ const ARTS = {
       <circle className={A} cx="13" cy="25" r="4.5"/>
     </>
   ),
+  bedTrend: (
+    <>
+      <path d="M5 24v17M5 35h38v6M43 35v-3a4 4 0 0 0-4-4H22v7"/>
+      <circle className={A} cx="13" cy="30" r="3.5"/>
+      <path className={A} d="M26 19v-6h4v6zM33 19V9h4v10z"/>
+      <path d="M19 19h24M26 19v-6h4v6M33 19V9h4v10"/>
+    </>
+  ),
   coinsPie: (
     <>
       <path d="M6 22v16c0 2.2 4.9 4 11 4s11-1.8 11-4V22M6 30c0 2.2 4.9 4 11 4s11-1.8 11-4"/>

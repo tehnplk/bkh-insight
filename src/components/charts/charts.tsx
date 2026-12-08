@@ -613,6 +613,10 @@ export type RankedItem = {
   valueText: string;
   tooltip: string;
   href?: string;
+  /** ชื่อ token สีของแท่ง เช่น "--chart-1" ผูกกับ entity ; ไม่ระบุ = --accent */
+  color?: string;
+  /** แท่งจาง (เช่น ไม่ได้อยู่ในชุดที่เลือก) */
+  dim?: boolean;
 };
 
 export const truncate = (s: string, n: number) =>
@@ -662,14 +666,24 @@ export function RankedBarChart({
     select,
   );
 
+  const fills = useMemo(() => {
+    if (!theme) return { bg: [], hover: [] };
+    const css = getComputedStyle(document.documentElement);
+    const base = items.map((i) => (i.color ? css.getPropertyValue(i.color).trim() : theme.accent));
+    return {
+      bg: base.map((c, k) => (items[k].dim ? withAlpha(c, 0.3) : c)),
+      hover: base.map((c, k) => (items[k].color ? c : theme.accentText)),
+    };
+  }, [items, theme]);
+
   const data = useMemo(
     () => ({
       labels: items.map((i) => i.label),
       datasets: [
         {
           data: items.map((i) => i.value),
-          backgroundColor: theme?.accent,
-          hoverBackgroundColor: theme?.accentText,
+          backgroundColor: fills.bg,
+          hoverBackgroundColor: fills.hover,
           borderRadius: 4,
           borderSkipped: "start" as const,
           maxBarThickness: 18,
@@ -678,7 +692,7 @@ export function RankedBarChart({
         },
       ],
     }),
-    [items, theme],
+    [items, fills],
   );
 
   // เว้นขวาให้พอกับป้ายที่ยาวที่สุด ป้ายจึงไม่ถูกตัด

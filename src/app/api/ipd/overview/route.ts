@@ -1,0 +1,111 @@
+import type { NextRequest } from "next/server";
+import { cacheLife } from "next/cache";
+import { hisQuery } from "@/lib/db";
+import { THAI_MONTHS_SHORT, todayIso } from "@/lib/thai-date";
+import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
+import { badRequest, fundSql, int, isAuthed, loadLookups, unauthorized } from "@/app/api/fund/_lib/fund";
+import { fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
+import { adjrwMatrix, fiscalMonths, parseList, sameDayLastYear, type OverviewResponse, type OverviewRow } from "./overview";
+
+// ipt (InnoDB) ตามวันจำหน่าย ไม่แตะ opitemrece ; ทั้งปีงบไม่ถึง 1 วินาที
+// Home ward ตรวจจากชื่อแบบเดียวกับ isHomeCare ของ /api/home/overview
+const SQL = `SELECT DATE_FORMAT(i.dchdate, '%Y-%m') AS month, i.ward AS ward, COALESCE(w.name, i.ward) AS ward_name,
+  ${fundSql("t")} AS fund,
+  (w.name REGEXP 'home[[:space:]]*ward') AS is_home_ward,
+  COUNT(*) AS n, SUM(i.adjrw) AS adjrw_sum, SUM(i.adjrw > 0) AS adjrw_n,
+  SUM(DATEDIFF(i.dchdate, i.regdate)) AS los_sum, SUM(i.dchstts = '09') AS deaths
+FROM ipt i
+LEFT JOIN ward w ON w.ward = i.ward
+LEFT JOIN pttype t ON t.pttype = i.pttype
+WHERE i.dchdate BETWEEN ? AND ?
+GROUP BY DATE_FORMAT(i.dchdate, '%Y-%m'), i.ward, w.name, ${fundSql("t")}, (w.name REGEXP 'home[[:space:]]*ward')`;
+
+type Raw = Record<"month" | "ward" | "ward_name" | "fund", string | null> & Record<"is_home_ward" | "n" | "adjrw_sum" | "adjrw_n" | "los_sum" | "deaths", number | string | null>;
+type Life = "minutes" | "hours" | "weeks";
+
+// ปีงบปัจจุบันยังจำหน่ายเพิ่มและจัดกลุ่ม DRG ย้อนหลัง (minutes) ปีงบก่อนยังจัดกลุ่มเดือนท้ายได้ (hours) ก่อนนั้นแทบไม่เปลี่ยน (weeks)
+// end ของปีงบปัจจุบัน = วันนี้ จึงขึ้น entry ใหม่ทุกวัน
+async function loadRange(start: string, end: string, life: Life): Promise<{ rows: OverviewRow[]; fetched_at: string }> {
+  "use cache";
+  if (life === "minutes") cacheLife("minutes");
+  else if (life === "hours") cacheLife("hours");
+  else cacheLife("weeks");
+  const raws = await hisQuery<Raw>(SQL, [start, end]);
+  return {
+    rows: raws.map((r) => ({
+      month: String(r.month),
+      ward: r.ward || "",
+      ward_name: r.ward_name || r.ward || "ไม่ระบุ",
+      fund: String(r.fund),
+      home: Number(r.is_home_ward) === 1,
+      n: int(r.n),
+      adjrw_sum: Math.round(Number(r.adjrw_sum ?? 0) * 10_000) / 10_000,
+      adjrw_n: int(r.adjrw_n),
+      los_sum: int(r.los_sum),
+      deaths: int(r.deaths),
+    })),
+    fetched_at: new Date().toISOString(),
+  };
+}
+
+/** รหัสกองทุน/ward คั่นด้วยจุลภาค (กรองในหน่วยความจำ ไม่เข้า SQL) */
+const LIST_RE = /^[\w,-]{0,500}$/;
+
+/** GET ?fy=<พ.ศ.>[&format=xlsx&funds=&wards=] -> แถวรวมของปีงบและปีงบก่อน (หน้ากรองกองทุน/ward เองจากก้อนนี้) */
+export async function GET(request: NextRequest) {
+  // auth อ่าน cookie จึงเช็คนอกฟังก์ชันที่ cache
+  if (!(await isAuthed())) return unauthorized();
+  const sp = request.nextUrl.searchParams;
+  const today = todayIso();
+  const currentFy = fiscalYearOf(today);
+  const fy = sp.get("fy") ? parseFiscalYear(sp.get("fy")!, currentFy) : currentFy;
+  if (fy === null) return badRequest("fy ไม่ถูกต้อง");
+  const funds = sp.get("funds") ?? "";
+  const wards = sp.get("wards") ?? "";
+  if (!LIST_RE.test(funds) || !LIST_RE.test(wards)) return badRequest("funds/wards ไม่ถูกต้อง");
+
+  const cur = fiscalYearRange(fy, today);
+  const prev = fiscalYearRange(fy - 1, today);
+  const life = (y: number): Life => (y === currentFy ? "minutes" : y === currentFy - 1 ? "hours" : "weeks");
+
+  try {
+    const [lk, a, b, c] = await Promise.all([
+      loadLookups(),
+      loadRange(cur.start, cur.end, life(fy)),
+      loadRange(prev.start, prev.end, life(fy - 1)),
+      fy === currentFy ? loadRange(prev.start, sameDayLastYear(today), "hours") : null,
+    ]);
+    const body: OverviewResponse = {
+      fy,
+      months: fiscalMonths(fy),
+      through: cur.end,
+      rows: a.rows,
+      prev: b.rows,
+      prev_same: c?.rows ?? null,
+      funds: [...new Set(a.rows.map((r) => r.fund))].sort().map((code) => ({ code, name: lk.fundName(code) })),
+      fetched_at: a.fetched_at,
+    };
+    if (sp.get("format") === "xlsx") return excel(body, parseList(funds), parseList(wards));
+    return Response.json(body);
+  } catch (e) {
+    console.error("ipd/overview", e);
+    return Response.json({ error: `อ่านข้อมูลไม่สำเร็จ: ${(e as Error).message}` }, { status: 500 });
+  }
+}
+
+type XRow = Record<string, string | number | null>;
+
+/** แบบเดียวกับไฟล์ Excel ของโรงพยาบาล: แถว = หอผู้ป่วย + แถวรวม, คอลัมน์ = 12 เดือน + รวมปีงบ (ช่องว่าง = ไม่มีผู้ป่วย/ยังไม่ถึง) */
+function excel(data: OverviewResponse, funds: string[], wards: string[]) {
+  const rows: XRow[] = adjrwMatrix(data, funds, wards).map((r) => ({
+    ward: r.label,
+    ...Object.fromEntries(r.values.map((v, i) => [`m${i}`, v])),
+    total: r.total,
+  }));
+  const columns: XlsxColumn<XRow>[] = [
+    { key: "ward", header: "แผนกบริการ", width: 26 },
+    ...data.months.map((m, i) => ({ key: `m${i}`, header: `${THAI_MONTHS_SHORT[+m.slice(5, 7) - 1]} ${String(+m.slice(0, 4) + 543).slice(2)}`, width: 12, type: "decimal4" as const })),
+    { key: "total", header: "รวมปีงบ", width: 14, type: "decimal4" },
+  ];
+  return xlsxResponse(`ipd-adjrw-${data.fy}.xlsx`, columns, rows);
+}
