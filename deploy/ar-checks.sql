@@ -110,6 +110,7 @@ ORDER BY s.ref_date, s.ref;
 -- รันเมื่อ: หลังสร้างสมุดใหม่ ก่อนตัดหนี้ครั้งแรก และหลัง migration หรือ SQL ใดๆ ที่เปลี่ยน ar_ledger
 -- ต้องได้ 0 แถว พบแถว: ห้ามตัดหนี้ แล้วให้ทีมพัฒนาตรวจครอบครัวนั้น
 -- ข้อนี้หาหนี้ที่ HIS ย้ายไป VN อื่นไม่พบ จึงต้องเทียบ debt_id กับ VN กับ HIS ก่อนตัดเอกสาร OP ทุกครั้ง
+-- ค้างชำระของผู้ป่วย (source arrears, ref PA-…) ไม่ใช่ครอบครัวหนี้ rcpt_debt/ipt จึงไม่ตรวจในข้อนี้
 WITH r AS (
   SELECT patient_type, ref, split_part(ref, ':', 1) AS fam,
          count(*) FILTER (WHERE kind = 'set') AS sets,
@@ -117,7 +118,7 @@ WITH r AS (
          min(vn) FILTER (WHERE kind = 'set') AS vn_min, max(vn) FILTER (WHERE kind = 'set') AS vn_max,
          bool_or(kind = 'set' AND (vn IS NULL OR vn !~ '^[0-9]{12}$')) AS vn_bad,
          bool_or(kind = 'set' AND an IS DISTINCT FROM split_part(ref, ':', 1)) AS an_bad
-  FROM ar_ledger GROUP BY 1, 2)
+  FROM ar_ledger WHERE source <> 'arrears' GROUP BY 1, 2)
 SELECT patient_type, fam FROM r GROUP BY 1, 2
 HAVING bool_or(sets <> 1) OR bool_or(wrong_source) OR NOT bool_or(ref = fam)
     OR (patient_type = 'OP' AND (bool_or(vn_min <> vn_max) OR count(DISTINCT vn_min) <> 1 OR bool_or(vn_bad)))
