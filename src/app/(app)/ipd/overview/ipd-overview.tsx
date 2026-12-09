@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowDown, ArrowUp, BedDouble, CalendarDays, CalendarX, CircleAlert, Gauge, HeartPulse, Hourglass, Minus, Scale } from "lucide-react";
+import { Chart } from "chart.js";
+import { ArrowDown, ArrowUp, BedDouble, CalendarDays, CalendarX, CircleAlert, Gauge, HeartPulse, Hourglass, Minus, Printer, Scale } from "lucide-react";
 import { DataTableToggle, MultiTrendChart, RankedBarChart, type RankedItem, type TrendSeries } from "@/components/charts/charts";
 import { MultiSelect } from "@/components/multi-select/multi-select";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { StackedBarChart } from "@/components/stacked-bar-chart/stacked-bar-chart";
 import { formatCount } from "@/lib/number-format";
-import { usePersistedFilter } from "@/lib/persisted-filter";
+import { storageUser, usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { FY_BACK, fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
@@ -26,6 +27,24 @@ const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const btn = `inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover ${focusRing}`;
 /** การ์ดลอยบนพื้น bg-background แบบหน้าแรก */
 const card = "rounded-2xl bg-surface shadow-sm ring-1 ring-line/60";
+
+// ตอนพิมพ์: ซ่อน sidebar/topbar ของ AppShell (แบบ /fund/ar-report) ให้เหลือ <main> ; สีพิมพ์ตามจอ ; การ์ด/แถวไม่ขาดกลางหน้า
+// ปุ่ม ตัวเลือกมุมมอง และปุ่มตารางข้อมูลของกราฟไม่พิมพ์ ; กราฟแท่งซ้อนปลดความกว้างขั้นต่ำ (เลื่อนแนวนอนบนจอ) ให้พอดีกระดาษ
+const PRINT_CSS = `@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  html { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  html, body { height: auto !important; background: var(--surface) !important; }
+  :has(> #main) > :not(#main), :has(> aside + div > #main) > aside { display: none !important; }
+  :has(> #main), :has(> aside + div > #main) { display: block !important; height: auto !important; overflow: visible !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
+  #main { overflow: visible !important; padding: 0 !important; }
+  #ipd-report section, #ipd-report dl > div, #ipd-report tr { break-inside: avoid; }
+  #ipd-report button, #ipd-report [role="radiogroup"], #ipd-report a[download] { display: none !important; }
+  #ipd-report .overflow-x-auto { overflow: visible !important; }
+  #ipd-report .overflow-x-auto > [style*="min-width"] { min-width: 0 !important; }
+  #ipd-report canvas { max-width: 100% !important; height: auto !important; }
+}`;
+/** ความกว้างกราฟตอนพิมพ์: A4 ขอบ 12 มม. เหลือ 186 มม. (96 px/นิ้ว) ลบ padding การ์ด p-5 สองข้าง ; ทุกการ์ดเต็มความกว้างเพราะกระดาษแคบกว่า breakpoint md */
+const PRINT_CHART_W = Math.floor((186 / 25.4) * 96) - 40;
 
 const nf = (d: number) => new Intl.NumberFormat("th-TH", { minimumFractionDigits: d, maximumFractionDigits: d });
 const f1 = nf(1), f2 = nf(2), f4 = nf(4);
@@ -181,7 +200,7 @@ function KpiRow({ view, scope }: { view: OverviewView; scope: Scope }) {
   const rate = deathRate(cur);
   const pending = view.incomplete.at(-1);
   return (
-    <dl className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
+    <dl className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5 print:grid-cols-3">
       <Kpi
         label="จำหน่าย"
         icon={BedDouble}
@@ -475,6 +494,58 @@ function Wards({ view, scope, onToggleHref }: { view: OverviewView; scope: Scope
   );
 }
 
+/* ---------- พิมพ์ ---------- */
+
+/** หัวรายงาน (เฉพาะตอนพิมพ์) แทนหัวข้อและตัวเลือกของหน้า */
+function PrintHeader({ data, filters }: { data: OverviewResponse; filters: string }) {
+  const period = data.range
+    ? `วันที่จำหน่าย ${rangeText(data.range.start, data.range.end)} เทียบช่วงเดียวกันปีก่อน`
+    : `ปีงบประมาณ ${data.fy! - 1}-${data.fy}`;
+  const asOf = new Date(Date.parse(data.fetched_at) + 7 * 3_600_000).toISOString().slice(0, 10);
+  return (
+    <header className="mb-4 hidden text-center print:block">
+      <p className="text-title font-bold">{["รายงานข้อมูล SumAdjRW", period, data.hospital, "เปรียบเทียบรายเดือน"].filter(Boolean).join(" ")}</p>
+      <p className="text-title font-bold">(แหล่งข้อมูล BKH Insight ฐานข้อมูล HOSxP) ข้อมูล ณ {formatThaiDate(asOf, "long")}</p>
+      {filters && <p className="mt-1 text-sm">{filters}</p>}
+    </header>
+  );
+}
+
+/** ข้อความวิเคราะห์ของผู้ใช้ จำใน localStorage ต่อผู้ใช้ต่อปีงบ/ช่วง (ไม่บันทึกลงฐาน) ; ตอนพิมพ์เป็นย่อหน้าธรรมดา ว่าง = ไม่พิมพ์ส่วนนี้ */
+function Analysis({ storageKey }: { storageKey: string }) {
+  const [text, setText] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const save = (v: string) => {
+    setText(v);
+    try {
+      if (v.trim()) localStorage.setItem(storageKey, v);
+      else localStorage.removeItem(storageKey);
+    } catch {
+      // storage ใช้ไม่ได้ = พิมพ์ได้แต่ไม่จำ
+    }
+  };
+  return (
+    <section aria-labelledby="ipd-analysis" className={`${card} p-5 print:p-0 print:shadow-none print:ring-0 ${text.trim() ? "" : "print:hidden"}`}>
+      <h2 id="ipd-analysis" className="text-title">
+        <label htmlFor="ipd-analysis-text">วิเคราะห์ข้อมูล จากกราฟ</label>
+      </h2>
+      <textarea
+        id="ipd-analysis-text"
+        rows={6}
+        value={text}
+        onChange={(e) => save(e.target.value)}
+        className={`mt-3 block w-full resize-y rounded-md border border-line bg-surface px-3 py-2 text-base print:hidden ${focusRing}`}
+      />
+      <p className="mt-2 hidden text-base whitespace-pre-wrap print:block">{text}</p>
+    </section>
+  );
+}
+
 /* ---------- หน้า ---------- */
 
 export function IpdOverview({ title }: { title: ReactNode }) {
@@ -519,6 +590,49 @@ export function IpdOverview({ title }: { title: ReactNode }) {
     },
     [sp, pathname, wards, allWards],
   );
+  // พิมพ์: กระดาษเป็นธีมสว่างเสมอ (ปุ่มพิมพ์สลับก่อนเปิดหน้าพิมพ์ ให้กราฟวาดใหม่ด้วยสีสว่างทัน ; Ctrl+P สลับตอน beforeprint ซึ่ง HTML ทันแต่กราฟอาจยังเป็นสีธีมมืด)
+  // canvas ไม่ resize เองตอนพิมพ์ จึงตั้งขนาดกราฟเป็นความกว้างกระดาษใน beforeprint แล้วคืนขนาดอัตโนมัติใน afterprint (แนวทาง chart.js)
+  const wasDark = useRef(false);
+  const toLight = useCallback(() => {
+    const html = document.documentElement;
+    if (html.dataset.theme !== "dark") return;
+    wasDark.current = true;
+    html.dataset.theme = "light";
+  }, []);
+  useEffect(() => {
+    const before = () => {
+      toLight();
+      for (const c of Object.values(Chart.instances)) {
+        c.stop();
+        c.resize(PRINT_CHART_W, c.height);
+        c.update("none");
+      }
+    };
+    const after = () => {
+      for (const c of Object.values(Chart.instances)) c.resize();
+      if (wasDark.current) document.documentElement.dataset.theme = "dark";
+      wasDark.current = false;
+    };
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
+  }, [toLight]);
+  const print = async () => {
+    toLight();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    window.print();
+  };
+  const filters = data
+    ? [
+        funds.length ? `กองทุน: ${funds.map((c) => data.funds.find((f) => f.code === c)?.name ?? c).join(", ")}` : "",
+        wards.length ? `หอผู้ป่วย: ${wards.map((c) => allWards.find((w) => w.code === c)?.name ?? c).join(", ")}` : "",
+      ].filter(Boolean).join(" · ")
+    : "";
+  const noteKey = data && `bkh:ipd-overview-note:${storageUser()}:${data.range ? `${data.range.start}_${data.range.end}` : data.fy}`;
+
   const exportHref = `/api/ipd/overview?${new URLSearchParams({ ...scopeQuery, funds: p.funds, wards: p.wards, format: "xlsx" })}`;
 
   let body: ReactNode;
@@ -572,6 +686,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
           onMode={(v) => p.set({ mview: v === "table" ? v : null })}
           onStack={(v) => p.set({ mstack: v === "0" ? v : null })}
         />
+        {noteKey && <Analysis key={noteKey} storageKey={noteKey} />}
       </div>
     );
   }
@@ -581,7 +696,8 @@ export function IpdOverview({ title }: { title: ReactNode }) {
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <style>{PRINT_CSS}</style>
+      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         {title}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
           <select
@@ -617,9 +733,14 @@ export function IpdOverview({ title }: { title: ReactNode }) {
             onChange={(v) => p.set({ wards: keepKnown(v, allWards.map((w) => w.code)).join(",") || null })}
             allLabel="ทุกหอ"
           />
+          <button type="button" disabled={!view?.kpi.cur.n} onClick={print} className={`inline-flex h-9 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover disabled:pointer-events-none disabled:opacity-50 ${focusRing}`}>
+            <Printer aria-hidden className="size-4" />
+            พิมพ์
+          </button>
         </div>
       </div>
-      <div aria-busy={loading} className="mt-5">
+      <div id="ipd-report" aria-busy={loading} className="mt-5 print:mt-0">
+        {data && view?.kpi.cur.n ? <PrintHeader data={data} filters={filters} /> : null}
         {body}
       </div>
     </>
