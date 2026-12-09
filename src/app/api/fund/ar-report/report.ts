@@ -14,6 +14,7 @@ export const REPORTS: Record<ReportKind, { title: string; code: string; count: s
     money: [
       { key: "gross", header: "ค่าใช้จ่ายจริง (บาท)" },
       { key: "booked", header: "เงินตั้งลูกหนี้ (บาท)" },
+      { key: "diff", header: "ส่วนต่างค่ารักษา (บาท)" },
     ],
   },
   balance: {
@@ -47,35 +48,30 @@ export function toReport(raw: Record<string, unknown>[], kind: ReportKind): { ro
   };
 }
 
-// บัญชีที่แสดงแม้ยอดเป็นศูนย์: บัญชีกลุ่ม 1102050101/1102050102 ที่ชื่อเป็นของฝั่งนี้ ไม่ระบุฝั่ง หรือเคยมีหนี้ฝั่งนี้ ; แถว NULL = ยังไม่กำหนดบัญชี ; pt = placeholder ของ patient_type (ไม่ใช่ค่าจากผู้ใช้)
-const shown = (pt: "$2" | "$3") => `WHERE x.account_code IS NOT NULL OR a.code IS NULL
-   OR (a.code ~ '^11020501(01|02)[.]'
-       AND ((a.name ~ '(^|[^A-Za-z])OPD?([^A-Za-z]|$)' AND ${pt}::text = 'OP')
-         OR (a.name ~ '(^|[^A-Za-z])IPD?([^A-Za-z]|$)' AND ${pt}::text = 'IP')
-         OR (a.name !~ '(^|[^A-Za-z])(OP|IP)D?([^A-Za-z]|$)')
-         OR a.code IN (SELECT account_code FROM ev)))
-ORDER BY a.code NULLS LAST`;
+// แสดงเฉพาะบัญชีที่มีข้อมูลใน ar_ledger ของ query (เหมือนโปรแกรม Claim) : เริ่มจาก x แล้ว LEFT JOIN ผังบัญชีเอาชื่อ ; แถว account_code NULL = ยังไม่กำหนดบัญชี (มีเมื่อมีข้อมูลเท่านั้น)
 
-/** $1 start, $2 end (ref_date = วันรับบริการ/วันจำหน่าย), $3 patient_type ; gross = ค่าใช้จ่ายจริง (ไม่นับ diff), booked = เงินตั้งลูกหนี้ */
+/**
+ * $1 start, $2 end (ref_date = วันรับบริการ/วันจำหน่าย), $3 patient_type ; gross = ค่าใช้จ่ายจริง (ไม่นับ diff), booked = เงินตั้งลูกหนี้, diff = gross − booked (ส่วนต่างค่ารักษา เป็นบวกเมื่อบัญชีมีเพดาน/สัดส่วน)
+ * source rcpt_debt/ipt + ค้างชำระของผู้ป่วย (arrears .106/.107) ยกเว้น settle เพราะแถวรับชำระคัดลอก ref_date จากแถว set ไม่ใช่ค่าใช้จ่ายใหม่
+ */
 export const DAILY_SQL = `WITH d AS (
   SELECT l.account_code, l.amount, l.kind,
          CASE l.patient_type WHEN 'OP' THEN l.vn ELSE l.an END AS k
   FROM ar_ledger l
-  WHERE l.source IN ('rcpt_debt', 'ipt') AND l.patient_type = $3::text
+  WHERE (l.source IN ('rcpt_debt', 'ipt') OR (l.source = 'arrears' AND l.kind <> 'settle'))
+    AND l.patient_type = $3::text
     AND l.ref_date BETWEEN $1::date AND $2::date
 ), x AS (
   SELECT account_code, COUNT(DISTINCT k) AS n,
          COALESCE(SUM(amount) FILTER (WHERE kind <> 'diff'), 0) AS gross,
          SUM(amount) AS booked
   FROM d GROUP BY account_code
-), t AS (SELECT COUNT(DISTINCT k) AS total_n FROM d),
- ev AS (SELECT DISTINCT account_code FROM ar_ledger WHERE patient_type = $3::text)
-SELECT a.code AS account_code, a.name AS account_name,
-       COALESCE(x.n, 0) AS n, COALESCE(x.gross, 0) AS gross, COALESCE(x.booked, 0) AS booked, t.total_n
-FROM ar_account a
-FULL JOIN x ON x.account_code = a.code
+), t AS (SELECT COUNT(DISTINCT k) AS total_n FROM d)
+SELECT x.account_code, a.name AS account_name, x.n, x.gross, x.booked, x.gross - x.booked AS diff, t.total_n
+FROM x
+LEFT JOIN ar_account a ON a.code = x.account_code
 CROSS JOIN t
-${shown("$3")}`;
+ORDER BY x.account_code NULLS LAST`;
 
 /** $1 สิ้นเดือน (entry_date <= $1 ทุก source), $2 patient_type ; คงเหลือต่อหนี้ (account_code, ref) ที่ไม่เป็นศูนย์ */
 export const BALANCE_SQL = `WITH b AS (
@@ -88,14 +84,12 @@ export const BALANCE_SQL = `WITH b AS (
   HAVING SUM(l.amount) <> 0
 ), x AS (
   SELECT account_code, COUNT(DISTINCT k) AS n, SUM(bal) AS bal FROM b GROUP BY account_code
-), t AS (SELECT COUNT(DISTINCT k) AS total_n FROM b),
- ev AS (SELECT DISTINCT account_code FROM ar_ledger WHERE patient_type = $2::text)
-SELECT a.code AS account_code, a.name AS account_name,
-       COALESCE(x.n, 0) AS n, COALESCE(x.bal, 0) AS bal, t.total_n
-FROM ar_account a
-FULL JOIN x ON x.account_code = a.code
+), t AS (SELECT COUNT(DISTINCT k) AS total_n FROM b)
+SELECT x.account_code, a.name AS account_name, x.n, x.bal, t.total_n
+FROM x
+LEFT JOIN ar_account a ON a.code = x.account_code
 CROSS JOIN t
-${shown("$2")}`;
+ORDER BY x.account_code NULLS LAST`;
 
 /* ---------- ผู้ลงนาม ---------- */
 
