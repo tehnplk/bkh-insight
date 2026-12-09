@@ -5,6 +5,7 @@ import { THAI_MONTHS_SHORT, todayIso } from "@/lib/thai-date";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { badRequest, fundSql, int, isAuthed, loadLookups, unauthorized } from "@/app/api/fund/_lib/fund";
 import { fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
+import { HOSPITAL_SQL } from "@/app/api/fdh/chi/sql";
 import { adjrwMatrix, fiscalMonths, parseList, sameDayLastYear, type OverviewResponse, type OverviewRow } from "./overview";
 
 // ipt (InnoDB) ตามวันจำหน่าย ไม่แตะ opitemrece ; ทั้งปีงบไม่ถึง 1 วินาที
@@ -85,7 +86,10 @@ export async function GET(request: NextRequest) {
       funds: [...new Set(a.rows.map((r) => r.fund))].sort().map((code) => ({ code, name: lk.fundName(code) })),
       fetched_at: a.fetched_at,
     };
-    if (sp.get("format") === "xlsx") return excel(body, parseList(funds), parseList(wards));
+    if (sp.get("format") === "xlsx") {
+      const [h] = await hisQuery<{ hospitalname: string | null }>(HOSPITAL_SQL);
+      return excel(body, parseList(funds), parseList(wards), h?.hospitalname?.trim() ?? "");
+    }
     return Response.json(body);
   } catch (e) {
     console.error("ipd/overview", e);
@@ -94,18 +98,25 @@ export async function GET(request: NextRequest) {
 }
 
 type XRow = Record<string, string | number | null>;
+// สีพื้นแถวรวมตามไฟล์ของโรงพยาบาล: รวม ward ทั่วไป = เหลือง, รวมทุกแผนก = ส้ม
+const ROW_FILL: Record<string, string> = { subtotal: "FFFFFF00", total: "FFFFC000" };
 
 /** แบบเดียวกับไฟล์ Excel ของโรงพยาบาล: แถว = หอผู้ป่วย + แถวรวม, คอลัมน์ = 12 เดือน + รวมปีงบ (ช่องว่าง = ไม่มีผู้ป่วย/ยังไม่ถึง) */
-function excel(data: OverviewResponse, funds: string[], wards: string[]) {
+function excel(data: OverviewResponse, funds: string[], wards: string[], hospital: string) {
   const rows: XRow[] = adjrwMatrix(data, funds, wards).map((r) => ({
+    kind: r.kind,
     ward: r.label,
     ...Object.fromEntries(r.values.map((v, i) => [`m${i}`, v])),
     total: r.total,
   }));
   const columns: XlsxColumn<XRow>[] = [
-    { key: "ward", header: "แผนกบริการ", width: 26 },
+    { key: "ward", header: `ปีงบ ${data.fy}`, width: 26 },
     ...data.months.map((m, i) => ({ key: `m${i}`, header: `${THAI_MONTHS_SHORT[+m.slice(5, 7) - 1]} ${String(+m.slice(0, 4) + 543).slice(2)}`, width: 12, type: "decimal4" as const })),
     { key: "total", header: "รวมปีงบ", width: 14, type: "decimal4" },
   ];
-  return xlsxResponse(`ipd-adjrw-${data.fy}.xlsx`, columns, rows);
+  return xlsxResponse(`ipd-adjrw-${data.fy}.xlsx`, columns, rows, {
+    title: `วิเคราะห์ข้อมูล SumAdjRW รายเดือนปีงบประมาณ ${data.fy} แยกแผนกบริการ ${hospital}`.trim(),
+    borders: true,
+    rowStyle: (r) => (r.kind === "ward" ? undefined : { fill: ROW_FILL[String(r.kind)], bold: true }),
+  });
 }
