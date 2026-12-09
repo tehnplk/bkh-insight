@@ -1,12 +1,12 @@
 // รัน: node --test src/app/api/ipd/overview/overview.test.mjs (node >= 23.6 อ่าน .ts ได้เอง)
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GENERAL_LABEL, TOTAL_LABEL, adjrwMatrix, avgLos, buildView, change, cmi, fiscalMonths, keepKnown, parseList, sameDayLastYear, select, stat, toggleWard, wardList } from "./overview.ts";
+import { GENERAL_LABEL, TOTAL_LABEL, adjrwMatrix, avgLos, buildView, change, cmi, fiscalMonths, keepKnown, parseList, partialDays, rangeMonths, sameDayLastYear, select, stat, toggleWard, wardList } from "./overview.ts";
 
 const row = (o) => ({ month: "2025-10", ward: "01", ward_name: "สามัญชาย", fund: "UCS", home: false, n: 10, adjrw_sum: 10, adjrw_n: 10, los_sum: 30, deaths: 0, ...o });
 
 function data(rows, prev = [], o = {}) {
-  return { fy: 2569, months: fiscalMonths(2569), through: "2025-11-15", rows, prev, prev_same: null, funds: [], fetched_at: "", ...o };
+  return { fy: 2569, range: null, months: fiscalMonths(2569), through: "2025-11-15", rows, prev, prev_same: null, funds: [], fetched_at: "", ...o };
 }
 
 test("CMI divides by cases with AdjRW, not all cases", () => {
@@ -135,4 +135,26 @@ test("Sum AdjRW matrix: hospital sheet order, subtotal/total sums, blanks vs zer
   // จับด้วยชื่อเมื่อรหัสไม่ตรง
   assert.deepEqual(adjrwMatrix(data([w("X1", "ตึกพิเศษ 2", {}), w("01", "ชาย", {})]), [], []).map((r) => r.key), ["01", "X1", "general", "total"]);
   assert.deepEqual(adjrwMatrix(data([]), [], []), []);
+});
+
+test("date range: months it covers, partial first/last month, same period last year", () => {
+  assert.deepEqual(rangeMonths("2025-11-20", "2026-02-03"), ["2025-11", "2025-12", "2026-01", "2026-02"]);
+  assert.deepEqual(rangeMonths("2026-03-05", "2026-03-09"), ["2026-03"]);
+  assert.deepEqual(rangeMonths("2025-10-01", "2026-09-30"), fiscalMonths(2569));
+  assert.equal(partialDays("2025-11", "2025-11-20", "2026-02-03"), "20–30");
+  assert.equal(partialDays("2025-12", "2025-11-20", "2026-02-03"), null);
+  assert.equal(partialDays("2026-02", "2025-11-20", "2026-02-03"), "1–3");
+  assert.equal(partialDays("2028-02", "2028-02-01", "2028-02-29"), null); // ปีอธิกสุรทิน
+  assert.equal(partialDays("2026-03", "2026-03-05", "2026-03-05"), "5");
+  // ช่วงเดือนไม่ครบปีงบ: ทุกเดือนมีค่า เทียบเดือนเดียวกันของช่วงปีก่อน (prev = ช่วงเดียวกันปีก่อน, prev_same null)
+  const range = { start: "2025-11-20", end: "2026-01-10" };
+  const d = data([row({ month: "2025-11", n: 4 }), row({ month: "2026-01", n: 6 })], [row({ month: "2024-11", n: 2 }), row({ month: "2025-01", n: 1 })], {
+    fy: null, range, months: rangeMonths(range.start, range.end), through: range.end,
+  });
+  const v = buildView(d, [], []);
+  assert.deepEqual(v.months.map((m) => [m.month, m.cur.n, m.prev.n]), [["2025-11", 4, 2], ["2025-12", 0, 0], ["2026-01", 6, 1]]);
+  assert.deepEqual([v.kpi.cur.n, v.kpi.prev.n], [10, 3]);
+  const total = adjrwMatrix(d, [], []).at(-1);
+  assert.equal(total.values.length, 3);
+  assert.equal(total.total, 20); // adjrw_sum 10 ต่อแถว
 });

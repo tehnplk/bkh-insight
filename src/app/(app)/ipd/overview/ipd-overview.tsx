@@ -5,21 +5,22 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowDown, ArrowUp, BedDouble, CalendarDays, CalendarX, CircleAlert, Gauge, HeartPulse, Hourglass, Minus, Scale } from "lucide-react";
 import { DataTableToggle, MultiTrendChart, RankedBarChart, type RankedItem, type TrendSeries } from "@/components/charts/charts";
 import { MultiSelect } from "@/components/multi-select/multi-select";
+import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { StackedBarChart } from "@/components/stacked-bar-chart/stacked-bar-chart";
 import { formatCount } from "@/lib/number-format";
 import { usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
-import { FY_BACK, fiscalYearOf, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
+import { FY_BACK, fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
-  adjrwMatrix, avgLos, buildView, change, cmi, deathRate, keepKnown, parseList, toggleWard, wardList,
+  RANGE_MAX_DAYS, adjrwMatrix, avgLos, buildView, change, cmi, deathRate, keepKnown, parseList, partialDays, sameDayLastYear, toggleWard, wardList,
   type MatrixRow, type OverviewResponse, type OverviewView, type Stat, type Ward,
 } from "@/app/api/ipd/overview/overview";
 import { useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
 
-// ทุกตัวเลือกอยู่ใน URL และจำต่อ browser: fy ไม่ส่ง = ปีงบปัจจุบัน ; funds/wards ไม่ส่ง = ทั้งหมด
-// ทั้งปีงบโหลดครั้งเดียว เปลี่ยนกองทุน/หอผู้ป่วยคำนวณในหน้า ไม่ยิง API ใหม่
+// ทุกตัวเลือกอยู่ใน URL และจำต่อ browser: fy ไม่ส่ง = ปีงบปัจจุบัน ; start/end (ISO) = โหมดช่วงวันที่จำหน่ายแทนปีงบ ; funds/wards ไม่ส่ง = ทั้งหมด
+// ทั้งปีงบ/ช่วงโหลดครั้งเดียว เปลี่ยนกองทุน/หอผู้ป่วยคำนวณในหน้า ไม่ยิง API ใหม่
 // mview/mstack = มุมมองของส่วน Sum AdjRW แยกแผนก: ไม่ส่ง = กราฟแท่งซ้อน
-const PARAMS = ["fy", "funds", "wards", "mview", "mstack"] as const;
+const PARAMS = ["fy", "start", "end", "funds", "wards", "mview", "mstack"] as const;
 
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const btn = `inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover ${focusRing}`;
@@ -46,6 +47,31 @@ function thaiTime(iso: string) {
 }
 
 const Dash = () => <span className="text-muted">–</span>;
+
+const rangeText = (start: string, end: string) => `${formatThaiDate(start)} – ${formatThaiDate(end)}`;
+
+/** ป้ายของช่วงที่แสดง: name = ใช้ในประโยค ("ปีงบ 2570"), cur/prev = หัวคอลัมน์/legend, delta = ข้อความใต้ KPI, prevTitle = ช่วงที่เทียบ (ชี้แล้วเห็น), total = หัวคอลัมน์รวม */
+type Scope = { name: string; cur: string; prev: string; delta: string; prevTitle: string; total: string };
+
+function scopeOf(fy: number, range: { start: string; end: string } | null, live: boolean): Scope {
+  if (!range) {
+    return { name: `ปีงบ ${fy}`, cur: `ปีงบ ${fy}`, prev: `ปีงบ ${fy - 1}`, delta: `จากปีงบ ${fy - 1}`, prevTitle: `ปีงบ ${fy - 1} ${live ? "ช่วงเดียวกัน" : "ทั้งปี"}`, total: "รวมปีงบ" };
+  }
+  return {
+    name: `ช่วง ${rangeText(range.start, range.end)}`,
+    cur: "ช่วงที่เลือก",
+    prev: "ช่วงเดียวกันปีก่อน",
+    delta: "จากปีก่อน",
+    prevTitle: rangeText(sameDayLastYear(range.start), sameDayLastYear(range.end)),
+    total: "รวม",
+  };
+}
+
+/** เดือนแรก/สุดท้ายของช่วงที่ไม่เต็มเดือน: " (วันที่ 10–31)" ; โหมดปีงบหรือเต็มเดือน = "" */
+function partialNote(data: OverviewResponse, month: string) {
+  const d = data.range && partialDays(month, data.range.start, data.range.end);
+  return d ? ` (วันที่ ${d})` : "";
+}
 
 /* ---------- layout ---------- */
 
@@ -106,7 +132,7 @@ function Delta({ value, unit, good, label, title }: { value: number | null; unit
     return (
       <span className="text-muted" title={title}>
         <span aria-hidden="true">–</span>
-        <span className="sr-only">ไม่มีข้อมูลเทียบปีงบก่อน</span>
+        <span className="sr-only">ไม่มีข้อมูลเทียบปีก่อน</span>
       </span>
     );
   }
@@ -148,10 +174,9 @@ function Kpi({ label, icon: Icon, value, unit, delta, note }: { label: string; i
   );
 }
 
-function KpiRow({ view, fy, live }: { view: OverviewView; fy: number; live: boolean }) {
+function KpiRow({ view, scope }: { view: OverviewView; scope: Scope }) {
   const { cur, prev } = view.kpi;
-  const label = `จากปีงบ ${fy - 1}`;
-  const compare = (text: string) => ({ label, title: `ปีงบ ${fy - 1} ${live ? "ช่วงเดียวกัน" : "ทั้งปี"}: ${text}` });
+  const compare = (text: string) => ({ label: scope.delta, title: `${scope.prevTitle}: ${text}` });
   const p = prev;
   const rate = deathRate(cur);
   const pending = view.incomplete.at(-1);
@@ -198,20 +223,20 @@ function KpiRow({ view, fy, live }: { view: OverviewView; fy: number; live: bool
 
 /* ---------- รายเดือน ---------- */
 
-function Monthly({ view, fy, data }: { view: OverviewView; fy: number; data: OverviewResponse }) {
+function Monthly({ view, scope, data }: { view: OverviewView; scope: Scope; data: OverviewResponse }) {
   const pending = useMemo(() => new Map(view.incomplete.map((m) => [m.month, ` (${pendingText(m.pending)})`])), [view.incomplete]);
-  const note = (m: string) => pending.get(m) ?? "";
+  const note = useCallback((m: string) => `${partialNote(data, m)}${pending.get(m) ?? ""}`, [data, pending]);
   const categories = useMemo(
-    () => view.months.map((m) => ({ label: monthShort(m.month), title: `${monthLong(m.month)}${pending.get(m.month) ?? ""}` })),
-    [view.months, pending],
+    () => view.months.map((m) => ({ label: monthShort(m.month), title: `${monthLong(m.month)}${note(m.month)}` })),
+    [view.months, note],
   );
   const hasPrev = view.months[0].prev !== null;
   const series = useCallback(
     (pick: (s: Stat) => number | null): TrendSeries[] => [
-      { key: "cur", label: `ปีงบ ${fy}`, color: "--accent-text", values: view.months.map((m) => (m.cur ? pick(m.cur) : null)) },
-      ...(hasPrev ? [{ key: "prev", label: `ปีงบ ${fy - 1}`, color: "--chart-other", values: view.months.map((m) => (m.prev ? pick(m.prev) : null)) }] : []),
+      { key: "cur", label: scope.cur, color: "--accent-text", values: view.months.map((m) => (m.cur ? pick(m.cur) : null)) },
+      ...(hasPrev ? [{ key: "prev", label: scope.prev, color: "--chart-other", values: view.months.map((m) => (m.prev ? pick(m.prev) : null)) }] : []),
     ],
-    [view.months, fy, hasPrev],
+    [view.months, scope, hasPrev],
   );
   const adjrw = useMemo(() => series((s) => s.adjrw), [series]);
   const cmiSeries = useMemo(() => series(cmi), [series]);
@@ -228,21 +253,21 @@ function Monthly({ view, fy, data }: { view: OverviewView; fy: number; data: Ove
           </span>
         }
       >
-        <MultiTrendChart categories={categories} series={adjrw} tickFormat={formatCount} valueFormat={adjrwText} unit="Sum AdjRW" ariaLabel={`Sum AdjRW รายเดือน ปีงบ ${fy}`} />
-        <MonthTable caption={`Sum AdjRW รายเดือนของหอที่เลือก ปีงบ ${fy} เทียบปีงบ ${fy - 1}`} view={view} fy={fy} hasPrev={hasPrev} note={note} pick={(s) => s.adjrw} format={adjrwText} />
+        <MultiTrendChart categories={categories} series={adjrw} tickFormat={formatCount} valueFormat={adjrwText} unit="Sum AdjRW" ariaLabel={`Sum AdjRW รายเดือน ${scope.name}`} />
+        <MonthTable caption={`Sum AdjRW รายเดือนของหอที่เลือก ${scope.name} เทียบ${scope.prev}`} view={view} scope={scope} hasPrev={hasPrev} note={note} pick={(s) => s.adjrw} format={adjrwText} />
       </Card>
       <Card id="ipd-cmi" title="CMI รายเดือน" aside={<span className="tabular-nums">{shown.length} เดือน</span>}>
-        <MultiTrendChart categories={categories} series={cmiSeries} tickFormat={(n) => f2.format(n)} valueFormat={(n) => f4.format(n)} unit="CMI" ariaLabel={`CMI รายเดือน ปีงบ ${fy}`} />
-        <MonthTable caption={`CMI รายเดือนของหอที่เลือก ปีงบ ${fy} เทียบปีงบ ${fy - 1}`} view={view} fy={fy} hasPrev={hasPrev} note={note} pick={cmi} format={cmiText} />
+        <MultiTrendChart categories={categories} series={cmiSeries} tickFormat={(n) => f2.format(n)} valueFormat={(n) => f4.format(n)} unit="CMI" ariaLabel={`CMI รายเดือน ${scope.name}`} />
+        <MonthTable caption={`CMI รายเดือนของหอที่เลือก ${scope.name} เทียบ${scope.prev}`} view={view} scope={scope} hasPrev={hasPrev} note={note} pick={cmi} format={cmiText} />
         <p className="mt-2 text-xs text-muted">CMI = Sum AdjRW ÷ รายที่จัดกลุ่ม DRG แล้ว</p>
       </Card>
     </div>
   );
 }
 
-/** ตารางข้อมูลของกราฟรายเดือน (canvas อ่านด้วย screen reader ไม่ได้): ปีงบนี้เทียบปีงบก่อน */
-function MonthTable({ caption, view, fy, hasPrev, note, pick, format }: {
-  caption: string; view: OverviewView; fy: number; hasPrev: boolean; note: (m: string) => string; pick: (s: Stat) => number | null; format: (n: number) => string;
+/** ตารางข้อมูลของกราฟรายเดือน (canvas อ่านด้วย screen reader ไม่ได้): ปีงบ/ช่วงนี้เทียบปีก่อน */
+function MonthTable({ caption, view, scope, hasPrev, note, pick, format }: {
+  caption: string; view: OverviewView; scope: Scope; hasPrev: boolean; note: (m: string) => string; pick: (s: Stat) => number | null; format: (n: number) => string;
 }) {
   const cell = (s: Stat | null) => {
     const v = s && pick(s);
@@ -253,8 +278,8 @@ function MonthTable({ caption, view, fy, hasPrev, note, pick, format }: {
       <thead>
         <tr>
           <th scope="col" className="text-left">เดือนจำหน่าย</th>
-          <th scope="col" className="text-right">ปีงบ {fy}</th>
-          {hasPrev && <th scope="col" className="text-right">ปีงบ {fy - 1}</th>}
+          <th scope="col" className="text-right">{scope.cur}</th>
+          {hasPrev && <th scope="col" className="text-right">{scope.prev}</th>}
         </tr>
       </thead>
       <tbody>
@@ -299,8 +324,8 @@ function Segmented<T extends string>({ label, options, labels, value, onChange }
   );
 }
 
-function AdjrwMatrix({ rows, months, fy, wards, exportHref, mode, stack, onMode, onStack }: {
-  rows: MatrixRow[]; months: string[]; fy: number; wards: Ward[]; exportHref: string;
+function AdjrwMatrix({ rows, months, note, scope, wards, exportHref, mode, stack, onMode, onStack }: {
+  rows: MatrixRow[]; months: string[]; note: (m: string) => string; scope: Scope; wards: Ward[]; exportHref: string;
   mode: "chart" | "table"; stack: "1" | "0"; onMode: (v: "chart" | "table") => void; onStack: (v: "1" | "0") => void;
 }) {
   // แถวรวมไม่วาดเป็นแท่ง เพราะนับซ้ำกับหอ ; ความสูงแท่งซ้อน = "รวม AdjRW ทุกแผนก" อยู่แล้ว
@@ -322,9 +347,9 @@ function AdjrwMatrix({ rows, months, fy, wards, exportHref, mode, stack, onMode,
     >
       {mode === "chart" ? (
         <StackedBarChart
-          label={`Sum AdjRW รายเดือน แยกแผนกบริการ ปีงบ ${fy}`}
+          label={`Sum AdjRW รายเดือน แยกแผนกบริการ ${scope.name}`}
           categoryHeader="เดือนจำหน่าย"
-          categories={months.map((m) => ({ key: m, label: monthMid(m), title: monthLong(m) }))}
+          categories={months.map((m) => ({ key: m, label: monthMid(m), title: `${monthLong(m)}${note(m)}` }))}
           series={wardRows.map((r) => ({ key: r.key, label: r.label, color: `var(${color.get(r.key) ?? "--chart-other"})` }))}
           values={months.map((_, i) => wardRows.map((r) => r.values[i] ?? 0))}
           format={adjrwText}
@@ -334,14 +359,14 @@ function AdjrwMatrix({ rows, months, fy, wards, exportHref, mode, stack, onMode,
       ) : (
         <div className="overflow-x-auto rounded-md border border-line">
           <table className="w-full border-collapse text-sm tabular-nums [&_td]:px-3 [&_td]:py-1.5 [&_td]:text-right [&_td]:whitespace-nowrap [&_th]:px-3 [&_th]:py-1.5 [&_th]:whitespace-nowrap [&_tr]:border-t [&_tr]:border-line">
-            <caption className="sr-only">Sum AdjRW รายเดือนแยกแผนกบริการ ปีงบ {fy}</caption>
+            <caption className="sr-only">Sum AdjRW รายเดือนแยกแผนกบริการ {scope.name}</caption>
             <thead className="bg-surface-sunken text-muted">
               <tr className="[&_th]:font-medium">
                 <th scope="col" className="sticky left-0 z-10 bg-surface-sunken text-left">แผนกบริการ</th>
                 {months.map((m) => (
-                  <th key={m} scope="col" className="text-right">{monthMid(m)}</th>
+                  <th key={m} scope="col" className="text-right">{monthMid(m)}{note(m)}</th>
                 ))}
-                <th scope="col" className="text-right">รวมปีงบ</th>
+                <th scope="col" className="text-right">{scope.total}</th>
               </tr>
             </thead>
             <tbody>
@@ -366,7 +391,7 @@ function AdjrwMatrix({ rows, months, fy, wards, exportHref, mode, stack, onMode,
 
 /* ---------- ตามหอผู้ป่วย ---------- */
 
-function Wards({ view, fy, onToggleHref }: { view: OverviewView; fy: number; onToggleHref: (code: string) => string }) {
+function Wards({ view, scope, onToggleHref }: { view: OverviewView; scope: Scope; onToggleHref: (code: string) => string }) {
   const router = useRouter();
   const total = view.wards.reduce((s, w) => s + w.stat.adjrw, 0);
   const picked = view.wards.filter((w) => w.selected).length;
@@ -389,7 +414,7 @@ function Wards({ view, fy, onToggleHref }: { view: OverviewView; fy: number; onT
   return (
     <div className="grid gap-4 lg:grid-cols-5">
       <Card id="ipd-ward-chart" title="Sum AdjRW ตามหอผู้ป่วย" className="lg:col-span-2" aside={<span className="tabular-nums">เลือก {picked}/{view.wards.length} หอ</span>}>
-        <RankedBarChart items={items} ariaLabel={`Sum AdjRW ตามหอผู้ป่วย ปีงบ ${fy}`} onSelect={onSelect} />
+        <RankedBarChart items={items} ariaLabel={`Sum AdjRW ตามหอผู้ป่วย ${scope.name}`} onSelect={onSelect} />
       </Card>
       <Card
         id="ipd-ward-table"
@@ -398,7 +423,7 @@ function Wards({ view, fy, onToggleHref }: { view: OverviewView; fy: number; onT
       >
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-sm">
-            <caption className="sr-only">สรุปตามหอผู้ป่วย ปีงบ {fy}</caption>
+            <caption className="sr-only">สรุปตามหอผู้ป่วย {scope.name}</caption>
             <thead className="text-xs text-muted">
               <tr>
                 <th scope="col" className="pb-2 text-left font-medium">หอผู้ป่วย</th>
@@ -457,10 +482,17 @@ export function IpdOverview({ title }: { title: ReactNode }) {
   const p = useUrlParams(PARAMS);
   const pathname = usePathname();
   const sp = useSearchParams();
-  const currentFy = fiscalYearOf(todayIso());
+  const today = todayIso();
+  const currentFy = fiscalYearOf(today);
   const fy = parseFiscalYear(p.fy, currentFy) ?? currentFy;
   const fyOptions = Array.from({ length: FY_BACK + 1 }, (_, i) => currentFy - i);
-  const { loading, data, error, retry } = useJson<OverviewResponse>(`/api/ipd/overview?fy=${fy}`);
+  // โหมดช่วงวันที่: useDateRange ปรับช่วงที่ผิด/ยาวเกินแล้ว ตัดวันอนาคตเพิ่ม (API ตอบ 400 ถ้า end เกินวันนี้)
+  const picked = useDateRange(RANGE_MAX_DAYS);
+  const range = p.start || p.end ? { start: picked.start > today ? today : picked.start, end: picked.end > today ? today : picked.end } : null;
+  const scopeQuery: Record<string, string> = range ? { start: range.start, end: range.end } : { fy: String(fy) };
+  const { loading, data, error, retry } = useJson<OverviewResponse>(`/api/ipd/overview?${new URLSearchParams(scopeQuery)}`);
+  // ป้ายตามข้อมูลที่ได้มา (ไม่ใช่ URL) จึงตรงกับตัวเลขที่แสดงเสมอ
+  const scope = useMemo(() => scopeOf(data?.fy ?? fy, data?.range ?? null, data?.prev_same != null), [data, fy]);
 
   const funds = useMemo(() => parseList(p.funds), [p.funds]);
   const wards = useMemo(() => parseList(p.wards), [p.wards]);
@@ -487,7 +519,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
     },
     [sp, pathname, wards, allWards],
   );
-  const exportHref = `/api/ipd/overview?${new URLSearchParams({ fy: String(fy), funds: p.funds, wards: p.wards, format: "xlsx" })}`;
+  const exportHref = `/api/ipd/overview?${new URLSearchParams({ ...scopeQuery, funds: p.funds, wards: p.wards, format: "xlsx" })}`;
 
   let body: ReactNode;
   if (error) {
@@ -508,13 +540,13 @@ export function IpdOverview({ title }: { title: ReactNode }) {
   } else if (!data || !view) {
     body = <IpdOverviewSkeleton />;
   } else if (!data.rows.length) {
-    body = <Notice icon={<CalendarX aria-hidden className="size-5" />} title={`ไม่มีผู้ป่วยจำหน่ายในปีงบ ${fy}`} />;
+    body = <Notice icon={<CalendarX aria-hidden className="size-5" />} title={`ไม่มีผู้ป่วยจำหน่ายใน${scope.name}`} />;
   } else if (!view.kpi.cur.n) {
     body = (
       <Notice
         icon={<CalendarX aria-hidden className="size-5" />}
         title="ไม่มีผู้ป่วยจำหน่ายของกองทุนและหอผู้ป่วยที่เลือก"
-        detail={`ปีงบ ${fy}`}
+        detail={scope.name}
         action={
           <button type="button" className={btn} onClick={() => p.set({ funds: null, wards: null })}>
             ล้างตัวกรอง
@@ -525,13 +557,14 @@ export function IpdOverview({ title }: { title: ReactNode }) {
   } else {
     body = (
       <div className="flex flex-col gap-4">
-        <KpiRow view={view} fy={fy} live={data.prev_same !== null} />
-        <Monthly view={view} fy={fy} data={data} />
-        <Wards view={view} fy={fy} onToggleHref={toggleHref} />
+        <KpiRow view={view} scope={scope} />
+        <Monthly view={view} scope={scope} data={data} />
+        <Wards view={view} scope={scope} onToggleHref={toggleHref} />
         <AdjrwMatrix
           rows={matrix}
           months={data.months}
-          fy={fy}
+          note={(m) => partialNote(data, m)}
+          scope={scope}
           wards={allWards}
           exportHref={exportHref}
           mode={p.mview === "table" ? "table" : "chart"}
@@ -551,20 +584,31 @@ export function IpdOverview({ title }: { title: ReactNode }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         {title}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-          <label className="flex items-center gap-2">
-            <span className="text-muted">ปีงบ</span>
-            <select
-              value={fy}
-              onChange={(e) => p.set({ fy: +e.target.value === currentFy ? null : e.target.value })}
-              className={`h-9 rounded-md border border-line bg-surface pr-8 pl-3 ${focusRing}`}
-            >
-              {fyOptions.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </label>
+          <select
+            aria-label="ช่วงข้อมูล"
+            value={range ? "range" : fy}
+            onChange={(e) => {
+              const v = e.target.value;
+              // เปลี่ยนเป็นช่วงวันที่: เริ่มจากปีงบที่ดูอยู่ (ไม่เกิน 366 วัน) ; เลือกปีงบ = ล้าง start/end
+              if (v === "range") p.set({ fy: null, ...fiscalYearRange(fy, today) });
+              else p.set({ fy: +v === currentFy ? null : v, start: null, end: null });
+            }}
+            className={`h-9 rounded-md border border-line bg-surface pr-8 pl-3 ${focusRing}`}
+          >
+            {fyOptions.map((y) => (
+              <option key={y} value={y}>
+                ปีงบ {y}
+              </option>
+            ))}
+            <option value="range">กำหนดช่วงวันที่</option>
+          </select>
+          {range && (
+            <DateRangeFilter
+              maxDays={RANGE_MAX_DAYS}
+              hideLabels
+              labels={{ preset: "ช่วงวันที่จำหน่ายสำเร็จรูป", start: "จำหน่ายตั้งแต่", end: "จำหน่ายถึง" }}
+            />
+          )}
           <MultiSelect label="กองทุน" groups={fundGroups} value={funds} onChange={(v) => p.set({ funds: v.join(",") || null })} allLabel="ทุกกองทุน" />
           <MultiSelect
             label="หอผู้ป่วย"
