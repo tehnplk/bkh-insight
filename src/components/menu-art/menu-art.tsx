@@ -139,6 +139,14 @@ const ARTS = {
       <rect className={A} x="20" y="33" width="22" height="8" rx="4"/>
     </>
   ),
+  opClock: (
+    <>
+      <circle cx="12" cy="13" r="5"/>
+      <path d="M3 31c0-5 4-9 9-9s9 4 9 9"/>
+      <circle className={A} cx="33" cy="29" r="11"/>
+      <path d="M33 22v7l5 3"/>
+    </>
+  ),
   ipList: (
     <>
       <path d="M4 14v17M4 25h19v6M23 25v-3a3 3 0 0 0-3-3h-8v6"/>
