@@ -299,3 +299,141 @@ export function adjrwMatrix(data: OverviewResponse, funds: string[], wards: stri
       ]
     : [];
 }
+
+/* ---------- บทสรุปอัตโนมัติ (ส่วน "วิเคราะห์ข้อมูล จากกราฟ") ---------- */
+
+const nf = (d: number) => new Intl.NumberFormat("th-TH", { minimumFractionDigits: d, maximumFractionDigits: d });
+/** รูปแบบตัวเลขของหน้า (วันนอน/% 1 ตำแหน่ง, AdjRW 2, CMI 4) ใช้ทั้งหน้าและบทสรุป */
+export const f1 = nf(1), f2 = nf(2), f4 = nf(4);
+/** เท่ากับ formatCount ของ @/lib/number-format (ไฟล์นี้ import ค่าไม่ได้) */
+const count = (n: number) => nf(0).format(n);
+// shortcut: สำเนา THAI_MONTHS_SHORT ของ @/lib/thai-date เพราะไฟล์นี้ import ค่าไม่ได้ ; ถ้า test อ่าน alias ได้ให้ import แทน
+const MONTHS_SHORT = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+const monthText = (m: string) => `${MONTHS_SHORT[+m.slice(5, 7) - 1]} ${+m.slice(0, 4) + 543}`;
+const dateText = (iso: string) => `${+iso.slice(8, 10)} ${monthText(iso)}`;
+const monthsText = (a: string, b: string) =>
+  a === b ? monthText(a) : a.slice(0, 4) === b.slice(0, 4) ? `${MONTHS_SHORT[+a.slice(5, 7) - 1]}–${monthText(b)}` : `${monthText(a)}–${monthText(b)}`;
+const lastDay = (m: string) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+const cmiStr = (n: number | null) => (n === null ? "–" : f4.format(n));
+/** +12.34 / −12.34 (U+2212) */
+const signed = (n: number, fmt: (a: number) => string) => {
+  const s = fmt(Math.abs(n));
+  return /[1-9]/.test(s) ? `${n < 0 ? "−" : "+"}${s}` : s;
+};
+const dir = (pct: number) => (Math.abs(pct) < 0.05 ? "เท่าเดิม" : `${pct > 0 ? "เพิ่มขึ้น" : "ลดลง"} ${f1.format(Math.abs(pct))}%`);
+/** " ลดลง 22.0% (จาก 1,953)" ; เทียบไม่ได้ = "" */
+function vs(cur: number | null, prev: number | null, fmt: (n: number) => string) {
+  const c = change(cur, prev);
+  return c === null ? "" : ` ${dir(c)} (จาก ${fmt(prev!)})`;
+}
+
+/**
+ * บทสรุปจากตัวเลขของหน้า (กองทุน/หอที่เลือก) เป็นย่อหน้า ; ข้อเท็จจริงเท่านั้น ไม่อ้างสาเหตุ
+ * ช่วงที่เทียบ: ปีงบ = เดือนที่จบแล้ว เทียบเดือนเดียวกันของปีงบก่อน (ไม่มีเดือนที่จบ = ทั้งที่มี เทียบ prev_same) ; ช่วงวันที่ = ทั้งช่วงเทียบช่วงเดียวกันปีก่อน
+ */
+export function buildAnalysis(data: OverviewResponse, funds: string[], wards: string[]): string[] {
+  const sel = keepKnown(wards, wardList(data.rows).map((w) => w.code));
+  const cur = select(data.rows, funds, sel);
+  const last = data.through.slice(0, 7);
+  const upTo = data.months.filter((m) => m <= last);
+  const lastDone = +data.through.slice(8, 10) === lastDay(last);
+  const done = data.range ? upTo : upTo.filter((m) => m < last || lastDone);
+  const partial = !done.length;
+  const months = partial ? upTo : done;
+  if (!months.length) return [];
+  const inMonths = new Set(months);
+  const prevMonths = new Set(months.map((m) => `${+m.slice(0, 4) - 1}${m.slice(4)}`));
+  const curRows = cur.filter((r) => inMonths.has(r.month));
+  const prevRows = select(partial && data.prev_same ? data.prev_same : data.prev, funds, sel).filter((r) => prevMonths.has(r.month));
+  const c = stat(curRows);
+  const p = stat(prevRows);
+  const hasPrev = p.n > 0;
+
+  const span = monthsText(months[0], months.at(-1)!);
+  const period = data.range
+    ? `ช่วงวันที่จำหน่าย ${dateText(data.range.start)} – ${dateText(data.range.end)}${hasPrev ? " เทียบกับช่วงเดียวกันปีก่อน" : ""}`
+    : `${span}${partial ? ` ถึงวันที่ ${dateText(data.through)}` : ""} (ปีงบ ${data.fy}${partial ? " ยังไม่ครบเดือน" : ""})${hasPrev ? ` เทียบกับช่วงเดียวกันของปีงบ ${data.fy! - 1}` : ""}`;
+
+  // หมายเหตุ: เดือนที่ไม่นำมาเทียบ และรายที่ยังไม่ได้จัดกลุ่ม DRG ในช่วงที่เทียบ
+  const notes = upTo.filter((m) => !inMonths.has(m)).map((m) => {
+    const s = stat(cur.filter((r) => r.month === m));
+    const pending = s.n - s.adjrwN;
+    return `ข้อมูล ${monthText(m)} ยังไม่ครบเดือน (ถึง ${dateText(data.through)})${pending > 0 ? ` และยังไม่ได้จัดกลุ่ม DRG ${count(pending)} ราย` : ""} จึงไม่นำมาเทียบ`;
+  });
+  if (c.n - c.adjrwN > 0) notes.push(`ในช่วงที่เทียบยังไม่ได้จัดกลุ่ม DRG ${count(c.n - c.adjrwN)} ราย (ไม่นับใน CMI)`);
+  const note = notes.length ? [`หมายเหตุ: ${notes.join(" ; ")}`] : [];
+  if (!c.n) return [`${period}: ไม่มีผู้ป่วยจำหน่าย`, ...note];
+
+  const out: string[] = [];
+
+  // ก. ภาพรวม + เดือนล่าสุดที่ครบเทียบเดือนก่อนหน้า
+  let overall = `${period}: จำหน่าย ${count(c.n)} ราย${vs(c.n, p.n, count)}, Sum AdjRW ${f2.format(c.adjrw)}${vs(c.adjrw, p.adjrw, (n) => f2.format(n))}, CMI ${cmiStr(cmi(c))}${vs(cmi(c), cmi(p), cmiStr)}`;
+  const full = data.range ? months.filter((m) => !partialDays(m, data.range!.start, data.range!.end)) : done;
+  if (full.length >= 2) {
+    const [a, b] = full.slice(-2).map((m) => stat(curRows.filter((r) => r.month === m)));
+    if (a.n) overall += ` ; ${monthText(full.at(-1)!)} เทียบกับ ${monthText(full.at(-2)!)}: จำหน่าย ${count(b.n)} ราย${vs(b.n, a.n, count)}, Sum AdjRW ${f2.format(b.adjrw)}${vs(b.adjrw, a.adjrw, (n) => f2.format(n))}`;
+  }
+  out.push(overall);
+
+  const names = new Map([...data.prev, ...data.rows].map((r) => [r.ward, r.ward_name]));
+  const codes = [...new Set([...curRows, ...prevRows].map((r) => r.ward))].sort();
+  const per = codes.map((code) => ({
+    name: names.get(code) ?? code,
+    cur: stat(curRows.filter((r) => r.ward === code)),
+    prev: stat(prevRows.filter((r) => r.ward === code)),
+  }));
+
+  // ข. หอที่ทำให้ Sum AdjRW เปลี่ยนมากสุด
+  if (hasPrev && per.length >= 2) {
+    const moved = per
+      .map((w) => ({ ...w, d: w.cur.adjrw - w.prev.adjrw }))
+      .filter((w) => Math.abs(w.d) >= 0.005)
+      .sort((a, b) => Math.abs(b.d) - Math.abs(a.d))
+      .slice(0, 2);
+    if (moved.length) {
+      const one = (w: (typeof moved)[number]) => `${w.name} ${signed(w.d, (n) => f2.format(n))} (จำหน่าย ${signed(w.cur.n - w.prev.n, count)} ราย)`;
+      let text = `หอที่ Sum AdjRW เปลี่ยนมากสุด: ${moved.map(one).join(" รองลงมา ")}`;
+      const total = c.adjrw - p.adjrw;
+      const top = moved[0];
+      const rest = change(c.adjrw - top.cur.adjrw, p.adjrw - top.prev.adjrw);
+      if (total && top.d / total >= 0.5 && rest !== null) text += ` ; ถ้าไม่นับ ${top.name} Sum AdjRW ${dir(rest)}`;
+      out.push(text);
+    }
+  }
+
+  // ค. หอเด่น: Sum AdjRW สูงสุด, CMI สูงสุด (≥ 20 ราย), CMI เปลี่ยนเกิน ±0.1 (≥ 20 รายทั้งสองช่วง)
+  const here = per.filter((w) => w.cur.n);
+  if (here.length >= 2) {
+    const big = here.reduce((a, b) => (b.cur.adjrw > a.cur.adjrw ? b : a));
+    const parts = [`หอที่ Sum AdjRW สูงสุดคือ ${big.name} ${f2.format(big.cur.adjrw)} (CMI ${cmiStr(cmi(big.cur))}, วันนอนเฉลี่ย ${avgLos(big.cur) === null ? "–" : f1.format(avgLos(big.cur)!)} วัน)`];
+    const many = here.filter((w) => w.cur.n >= 20 && cmi(w.cur) !== null);
+    if (many.length) {
+      const hi = many.reduce((a, b) => (cmi(b.cur)! > cmi(a.cur)! ? b : a));
+      parts.push(`หอที่ CMI สูงสุด (หอที่มีตั้งแต่ 20 ราย) คือ ${hi.name} ${cmiStr(cmi(hi.cur))}`);
+    }
+    const shift = hasPrev
+      ? many
+          .filter((w) => w.prev.n >= 20 && cmi(w.prev) !== null && Math.abs(cmi(w.cur)! - cmi(w.prev)!) > 0.1)
+          .sort((a, b) => Math.abs(cmi(b.cur)! - cmi(b.prev)!) - Math.abs(cmi(a.cur)! - cmi(a.prev)!))
+          .slice(0, 3)
+      : [];
+    if (shift.length) parts.push(`หอที่ CMI เปลี่ยนเกิน 0.1 จากปีก่อน: ${shift.map((w) => `${w.name} ${cmiStr(cmi(w.cur))} (จาก ${cmiStr(cmi(w.prev))})`).join(", ")}`);
+    out.push(parts.join(" ; "));
+  }
+
+  // ง. วันนอนเฉลี่ย และผู้เสียชีวิต
+  const los = avgLos(c);
+  const rate = deathRate(c)!;
+  const prevRate = deathRate(p);
+  const died = here.filter((w) => w.cur.deaths).sort((a, b) => b.cur.deaths - a.cur.deaths);
+  out.push(
+    [
+      los === null ? "" : `วันนอนเฉลี่ย ${f1.format(los)} วัน${c.homeExcluded ? " (ไม่รวม Home ward)" : ""}${vs(los, avgLos(p), (n) => `${f1.format(n)} วัน`)}`,
+      c.deaths
+        ? `ผู้เสียชีวิต ${count(c.deaths)} ราย อัตราตาย ${f2.format(rate)}%${hasPrev && prevRate !== null ? ` (ปีก่อน ${count(p.deaths)} ราย ${f2.format(prevRate)}%)` : ""} อยู่ที่ ${died.map((w) => `${w.name} ${count(w.cur.deaths)} ราย`).join(", ")}`
+        : `ไม่มีผู้เสียชีวิต${hasPrev ? ` (ปีก่อน ${count(p.deaths)} ราย)` : ""}`,
+    ].filter(Boolean).join(" ; "),
+  );
+
+  return [...out, ...note];
+}
