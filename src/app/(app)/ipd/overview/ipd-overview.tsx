@@ -13,7 +13,7 @@ import { storageUser, usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { FY_BACK, fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
-  RANGE_MAX_DAYS, adjrwMatrix, avgLos, buildView, change, cmi, deathRate, keepKnown, parseList, partialDays, sameDayLastYear, toggleWard, wardList,
+  RANGE_MAX_DAYS, adjrwMatrix, avgLos, buildAnalysis, buildView, f1, f2, f4, change, cmi, deathRate, keepKnown, parseList, partialDays, sameDayLastYear, toggleWard, wardList,
   type MatrixRow, type OverviewResponse, type OverviewView, type Stat, type Ward,
 } from "@/app/api/ipd/overview/overview";
 import { useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
@@ -46,8 +46,6 @@ const PRINT_CSS = `@media print {
 /** ความกว้างกราฟตอนพิมพ์: A4 ขอบ 12 มม. เหลือ 186 มม. (96 px/นิ้ว) ลบ padding การ์ด p-5 สองข้าง ; ทุกการ์ดเต็มความกว้างเพราะกระดาษแคบกว่า breakpoint md */
 const PRINT_CHART_W = Math.floor((186 / 25.4) * 96) - 40;
 
-const nf = (d: number) => new Intl.NumberFormat("th-TH", { minimumFractionDigits: d, maximumFractionDigits: d });
-const f1 = nf(1), f2 = nf(2), f4 = nf(4);
 const adjrwText = (n: number) => f2.format(n);
 const cmiText = (n: number | null) => (n === null ? "–" : f4.format(n));
 const losText = (n: number | null) => (n === null ? "–" : f1.format(n));
@@ -511,35 +509,56 @@ function PrintHeader({ data, filters }: { data: OverviewResponse; filters: strin
   );
 }
 
-/** ข้อความวิเคราะห์ของผู้ใช้ จำใน localStorage ต่อผู้ใช้ต่อปีงบ/ช่วง (ไม่บันทึกลงฐาน) ; ตอนพิมพ์เป็นย่อหน้าธรรมดา ว่าง = ไม่พิมพ์ส่วนนี้ */
-function Analysis({ storageKey }: { storageKey: string }) {
-  const [text, setText] = useState(() => {
+/**
+ * ช่องวิเคราะห์ช่องเดียว: ยังไม่แก้ = บทสรุปอัตโนมัติล่าสุดตามข้อมูล/ตัวกรอง (buildAnalysis ไม่บันทึก) ;
+ * แก้แล้ว = ข้อความที่แก้ จำใน localStorage ต่อผู้ใช้ต่อปีงบ/ช่วง (ไม่ลงฐาน ; ข้อความเก่าที่มีแค่ความเห็นถือว่าแก้แล้ว)
+ * ตอนพิมพ์เป็นย่อหน้า ว่าง = ไม่พิมพ์ส่วนนี้
+ */
+function Analysis({ storageKey, summary }: { storageKey: string; summary: string }) {
+  const [saved, setSaved] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(storageKey) ?? "";
+      return localStorage.getItem(storageKey);
     } catch {
-      return "";
+      return null;
     }
   });
-  const save = (v: string) => {
-    setText(v);
+  const text = saved ?? summary;
+  const save = (v: string | null) => {
+    // แก้จนตรงกับบทสรุปอัตโนมัติ = กลับเป็นยังไม่แก้ ; ลบจนว่าง = แก้แล้ว (บันทึก "" ไว้ ไม่ให้บทสรุปกลับมาเอง)
+    const next = v === summary ? null : v;
+    setSaved(next);
     try {
-      if (v.trim()) localStorage.setItem(storageKey, v);
-      else localStorage.removeItem(storageKey);
+      if (next === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, next);
     } catch {
-      // storage ใช้ไม่ได้ = พิมพ์ได้แต่ไม่จำ
+      // storage ใช้ไม่ได้ = แก้ได้แต่ไม่จำ
     }
+  };
+  const reset = () => {
+    if (window.confirm("แทนที่ข้อความที่แก้ไว้ด้วยบทสรุปอัตโนมัติจากข้อมูลปัจจุบัน? ข้อความที่แก้ไว้จะหาย")) save(null);
   };
   return (
     <section aria-labelledby="ipd-analysis" className={`${card} p-5 print:p-0 print:shadow-none print:ring-0 ${text.trim() ? "" : "print:hidden"}`}>
-      <h2 id="ipd-analysis" className="text-title">
-        <label htmlFor="ipd-analysis-text">วิเคราะห์ข้อมูล จากกราฟ</label>
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <h2 id="ipd-analysis" className="text-title">
+          <label htmlFor="ipd-analysis-text">วิเคราะห์ข้อมูล จากกราฟ</label>
+        </h2>
+        <div className="flex items-center gap-2 print:hidden">
+          <Chip tone="neutral">{saved === null ? "สรุปจากข้อมูลอัตโนมัติ" : "แก้ไขแล้ว"}</Chip>
+          {saved !== null && saved !== summary && summary && (
+            <button type="button" onClick={reset} className={btn}>
+              ใช้บทสรุปอัตโนมัติใหม่
+            </button>
+          )}
+        </div>
+      </div>
+      {/* field-sizing สูงตามข้อความ ; browser ที่ไม่รองรับใช้ rows ตามจำนวนบรรทัด */}
       <textarea
         id="ipd-analysis-text"
-        rows={6}
+        rows={Math.max(6, text.split("\n").length + 1)}
         value={text}
         onChange={(e) => save(e.target.value)}
-        className={`mt-3 block w-full resize-y rounded-md border border-line bg-surface px-3 py-2 text-base print:hidden ${focusRing}`}
+        className={`mt-3 block min-h-36 w-full resize-y rounded-md border border-line bg-surface px-3 py-2 text-base field-sizing-content print:hidden ${focusRing}`}
       />
       <p className="mt-2 hidden text-base whitespace-pre-wrap print:block">{text}</p>
     </section>
@@ -570,6 +589,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
   const allWards = useMemo(() => (data ? wardList(data.rows) : []), [data]);
   const view = useMemo(() => (data ? buildView(data, funds, wards) : null), [data, funds, wards]);
   const matrix = useMemo(() => (data ? adjrwMatrix(data, funds, wards) : []), [data, funds, wards]);
+  const summary = useMemo(() => (data ? buildAnalysis(data, funds, wards).join("\n\n") : ""), [data, funds, wards]);
 
   // ค่าที่จำไว้จากปีงบอื่นแต่ไม่มีในปีงบนี้: ตัดทิ้งเงียบๆ (ไม่ให้หน้าว่าง) และเขียน URL/ที่จำใหม่
   const cleanWards = data ? keepKnown(wards, allWards.map((w) => w.code)).join(",") : p.wards;
@@ -686,7 +706,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
           onMode={(v) => p.set({ mview: v === "table" ? v : null })}
           onStack={(v) => p.set({ mstack: v === "0" ? v : null })}
         />
-        {noteKey && <Analysis key={noteKey} storageKey={noteKey} />}
+        {noteKey && <Analysis key={noteKey} storageKey={noteKey} summary={summary} />}
       </div>
     );
   }
