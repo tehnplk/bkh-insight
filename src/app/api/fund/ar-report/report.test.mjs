@@ -1,7 +1,7 @@
 // รัน: node --test src/app/api/fund/ar-report/report.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BALANCE_SQL, DAILY_SQL, parseSigners, toReport } from "./report.ts";
+import { BALANCE_SQL, DAILY_BY_DAY_SQL, DAILY_SQL, parseSigners, splitDays, toReport } from "./report.ts";
 
 test("จำนวนรวมใช้ total_n ไม่ใช่ผลรวมแถว ; เงินรวมปัด 2 ตำแหน่ง ; แถว NULL = ยังไม่กำหนดบัญชี", () => {
   const raw = [
@@ -39,4 +39,22 @@ test("parseSigners: ครบ 3 ช่อง slot ไม่ซ้ำ หัว�
   assert.equal(parseSigners({ signers: [{ slot: 1, role_label: "a" }, { slot: 1, role_label: "b" }, { slot: 2, role_label: "c" }] }).ok, false);
   assert.equal(parseSigners({ signers: [{ slot: 1, role_label: "" }, { slot: 2, role_label: "b" }, { slot: 3, role_label: "c" }] }).ok, false);
   assert.equal(parseSigners(null).ok, false);
+});
+
+test("splitDays: ใบละวันที่มีรายการ ; จำนวนรวมใช้ total_n ของวันนั้น ; SQL รายวันนับต่อวัน", () => {
+  const days = splitDays([
+    { ref_date: "2026-11-01", account_code: "1102050101.201", account_name: "UC", n: "5", gross: "100", booked: "90", diff: "10", total_n: "6" },
+    { ref_date: "2026-11-01", account_code: "1102050101.216", account_name: "CR", n: "2", gross: "20", booked: "20", diff: "0", total_n: "6" },
+    { ref_date: "2026-11-03", account_code: "1102050101.201", account_name: "UC", n: "1", gross: "7.5", booked: "7.5", diff: "0", total_n: "1" },
+  ]);
+  assert.deepEqual(days.map((d) => [d.date, d.rows.length, d.total.n, d.total.money]), [
+    ["2026-11-01", 2, 6, [120, 110, 10]],
+    ["2026-11-03", 1, 1, [7.5, 7.5, 0]],
+  ]);
+  assert.deepEqual(splitDays([]), []);
+  assert.match(DAILY_BY_DAY_SQL, /GROUP BY ref_date, account_code/);
+  assert.match(DAILY_BY_DAY_SQL, /FROM d GROUP BY ref_date\)/);
+  assert.match(DAILY_BY_DAY_SQL, /JOIN t ON t\.ref_date = x\.ref_date/);
+  assert.doesNotMatch(DAILY_SQL, /ref_date,|GROUP BY ref_date/);
+  assert.match(DAILY_SQL, /CROSS JOIN t/);
 });

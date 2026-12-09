@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useId, useState, useSyncExternalStore, useTransition } from "react";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { formatBaht, formatCount } from "@/lib/number-format";
+import { storageUser } from "@/lib/persisted-filter";
 import { THAI_MONTHS, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
-import { DEFAULT_SIGNERS, MAX_DAYS, REPORTS, type PatientType, type ReportKind, type Signer } from "@/app/api/fund/ar-report/report";
+import { DEFAULT_SIGNERS, MAX_DAYS, MAX_PRINT_DAYS, REPORTS, type PatientType, type ReportKind, type Signer } from "@/app/api/fund/ar-report/report";
 import type { ArReport } from "@/app/api/fund/ar-report/route";
 import type { SignerList } from "@/app/api/fund/ar-report/signers/route";
 import { Notice, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
@@ -19,8 +20,24 @@ const TYPES: { key: PatientType; label: string }[] = [
   { key: "OP", label: "ผู้ป่วยนอก (OP)" },
   { key: "IP", label: "ผู้ป่วยใน (IP)" },
 ];
-const TH = "px-3 py-2 font-medium";
-const TD = "px-3 py-1.5";
+const TH = "px-3 py-2 align-bottom font-medium print:px-1.5";
+const TD = "px-3 py-1.5 print:px-1.5";
+// หัวคอลัมน์ตัวเลข: บนจอบรรทัดเดียว ตอนพิมพ์ตัดที่ช่องว่างได้ ("ค่าใช้จ่ายจริง" / "(บาท)") ชื่อบัญชีจะได้พื้นที่เหลือ ; เซลล์ตัวเลขใช้ `num` (nowrap)
+const NUM_TH = "text-right tabular-nums whitespace-nowrap print:whitespace-normal";
+const checkbox = `size-4 cursor-pointer accent-accent ${focusRing}`;
+const SIGN_COLS: Record<number, string> = { 1: "grid-cols-1", 2: "grid-cols-2", 3: "grid-cols-3" };
+const SIGN_EVENT = "bkh-ar-report-signers";
+/** หัวคอลัมน์ตัวเลข: แยกที่ " (" ตัวสุดท้าย ชื่อกับหน่วยเป็นก้อน nowrap ตอนพิมพ์จึงตัดได้แค่ระหว่างสองก้อน (สูงสุด 2 บรรทัด ฟอนต์ไทยไม่ตัดกลางคำ) */
+function NumHead({ text }: { text: string }) {
+  const i = text.lastIndexOf(" (");
+  if (i < 0) return <>{text}</>;
+  return (
+    <>
+      <span className="whitespace-nowrap">{text.slice(0, i)}</span>{" "}
+      <span className="whitespace-nowrap">{text.slice(i + 1)}</span>
+    </>
+  );
+}
 const BLANK_NAME = "..............................";
 
 // ตอนพิมพ์: ซ่อน sidebar/topbar (:has ซ้อนกันไม่ได้ ซ้อนแล้วทั้งกฎถูกทิ้ง) ของ AppShell ให้เหลือแค่ <main> ปลดความสูง/scroll ของ shell ให้ตารางยาวขึ้นหน้าใหม่ได้
@@ -63,32 +80,32 @@ function ReportSheet({ data, signers, printedAt }: { data: ArReport; signers: Si
   const def = REPORTS[data.report];
   const type = TYPES.find((t) => t.key === data.patient_type)!.label;
   const s = formatThaiDate(data.start, "long"), e = formatThaiDate(data.end, "long");
+  const titleId = useId();
   const title = `${def.title}${type}${data.month ? ` ประจำเดือน${monthLong(data.month)}` : ""}`;
   const sub = data.month ? `ณ วันที่ ${e}` : data.start === data.end ? `ประจำวันที่ ${s}` : `ระหว่างวันที่ ${s} ถึง ${e}`;
 
   return (
-    <article aria-labelledby="ar-report-title" className="flex flex-col gap-4">
+    <article aria-labelledby={titleId} className="mx-auto flex w-full max-w-5xl flex-col gap-4 print:max-w-none">
       <div className="flex flex-col items-center gap-0.5 text-center">
-        <h2 id="ar-report-title" className="text-title">{title}</h2>
+        <h2 id={titleId} className="text-title">{title}</h2>
         <p className="text-base">{sub}</p>
-        <p className="text-sm text-muted">พิมพ์เมื่อ {printedAt}</p>
       </div>
       <div className="overflow-x-auto rounded-lg border border-line print:overflow-visible">
-        <table className="w-full border-collapse text-sm tabular-nums">
+        <table className="w-full border-collapse text-sm tabular-nums print:text-xs">
           <caption className="sr-only">{title} {sub}</caption>
           <thead className="bg-surface-sunken text-left text-grid-head text-muted">
             <tr>
               <th scope="col" className={TH}>{def.code}</th>
               <th scope="col" className={`${TH} w-full`}>ชื่อบัญชี</th>
-              <th scope="col" className={`${TH} ${num}`}>{def.count}</th>
-              {def.money.map((m) => <th key={m.key} scope="col" className={`${TH} ${num}`}>{m.header}</th>)}
+              <th scope="col" className={`${TH} ${NUM_TH}`}><NumHead text={def.count} /></th>
+              {def.money.map((m) => <th key={m.key} scope="col" className={`${TH} ${NUM_TH}`}><NumHead text={m.header} /></th>)}
             </tr>
           </thead>
           <tbody>
             {data.rows.map((r) => (
               <tr key={r.account_code ?? "null"} className="border-t border-line">
                 <td className={`${TD} whitespace-nowrap`}>{r.account_code ?? <span className="text-muted">–</span>}</td>
-                <td className={`${TD} ${r.account_code ? "" : "text-warning"}`}>{r.account_name}</td>
+                <td className={`${TD} print:whitespace-nowrap ${r.account_code ? "" : "text-warning"}`}>{r.account_name}</td>
                 <td className={`${TD} ${num}`}>{formatCount(r.n)}</td>
                 {r.money.map((v, i) => <td key={i} className={`${TD} ${num}`}>{formatBaht(v)}</td>)}
               </tr>
@@ -103,15 +120,21 @@ function ReportSheet({ data, signers, printedAt }: { data: ArReport; signers: Si
           </tfoot>
         </table>
       </div>
-      <div className="ar-sign mt-10 grid grid-cols-3 gap-6 text-center text-base">
-        {signers.map((s) => (
-          <div key={s.slot} className="flex flex-col items-center gap-1">
-            <span>{s.role_label}</span>
-            <span aria-hidden="true" className="mt-10 w-full max-w-56 border-b border-dotted border-foreground" />
-            <span>({s.person_name ?? BLANK_NAME})</span>
-            <span>{s.position ?? ""}</span>
+      {/* ar-sign: ส่วนลงนามกับบรรทัด "พิมพ์เมื่อ" ไม่แยกหน้ากัน */}
+      <div className="ar-sign flex flex-col gap-4">
+        {signers.length > 0 && (
+          <div className={`mt-10 grid gap-6 text-center text-base ${SIGN_COLS[signers.length]}`}>
+            {signers.map((s) => (
+              <div key={s.slot} className="flex flex-col items-center gap-1">
+                <span>{s.role_label}</span>
+                <span aria-hidden="true" className="mt-10 w-full max-w-56 border-b border-dotted border-foreground" />
+                <span>({s.person_name ?? BLANK_NAME})</span>
+                <span>{s.position ?? ""}</span>
+              </div>
+            ))}
           </div>
-        ))}
+        )}
+        <p className="text-right text-sm text-muted">พิมพ์เมื่อ {printedAt}</p>
       </div>
     </article>
   );
@@ -155,6 +178,33 @@ function SignerEditor({ initial, onSaved }: { initial: Signer[]; onSaved: () => 
   );
 }
 
+/** ผู้ลงนามที่ไม่ติ๊ก (slot) จำต่อผู้ใช้ แยกตามชนิดรายงาน × OP/IP ; ไม่มีที่จำ = ติ๊กทุกช่อง */
+function useSignerPick(kind: ReportKind, pt: PatientType, all: Signer[]) {
+  const key = `bkh:ar-report-signers:${storageUser()}:${kind}:${pt}`;
+  const raw = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener(SIGN_EVENT, cb);
+      window.addEventListener("storage", cb);
+      return () => { window.removeEventListener(SIGN_EVENT, cb); window.removeEventListener("storage", cb); };
+    },
+    () => { try { return localStorage.getItem(key); } catch { return null; } },
+    () => null,
+  );
+  let off: number[] = [];
+  try { off = (JSON.parse(raw ?? "[]") as unknown[]).filter((n): n is number => typeof n === "number"); } catch { /* ค่าเสีย = ติ๊กทุกช่อง */ }
+  const toggle = (slot: number, on: boolean) => {
+    const next = on ? off.filter((n) => n !== slot) : [...off, slot];
+    try {
+      if (next.length) localStorage.setItem(key, JSON.stringify(next));
+      else localStorage.removeItem(key);
+      window.dispatchEvent(new Event(SIGN_EVENT));
+    } catch {
+      // shortcut: storage ใช้ไม่ได้ = เลือกผู้ลงนามไม่ได้ (ติ๊กทุกช่อง) ถ้าต้องการให้เก็บใน state แทน
+    }
+  };
+  return { shown: all.filter((s) => !off.includes(s.slot)), off, toggle };
+}
+
 export function ArReportView() {
   const today = todayIso();
   const { report, type, month, set } = useUrlParams(["report", "type", "month"] as const);
@@ -163,9 +213,15 @@ export function ArReportView() {
   const { start, end } = useDateRange(MAX_DAYS);
   const m = /^\d{4}-\d{2}$/.test(month) && month >= LEDGER_START.slice(0, 7) && month <= today.slice(0, 7) ? month : defaultMonth(today);
   const query = new URLSearchParams(kind === "daily" ? { report: kind, type: pt, start, end } : { report: kind, type: pt, month: m }).toString();
-  const { data, error, loading, retry } = useJson<ArReport>(`/api/fund/ar-report?${query}`);
+  // ช่วงหลายวัน: พิมพ์ใบละวัน (โหลดพร้อมกันเลย เพราะ beforeprint รอ async ไม่ได้)
+  const span = (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1;
+  const byDay = kind === "daily" && span > 1 && span <= MAX_PRINT_DAYS;
+  const { data, error, loading, retry } = useJson<ArReport>(`/api/fund/ar-report?${query}${byDay ? "&by=day" : ""}`);
+  const days = byDay && data?.days?.length ? data.days : null;
   const signers = useJson<SignerList>("/api/fund/ar-report/signers");
   const [printedAt, setPrintedAt] = useState(printedNow);
+  const signerList = signers.data?.signers ?? DEFAULT_SIGNERS;
+  const pick = useSignerPick(kind, pt, signerList);
 
   useEffect(() => {
     const onPrint = () => setPrintedAt(printedNow());
@@ -185,9 +241,21 @@ export function ArReportView() {
           <MonthSelect value={m} from={LEDGER_START} onChange={(v) => set({ month: v })} />
         )}
         <div className="ml-auto flex items-center gap-2">
+          {kind === "daily" && span > MAX_PRINT_DAYS && (
+            <span className="text-sm text-muted">ช่วงเกิน {MAX_PRINT_DAYS} วัน พิมพ์รวมทั้งช่วง ไม่แยกรายวัน</span>
+          )}
           <a href={`/api/fund/ar-report?${query}&format=xlsx`} download className={btn}>ส่งออก Excel</a>
           <button type="button" disabled={!data} onClick={() => window.print()} className={primary}>พิมพ์</button>
         </div>
+      </div>
+      <div role="group" aria-label="ผู้ลงนาม" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm print:hidden">
+        <span className="text-muted">ผู้ลงนาม</span>
+        {signerList.map((s) => (
+          <label key={s.slot} className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={!pick.off.includes(s.slot)} onChange={(e) => pick.toggle(s.slot, e.target.checked)} className={checkbox} />
+            {s.role_label}
+          </label>
+        ))}
       </div>
       <p className="text-sm text-muted print:hidden">สมุดลูกหนี้เริ่ม {formatThaiDate(LEDGER_START)} ไม่มียอดยกมาก่อนวันนั้น</p>
       {error ? (
@@ -196,7 +264,18 @@ export function ArReportView() {
         <Skeleton rows={8} />
       ) : (
         <div aria-busy={loading}>
-          <ReportSheet data={data} signers={signers.data?.signers ?? DEFAULT_SIGNERS} printedAt={printedAt} />
+          <div className={days ? "print:hidden" : ""}>
+            <ReportSheet data={data} signers={pick.shown} printedAt={printedAt} />
+          </div>
+          {days && (
+            <div className="hidden print:block">
+              {days.map((d, i) => (
+                <div key={d.date} className={i < days.length - 1 ? "break-after-page" : ""}>
+                  <ReportSheet data={{ ...data, start: d.date, end: d.date, rows: d.rows, total: d.total }} signers={pick.shown} printedAt={printedAt} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {signers.data?.can_edit && (
