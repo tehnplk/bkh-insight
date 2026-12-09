@@ -374,6 +374,16 @@ export function repOnlyCents(
   return Math.max(cents(repPay(keys, amounts, rule.rep_sub_funds, subs).rep_amount ?? 0), 0);
 }
 
+/**
+ * ป้ายกองทุนย่อยที่แสดง: LENS (เลนส์แก้วตาเทียม) เป็นส่วนหนึ่งของ INST ไม่ใช่เคลมที่สอง จึงรวมเป็นหมายเหตุของ INST
+ * ("INST 2,800.00 (เป็นค่าเลนส์ 2,800.00)") เมื่อมีทั้งคู่ ; LENS อย่างเดียวยังเป็นป้ายของตัวเอง ; ข้อมูลและตัวกรอง subfund ไม่เปลี่ยน
+ */
+export function subfundBadges(list: SubFund[]): { fund: SubFund; lens?: SubFund }[] {
+  const inst = list.find((f) => f.code === "INST"), lens = list.find((f) => f.code === "LENS");
+  if (!inst || !lens) return list.map((fund) => ({ fund }));
+  return list.filter((f) => f !== lens).map((fund) => (fund === inst ? { fund, lens } : { fund }));
+}
+
 /** ค่าตัวกรองหัวคอลัมน์ "subfund": หนึ่งค่าต่อกองทุนของแถว "<รหัส>:<RepPay>" ไม่มีกองทุน = "" */
 export const subfundFilterValues = (keys: string[], funds: Map<string, SubFund[]>) =>
   keys.flatMap((k) => {

@@ -1,7 +1,7 @@
 // รัน: node --test src/app/api/admin/ar-funds/rules.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repOnlyCents, repPay, ruleReady, ruleSide, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
+import { REASON, checkRules, classifyVisits, expandAdpTypes, icdMatch, parseCodeList, repOnlyCents, repPay, ruleReady, ruleSide, subfundBadges, subfundFilterLabel, subfundFilterValues } from "./rules.ts";
 
 const rule = (o) => ({
   code: "X", name: "x", match_mode: "items", hipdata_codes: ["UCS"], pttypes: [], incomes: [], icodes: [], icd10: [], icd_scope: "any", required_icodes: [], adp_types: [], exclude_icodes: [],
@@ -119,6 +119,14 @@ test("repPay, ruleSide, filter values", () => {
   const funds = new Map([["1", [{ code: "INST", rep: "paid" }, { code: "PP", rep: "none" }]]]);
   assert.deepEqual(subfundFilterValues(["1", "2"], funds), [{ k: "1", v: "INST:paid" }, { k: "1", v: "PP:none" }, { k: "2", v: "" }]);
   assert.equal(subfundFilterLabel("INST:unpaid"), "INST · REP ไม่จ่าย");
+});
+
+test("subfundBadges: LENS รวมเป็นหมายเหตุของ INST เมื่อมีทั้งคู่ ; LENS อย่างเดียวคงป้ายเดิม", () => {
+  const inst = { code: "INST", amount: 2800 }, lens = { code: "LENS", amount: 2800 }, pp = { code: "PP", amount: 50 };
+  assert.deepEqual(subfundBadges([lens, inst, pp]), [{ fund: inst, lens }, { fund: pp }]);
+  assert.deepEqual(subfundBadges([lens, pp]), [{ fund: lens }, { fund: pp }]);
+  assert.deepEqual(subfundBadges([inst]), [{ fund: inst }]);
+  assert.deepEqual(subfundBadges([]), []);
 });
 
 test("rep_sub_funds: REP คอลัมน์ปน (DRUG) นับว่าจ่ายเฉพาะแถวที่ sub_fund ตรง ทั้ง checkRules และ repPay", () => {
