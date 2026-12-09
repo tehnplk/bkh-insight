@@ -1,0 +1,156 @@
+// รัน: node --test src/app/api/opd/overview/overview.test.mjs (node >= 23.6 อ่าน .ts ได้เอง)
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CARD_IDS, MONTH_SQL, baseSql, cardSql, depFilter } from "./sql.ts";
+import { STAGES, addDays, aggregate, avgMin, buildDaily, buildGroups, buildOverview, compareYears, coverage, depLabel, fiscalMonths, monthRanges, sameDayLastYear, spanMonths, groupView } from "./overview.ts";
+
+const row = (date, dep, appt, stage, n, sec = 0, lab = false, rx = false) => ({ date, dep, appt, lab, rx, stage, n, sec });
+
+test("rows add up: average = Σsec ÷ Σn, coverage = n ÷ visits", () => {
+  const a = aggregate([
+    row("2026-11-01", "010", false, "VISITS", 10),
+    row("2026-11-01", "010", false, "WAIT_DOCTOR", 2, 2 * 600),
+    row("2026-11-02", "010", true, "VISITS", 10),
+    row("2026-11-02", "010", true, "WAIT_DOCTOR", 3, 3 * 1200),
+  ]);
+  assert.equal(a.visits, 20);
+  assert.equal(avgMin(a, "WAIT_DOCTOR"), (1200 + 3600) / 5 / 60);
+  assert.equal(coverage(a, "WAIT_DOCTOR"), 0.25);
+  assert.equal(avgMin(a, "LAB"), null);
+  assert.equal(coverage(aggregate([]), "LAB"), null);
+});
+
+test("fiscal months and ranges: Oct..Sep, current month cut at today, live = this + previous month", () => {
+  assert.deepEqual([fiscalMonths(2570)[0], fiscalMonths(2570)[11]], ["2026-10", "2027-09"]);
+  const r = monthRanges(2570, "2026-12-08");
+  assert.deepEqual(r.map((x) => [x.month, x.end, x.live]), [["2026-10", "2026-10-31", false], ["2026-11", "2026-11-30", true], ["2026-12", "2026-12-08", true]]);
+  assert.equal(monthRanges(2569, "2026-12-08").length, 12);
+});
+
+test("dates: 30-day window, same day last year, compare years from FIRST_FY", () => {
+  assert.equal(addDays("2026-12-08", -29), "2026-11-09");
+  assert.equal(addDays("2027-03-01", -1), "2027-02-28");
+  assert.equal(sameDayLastYear("2028-02-29"), "2027-02-28");
+  assert.deepEqual(compareYears(2570), [2568, 2569, 2570]);
+  assert.deepEqual(compareYears(2569), [2568, 2569]);
+  assert.deepEqual(compareYears(2568), [2568]);
+});
+
+test("department label drops the code prefix", () => {
+  assert.equal(depLabel("053-คลินิกพรีเมียม"), "คลินิกพรีเมียม");
+  assert.equal(depLabel("ห้องบัตร"), "ห้องบัตร");
+});
+
+test("overview: total, per month, last 30 days (not before FY start), appt split, top departments", () => {
+  const rows = [
+    row("2026-10-02", "010", true, "VISITS", 5),
+    row("2026-10-02", "010", true, "TOTAL", 5, 5 * 3600),
+    row("2026-11-20", "020", false, "VISITS", 8),
+    row("2026-11-20", "020", false, "TOTAL", 4, 4 * 1800),
+    row("2026-11-20", "", false, "VISITS", 1),
+  ];
+  const v = buildOverview(rows, { fy: 2570, start: "2026-10-01", through: "2026-11-25", depName: (c) => `${c}-แผนก${c}` });
+  assert.equal(v.total.visits, 14);
+  assert.equal(avgMin(v.total, "TOTAL"), (5 * 3600 + 4 * 1800) / 9 / 60);
+  assert.equal(v.by_month.length, 12);
+  assert.deepEqual(v.by_month.slice(0, 3).map((m) => m && m.visits), [5, 9, null]);
+  assert.equal(v.last30.from, "2026-10-27");
+  assert.equal(v.last30.agg.visits, 9);
+  assert.equal(v.appt.visits, 5);
+  assert.equal(v.walkin.visits, 9);
+  assert.deepEqual(v.deps.map((d) => [d.code, d.name, d.agg.visits]), [["020", "แผนก020", 8], ["010", "แผนก010", 5], ["", "ไม่ระบุ", 1]]);
+  // ต้นปีงบไม่ถึง 30 วัน: ช่วงเริ่มที่วันแรกของปีงบ
+  assert.equal(buildOverview(rows, { fy: 2570, start: "2026-10-01", through: "2026-10-10", depName: String }).last30.from, "2026-10-01");
+});
+
+test("daily: months a range touches use the same ranges as the main view (shared cache keys)", () => {
+  const today = "2026-12-08";
+  const span = spanMonths("2026-09-20", "2026-12-08", today);
+  assert.deepEqual(span.map((r) => r.month), ["2026-09", "2026-10", "2026-11", "2026-12"]);
+  const main = [...monthRanges(2569, today), ...monthRanges(2570, today)];
+  for (const r of span) assert.deepEqual(r, main.find((m) => m.month === r.month));
+  assert.deepEqual(spanMonths("2026-12-01", "2026-12-01", today).map((r) => r.end), ["2026-12-08"]);
+  assert.deepEqual(spanMonths("2027-01-31", "2027-02-01", "2027-03-01").map((r) => [r.month, r.end]), [["2027-01", "2027-01-31"], ["2027-02", "2027-02-28"]]);
+});
+
+test("daily: every day of the range (empty days = 0), rows outside dropped, appt counted from VISITS", () => {
+  const rows = [
+    row("2026-11-30", "010", true, "VISITS", 99),
+    row("2026-12-01", "010", true, "VISITS", 4),
+    row("2026-12-01", "010", true, "TOTAL", 2, 2 * 3600),
+    row("2026-12-01", "020", false, "VISITS", 6),
+    row("2026-12-03", "020", false, "VISITS", 1),
+  ];
+  const v = buildDaily(rows, "2026-12-01", "2026-12-03");
+  assert.deepEqual(v.days.map((d) => [d.date, d.agg.visits, d.appt]), [["2026-12-01", 10, 4], ["2026-12-02", 0, 0], ["2026-12-03", 1, 0]]);
+  assert.equal(avgMin(v.days[0].agg, "TOTAL"), 60);
+  assert.deepEqual([v.total.agg.visits, v.total.appt], [11, 4]);
+});
+
+test("groups: lab/rx split sums to the unsplit totals, per day and per department, dep filter applies", () => {
+  // แถวที่แยก lab/rx ของวันและแผนกเดียวกัน ต้องรวมกลับได้เท่า buildDaily
+  const rows = [
+    row("2026-12-01", "010", true, "VISITS", 3, 0, true, true),
+    row("2026-12-01", "010", true, "TOTAL", 3, 3 * 3600, true, true),
+    row("2026-12-01", "010", false, "VISITS", 2, 0, true, false),
+    row("2026-12-01", "010", false, "TOTAL", 1, 1800, true, false),
+    row("2026-12-01", "020", false, "VISITS", 5, 0, false, true),
+    row("2026-12-01", "020", false, "TOTAL", 5, 5 * 1200, false, true),
+    row("2026-12-01", "020", false, "DOCTOR", 5, 5 * 300, false, true),
+    row("2026-12-02", "", false, "VISITS", 1, 0, false, false),
+    row("2026-11-30", "010", false, "VISITS", 50, 0, true, true),
+  ];
+  const g = buildGroups(rows, "2026-12-01", "2026-12-02", (c) => `${c}-แผนก${c}`);
+  assert.deepEqual(g.deps, [{ code: "010", name: "แผนก010" }, { code: "020", name: "แผนก020" }, { code: "-", name: "ไม่ระบุ" }]);
+  const daily = buildDaily(rows, "2026-12-01", "2026-12-02");
+  for (const by of ["lab", "rx"]) {
+    const v = groupView(g, 2, by, []);
+    v.days.forEach(([yes, no], i) => {
+      assert.equal(yes.visits + no.visits, daily.days[i].agg.visits);
+      assert.equal(yes.n.TOTAL + no.n.TOTAL, daily.days[i].agg.n.TOTAL);
+      assert.equal(yes.sec.TOTAL + no.sec.TOTAL, daily.days[i].agg.sec.TOTAL);
+    });
+    assert.equal(v.total[0].visits + v.total[1].visits, daily.total.agg.visits);
+    assert.equal(v.deps.reduce((s, d) => s + d.agg[0].sec.TOTAL + d.agg[1].sec.TOTAL, 0), daily.total.agg.sec.TOTAL);
+  }
+  const lab = groupView(g, 2, "lab", []);
+  assert.deepEqual([lab.total[0].visits, lab.total[1].visits], [5, 6]);
+  assert.equal(avgMin(lab.total[0], "TOTAL"), (3 * 3600 + 1800) / 4 / 60);
+  const rx = groupView(g, 2, "rx", ["020"]);
+  assert.deepEqual([rx.total[0].visits, rx.total[1].visits], [5, 0]);
+  assert.deepEqual(rx.deps.map((d) => d.code), ["020"]);
+  assert.equal(avgMin(rx.days[0][0], "TOTAL"), 20);
+});
+
+const opts = {
+  fy: 2570, start: "2026-10-01", through: "2026-12-09", last30: "2026-11-10",
+  years: [{ fy: 2569, start: "2025-10-01", end: "2026-09-30" }, { fy: 2570, start: "2026-10-01", end: "2026-12-09" }],
+  prev: { fy: 2569, start: "2025-10-01", end: "2025-12-09" },
+  day: { start: "2026-11-01", end: "2026-11-07" }, groupBy: "lab", deps: [],
+};
+
+test("card SQL: every card builds one statement with the dates inlined in place of the 12 placeholders", () => {
+  assert.equal(MONTH_SQL.split("?").length, 13);
+  const base = baseSql({ start: "2026-11-01", end: "2026-11-07" });
+  assert.ok(!base.includes("?"));
+  assert.equal(base.match(/BETWEEN '2026-11-01' AND '2026-11-07'/g).length, 6);
+  for (const id of CARD_IDS) {
+    const sql = cardSql(id, opts);
+    assert.ok(!sql.includes(";") && !sql.includes("?"), id);
+  }
+  // รายการขั้นตอนของ sql.ts ต้องตรง STAGES ของ overview.ts
+  for (const s of STAGES) assert.ok(cardSql("trend", opts).includes(` AS ${s.toLowerCase()}_min`), s);
+  assert.equal(cardSql("compare", opts).split("UNION ALL\nSELECT 'fy").length, 2);
+  assert.ok(cardSql("kpi", opts).includes("'fy2569_same'"));
+  assert.ok(!cardSql("kpi", { ...opts, prev: null }).includes("UNION ALL\nSELECT 3"));
+  assert.ok(cardSql("groups", { ...opts, groupBy: "rx" }).includes("b.has_rx = 1"));
+  assert.throws(() => baseSql({ start: "2026-11-01' OR 1=1 --", end: "2026-11-07" }));
+  assert.throws(() => cardSql("daily", { ...opts, day: undefined }));
+});
+
+test("card SQL: department filter inlines only plain codes ('-' = no department), anything else = no filter", () => {
+  assert.equal(depFilter([]), "");
+  assert.equal(depFilter(["010", "-"]), "WHERE COALESCE(b.main_dep, '') IN ('010', '')\n");
+  assert.equal(depFilter(["010", "x' OR '1"]), "");
+  assert.ok(cardSql("groups", { ...opts, deps: ["053"] }).includes("IN ('053')"));
+});

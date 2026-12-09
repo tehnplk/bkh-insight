@@ -48,6 +48,7 @@ export const navItems: NavItem[] = [
     children: [
       { label: "ภาพรวมโรงพยาบาล", href: "/", art: "hospital", desc: "ผู้ป่วยวันนี้ การครองเตียง และมูลค่าบริการ", tags: ["HOSxP"] },
       { label: "ภาพรวมผู้ป่วยใน", href: "/ipd/overview", art: "bedTrend", desc: "Sum AdjRW และ CMI รายเดือนและรายหอ เทียบปีงบก่อน", tags: ["IP", "HOSxP"], keywords: "adjrw cmi drg วันนอน" },
+      { label: "ภาพรวมผู้ป่วยนอก", href: "/opd/overview", art: "opClock", desc: "เวลารับบริการรายขั้นตอน รายเดือนและรายแผนก เทียบปีงบก่อน", tags: ["OP", "HOSxP"], keywords: "opd ผู้ป่วยนอก เวลารอ รอพบแพทย์ คัดกรอง รับยา service time" },
       { label: "ภาพรวมกองทุน", href: "/fund/dashboard", art: "pie", desc: "มูลค่าบริการแยกกองทุน เทียบช่วงก่อนหน้า", tags: ["HOSxP"] },
       { label: "ภาพรวมการเคลม", href: "/fund/claim-overview", art: "barsCheck", desc: "อัตราปิดสิทธิ มูลค่า และยอดค้าง เทียบช่วงก่อน", tags: ["HOSxP", "REP"] },
       // อยู่ก่อน "สรุปรายสิทธิ" เพราะ breadcrumb เลือกลิงก์แรกที่ path ขึ้นต้นตรงกัน (/fund/schemes/dashboard ขึ้นต้นด้วย /fund/schemes)
