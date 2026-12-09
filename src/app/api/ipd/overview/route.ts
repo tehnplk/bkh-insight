@@ -84,8 +84,9 @@ export async function GET(request: NextRequest) {
   };
 
   try {
-    const [lk, a, b, c] = await Promise.all([
+    const [lk, [h], a, b, c] = await Promise.all([
       loadLookups(),
+      hisQuery<{ hospitalname: string | null }>(HOSPITAL_SQL),
       loadRange(cur.start, cur.end, life(cur.end)),
       loadRange(prev.start, prev.end, life(prev.end)),
       fy === currentFy ? loadRange(prev.start, sameDayLastYear(today), "hours") : null,
@@ -100,11 +101,9 @@ export async function GET(request: NextRequest) {
       prev_same: c?.rows ?? null,
       funds: [...new Set(a.rows.map((r) => r.fund))].sort().map((code) => ({ code, name: lk.fundName(code) })),
       fetched_at: a.fetched_at,
+      hospital: h?.hospitalname?.trim() ?? "",
     };
-    if (sp.get("format") === "xlsx") {
-      const [h] = await hisQuery<{ hospitalname: string | null }>(HOSPITAL_SQL);
-      return excel(body, parseList(funds), parseList(wards), h?.hospitalname?.trim() ?? "");
-    }
+    if (sp.get("format") === "xlsx") return excel(body, parseList(funds), parseList(wards));
     return Response.json(body);
   } catch (e) {
     console.error("ipd/overview", e);
@@ -117,7 +116,8 @@ type XRow = Record<string, string | number | null>;
 const ROW_FILL: Record<string, string> = { subtotal: "FFFFFF00", total: "FFFFC000" };
 
 /** แบบเดียวกับไฟล์ Excel ของโรงพยาบาล: แถว = หอผู้ป่วย + แถวรวม, คอลัมน์ = เดือน + รวม (ช่องว่าง = ไม่มีผู้ป่วย/ยังไม่ถึง) */
-function excel(data: OverviewResponse, funds: string[], wards: string[], hospital: string) {
+function excel(data: OverviewResponse, funds: string[], wards: string[]) {
+  const hospital = data.hospital;
   const range = data.range;
   const scope = range ? `${formatThaiDate(range.start)} – ${formatThaiDate(range.end)}` : `ปีงบ ${data.fy}`;
   const rows: XRow[] = adjrwMatrix(data, funds, wards).map((r) => ({

@@ -35,6 +35,8 @@ export type OverviewResponse = {
   funds: { code: string; name: string }[];
   /** เวลาที่ดึงจาก HOSxP ของปีงบที่เลือก (ISO UTC) */
   fetched_at: string;
+  /** ชื่อโรงพยาบาล (opdconfig) ใช้ในหัวรายงานตอนพิมพ์และ Excel ; "" = ไม่พบ */
+  hospital: string;
 };
 
 export type Stat = {
