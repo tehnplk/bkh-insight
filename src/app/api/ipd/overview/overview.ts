@@ -17,15 +17,18 @@ export type OverviewRow = {
   deaths: number;
 };
 
-/** response ของ GET /api/ipd/overview?fy=<ปีงบ พ.ศ.> */
+/** response ของ GET /api/ipd/overview?fy=<ปีงบ พ.ศ.> หรือ ?start=&end= (ช่วงวันที่จำหน่าย ISO) */
 export type OverviewResponse = {
-  fy: number;
-  /** 12 เดือนของปีงบ YYYY-MM (ต.ค.→ก.ย.) */
+  /** ปีงบที่เลือก ; null = โหมดช่วงวันที่ */
+  fy: number | null;
+  /** ช่วงวันที่จำหน่ายที่เลือก ; null = โหมดปีงบ */
+  range: { start: string; end: string } | null;
+  /** โหมดปีงบ: 12 เดือนของปีงบ (ต.ค.→ก.ย.) ; โหมดช่วง: เดือนที่ช่วงครอบ ; YYYY-MM */
   months: string[];
   /** วันจำหน่ายสุดท้ายที่อ่าน (ปีงบปัจจุบัน = วันนี้) ISO */
   through: string;
   rows: OverviewRow[];
-  /** ปีงบก่อนทั้งปี (กราฟเทียบ) */
+  /** ปีงบก่อนทั้งปี (กราฟเทียบ) ; โหมดช่วง = ช่วงเดียวกันปีก่อน (sameDayLastYear ทั้งสองปลาย) */
   prev: OverviewRow[];
   /** ปีงบก่อนถึงวันเดียวกันของปีก่อน (ตัวเลขเทียบช่วงเดียวกัน) ; null = เท่ากับ prev (ปีงบที่จบแล้ว) */
   prev_same: OverviewRow[] | null;
@@ -64,6 +67,30 @@ export function fiscalMonths(fy: number): string[] {
 export function sameDayLastYear(iso: string): string {
   const md = iso.slice(5, 10);
   return `${+iso.slice(0, 4) - 1}-${md === "02-29" ? "02-28" : md}`;
+}
+
+/** ช่วงวันที่จำหน่ายยาวสุดที่เลือกได้ (วัน รวมวันแรกและวันสุดท้าย) ; ipt ไม่ล็อก HOSxP จึงยอมได้ทั้งปี */
+export const RANGE_MAX_DAYS = 366;
+
+/** เดือนที่ช่วง start..end ครอบ (YYYY-MM เรียงจากเก่า) */
+export function rangeMonths(start: string, end: string): string[] {
+  const out: string[] = [];
+  let y = +start.slice(0, 4);
+  let m = +start.slice(5, 7);
+  while (`${y}-${pad2(m)}` <= end.slice(0, 7)) {
+    out.push(`${y}-${pad2(m)}`);
+    if (++m > 12) [y, m] = [y + 1, 1];
+  }
+  return out;
+}
+
+/** วันที่ที่ช่วงครอบในเดือนที่ไม่เต็มเดือน เช่น "10–31" หรือ "5" ; เต็มเดือน = null */
+export function partialDays(month: string, start: string, end: string): string | null {
+  const last = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate();
+  const from = start.slice(0, 7) === month ? +start.slice(8, 10) : 1;
+  const to = end.slice(0, 7) === month ? +end.slice(8, 10) : last;
+  if (from === 1 && to === last) return null;
+  return from === to ? String(from) : `${from}–${to}`;
 }
 
 export function stat(rows: OverviewRow[]): Stat {
@@ -243,7 +270,7 @@ function layoutWards(wards: Ward[]): [Ward[], Ward[]] {
   return [general, [...others, ...left.values()]];
 }
 
-/** ตาราง Sum AdjRW แถว = ward ที่เลือก คอลัมน์ = 12 เดือนของปีงบ + รวมปีงบ พร้อมแถวรวม ward ทั่วไป และรวมทุกแผนก */
+/** ตาราง Sum AdjRW แถว = ward ที่เลือก คอลัมน์ = เดือนของ data.months + รวม พร้อมแถวรวม ward ทั่วไป และรวมทุกแผนก */
 export function adjrwMatrix(data: OverviewResponse, funds: string[], wards: string[]): MatrixRow[] {
   const all = wardList(data.rows);
   const sel = keepKnown(wards, all.map((w) => w.code));
