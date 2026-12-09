@@ -54,24 +54,45 @@ export function toReport(raw: Record<string, unknown>[], kind: ReportKind): { ro
  * $1 start, $2 end (ref_date = วันรับบริการ/วันจำหน่าย), $3 patient_type ; gross = ค่าใช้จ่ายจริง (ไม่นับ diff), booked = เงินตั้งลูกหนี้, diff = gross − booked (ส่วนต่างค่ารักษา เป็นบวกเมื่อบัญชีมีเพดาน/สัดส่วน)
  * source rcpt_debt/ipt + ค้างชำระของผู้ป่วย (arrears .106/.107) ยกเว้น settle เพราะแถวรับชำระคัดลอก ref_date จากแถว set ไม่ใช่ค่าใช้จ่ายใหม่
  */
-export const DAILY_SQL = `WITH d AS (
-  SELECT l.account_code, l.amount, l.kind,
+function dailySql(byDay: boolean) {
+  const day = byDay ? "ref_date, " : "";
+  return `WITH d AS (
+  SELECT ${byDay ? "l.ref_date, " : ""}l.account_code, l.amount, l.kind,
          CASE l.patient_type WHEN 'OP' THEN l.vn ELSE l.an END AS k
   FROM ar_ledger l
   WHERE (l.source IN ('rcpt_debt', 'ipt') OR (l.source = 'arrears' AND l.kind <> 'settle'))
     AND l.patient_type = $3::text
     AND l.ref_date BETWEEN $1::date AND $2::date
 ), x AS (
-  SELECT account_code, COUNT(DISTINCT k) AS n,
+  SELECT ${day}account_code, COUNT(DISTINCT k) AS n,
          COALESCE(SUM(amount) FILTER (WHERE kind <> 'diff'), 0) AS gross,
          SUM(amount) AS booked
-  FROM d GROUP BY account_code
-), t AS (SELECT COUNT(DISTINCT k) AS total_n FROM d)
-SELECT x.account_code, a.name AS account_name, x.n, x.gross, x.booked, x.gross - x.booked AS diff, t.total_n
+  FROM d GROUP BY ${day}account_code
+), t AS (SELECT ${day}COUNT(DISTINCT k) AS total_n FROM d${byDay ? " GROUP BY ref_date" : ""})
+SELECT ${byDay ? "x.ref_date, " : ""}x.account_code, a.name AS account_name, x.n, x.gross, x.booked, x.gross - x.booked AS diff, t.total_n
 FROM x
 LEFT JOIN ar_account a ON a.code = x.account_code
-CROSS JOIN t
-ORDER BY x.account_code NULLS LAST`;
+${byDay ? "JOIN t ON t.ref_date = x.ref_date" : "CROSS JOIN t"}
+ORDER BY ${byDay ? "x.ref_date, " : ""}x.account_code NULLS LAST`;
+}
+export const DAILY_SQL = dailySql(false);
+/** เหมือน DAILY_SQL แต่แยกต่อ ref_date (n/total_n นับต่อวัน) สำหรับพิมพ์ใบรายงานละวัน ; คืนเฉพาะวันที่มีรายการ */
+export const DAILY_BY_DAY_SQL = dailySql(true);
+
+/** พิมพ์ใบรายงานประจำวันแยกวันละหน้าได้เมื่อช่วงยาวไม่เกิน (ยาวกว่านั้นพิมพ์รวมทั้งช่วง) */
+export const MAX_PRINT_DAYS = 31;
+
+export type ReportDay = { date: string; rows: ReportRow[]; total: ReportTotal };
+
+/** แถวของ DAILY_BY_DAY_SQL (เรียงตาม ref_date แล้ว) -> ใบละวัน ด้วย toReport เดิม */
+export function splitDays(raw: Record<string, unknown>[]): ReportDay[] {
+  const byDate = new Map<string, Record<string, unknown>[]>();
+  for (const r of raw) {
+    const date = String(r.ref_date);
+    byDate.set(date, [...(byDate.get(date) ?? []), r]);
+  }
+  return [...byDate].map(([date, rows]) => ({ date, ...toReport(rows, "daily") }));
+}
 
 /** $1 สิ้นเดือน (entry_date <= $1 ทุก source), $2 patient_type ; คงเหลือต่อหนี้ (account_code, ref) ที่ไม่เป็นศูนย์ */
 export const BALANCE_SQL = `WITH b AS (
