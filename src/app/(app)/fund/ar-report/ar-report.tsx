@@ -42,8 +42,9 @@ const BLANK_NAME = "..............................";
 
 // ตอนพิมพ์: ซ่อน sidebar/topbar (:has ซ้อนกันไม่ได้ ซ้อนแล้วทั้งกฎถูกทิ้ง) ของ AppShell ให้เหลือแค่ <main> ปลดความสูง/scroll ของ shell ให้ตารางยาวขึ้นหน้าใหม่ได้
 // และกระดาษเป็นธีมสว่างเสมอ (ค่าเดียวกับ :root ใน globals.css) แม้หน้าจอเปิดธีมมืด
-const PRINT_CSS = `@media print {
-  @page { size: A4 portrait; margin: 12mm; }
+// "พิมพ์เมื่อ" อยู่ใน margin box @bottom-right ของ @page (ขอบล่างทุกหน้า) browser ที่ไม่รองรับ margin box (Chrome < 131) จะไม่แสดงบรรทัดนี้
+const printCss = (printedAt: string) => `@media print {
+  @page { size: A4 portrait; margin: 12mm 12mm 16mm; @bottom-right { content: "พิมพ์เมื่อ ${printedAt.replace(/[\\"]/g, "\\$&")}"; font-size: 9pt; color: #5c665f; } }
   :root, [data-theme="dark"] { color-scheme: light; --background: #ffffff; --surface: #ffffff; --surface-sunken: #f6f8f5; --line: #c9cfc6; --foreground: #18201b; --muted: #5c665f; }
   html, body { height: auto !important; background: var(--surface) !important; }
   :has(> #main) > :not(#main), :has(> aside + div > #main) > aside { display: none !important; }
@@ -76,7 +77,7 @@ function Tabs<K extends string>({ label, items, value, onChange }: { label: stri
   );
 }
 
-function ReportSheet({ data, signers, printedAt }: { data: ArReport; signers: Signer[]; printedAt: string }) {
+function ReportSheet({ data, signers }: { data: ArReport; signers: Signer[] }) {
   const def = REPORTS[data.report];
   const type = TYPES.find((t) => t.key === data.patient_type)!.label;
   const s = formatThaiDate(data.start, "long"), e = formatThaiDate(data.end, "long");
@@ -120,22 +121,18 @@ function ReportSheet({ data, signers, printedAt }: { data: ArReport; signers: Si
           </tfoot>
         </table>
       </div>
-      {/* ar-sign: ส่วนลงนามกับบรรทัด "พิมพ์เมื่อ" ไม่แยกหน้ากัน */}
-      <div className="ar-sign flex flex-col gap-4">
-        {signers.length > 0 && (
-          <div className={`mt-10 grid gap-6 text-center text-base ${SIGN_COLS[signers.length]}`}>
-            {signers.map((s) => (
-              <div key={s.slot} className="flex flex-col items-center gap-1">
-                <span>{s.role_label}</span>
-                <span aria-hidden="true" className="mt-10 w-full max-w-56 border-b border-dotted border-foreground" />
-                <span>({s.person_name ?? BLANK_NAME})</span>
-                <span>{s.position ?? ""}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        <p className="text-right text-sm text-muted">พิมพ์เมื่อ {printedAt}</p>
-      </div>
+      {signers.length > 0 && (
+        <div className={`ar-sign mt-10 grid gap-6 text-center text-base ${SIGN_COLS[signers.length]}`}>
+          {signers.map((s) => (
+            <div key={s.slot} className="flex flex-col items-center gap-1">
+              <span>{s.role_label}</span>
+              <span aria-hidden="true" className="mt-10 w-full max-w-56 border-b border-dotted border-foreground" />
+              <span>({s.person_name ?? BLANK_NAME})</span>
+              <span>{s.position ?? ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </article>
   );
 }
@@ -231,7 +228,7 @@ export function ArReportView() {
 
   return (
     <div className="flex flex-col gap-4">
-      <style>{PRINT_CSS}</style>
+      <style>{printCss(printedAt)}</style>
       <div className="flex flex-wrap items-center gap-3 print:hidden">
         <Tabs label="รายงาน" items={KINDS} value={kind} onChange={(k) => set({ report: k === "daily" ? null : k })} />
         <Tabs label="ประเภทผู้ป่วย" items={TYPES} value={pt} onChange={(t) => set({ type: t === "OP" ? null : t })} />
@@ -265,13 +262,13 @@ export function ArReportView() {
       ) : (
         <div aria-busy={loading}>
           <div className={days ? "print:hidden" : ""}>
-            <ReportSheet data={data} signers={pick.shown} printedAt={printedAt} />
+            <ReportSheet data={data} signers={pick.shown} />
           </div>
           {days && (
             <div className="hidden print:block">
               {days.map((d, i) => (
                 <div key={d.date} className={i < days.length - 1 ? "break-after-page" : ""}>
-                  <ReportSheet data={{ ...data, start: d.date, end: d.date, rows: d.rows, total: d.total }} signers={pick.shown} printedAt={printedAt} />
+                  <ReportSheet data={{ ...data, start: d.date, end: d.date, rows: d.rows, total: d.total }} signers={pick.shown} />
                 </div>
               ))}
             </div>
