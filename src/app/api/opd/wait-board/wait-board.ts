@@ -200,6 +200,8 @@ export type SendLog = {
   sent_by: string;
   sent_at: string;
   finished_at: string | null;
+  /** รอบอัตโนมัติ "YYYY-MM-DD HH:MM" ; null = ส่งเอง */
+  run_key: string | null;
 };
 export type WaitBoardResponse = {
   date: string;
