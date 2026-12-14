@@ -28,7 +28,7 @@ async function loadMonth(start: string, end: string, live: boolean): Promise<{ r
   if (live) cacheLife("minutes");
   else cacheLife("weeks");
   cacheTag(monthTag(start.slice(0, 7)));
-  const raws = await hisQuery<Raw>(MONTH_SQL, Array.from({ length: 6 }, () => [start, end]).flat());
+  const raws = await hisQuery<Raw>(MONTH_SQL, Array.from({ length: 5 }, () => [start, end]).flat());
   return {
     rows: raws.flatMap((r) =>
       int(r.n) > 0 && KNOWN.has(r.stage)

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, CalendarCheck, CalendarX, CircleAlert, Clock, Code, Download, Hourglass, Minus, RefreshCw, Users } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarCheck, CalendarX, CircleAlert, Clock, Code, Download, Hourglass, Minus, Pill, RefreshCw, Users } from "lucide-react";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { DataTableToggle, MultiTrendChart, TrendChart, type TrendSeries } from "@/components/charts/charts";
 import { CopyButton } from "@/components/copy-button/copy-button";
@@ -46,7 +46,7 @@ function thaiTime(iso: string) {
 }
 
 /** ขั้นตอนที่มีกราฟเส้นรายเดือน (ที่เหลืออยู่ในตารางข้อมูล) */
-const TREND_STAGES: Stage[] = ["TOTAL", "WAIT_SCREEN", "WAIT_DOCTOR", "DOCTOR", "DRUG"];
+const TREND_STAGES: Stage[] = ["TOTAL", "WAIT_SCREEN", "WAIT_DOCTOR", "DOCTOR", "WAIT_DRUG"];
 /** แท่งรายขั้นตอน (เวลารวมอยู่ใน KPI) */
 const BAR_STAGES = MEASURES.filter((s) => s !== "TOTAL");
 
@@ -85,8 +85,8 @@ const pulse = "animate-pulse rounded-2xl bg-surface motion-reduce:animate-none";
 export function OpdOverviewSkeleton() {
   return (
     <div aria-busy="true" aria-label="กำลังโหลด" className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        {Array.from({ length: 4 }, (_, i) => (
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-5">
+        {Array.from({ length: 5 }, (_, i) => (
           <div key={i} className={`${pulse} h-36`} />
         ))}
       </div>
@@ -190,7 +190,7 @@ function KpiRow({ data, cmp, opts }: { data: OverviewResponse; cmp: Cmp; opts: C
         <>
           <span className="block">30 วันล่าสุด {minText(avgMin(last30.agg, stage))} นาที</span>
           <span className="block">วัดได้ {formatCount(total.n[stage])} ครั้ง ({pctText(coverage(total, stage))})</span>
-          {stage === "WAIT_DOCTOR" && WAIT_SPLIT.map((s) => (
+          {stage !== "WAIT_DOCTOR" ? <span className="block whitespace-pre-line">{STAGE_SPAN[stage]}</span> : WAIT_SPLIT.map((s) => (
             <span key={s} className="block">{splitLabel[s]} {minText(avgMin(total, s))} นาที ({formatCount(total.n[s])} ครั้ง)</span>
           ))}
         </>
@@ -201,7 +201,7 @@ function KpiRow({ data, cmp, opts }: { data: OverviewResponse; cmp: Cmp; opts: C
   const apptShare = total.visits ? appt.visits / total.visits : null;
   const prevShare = prev && prev.agg.visits ? prev.appt / prev.agg.visits : null;
   return (
-    <dl className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-4 xl:grid-cols-5">
       <Kpi
         opts={opts}
         label="ครั้งรับบริการ"
@@ -213,6 +213,7 @@ function KpiRow({ data, cmp, opts }: { data: OverviewResponse; cmp: Cmp; opts: C
       />
       <Kpi opts={opts} label="เวลารวมเฉลี่ย" icon={Clock} {...timeKpi("TOTAL")} />
       <Kpi opts={opts} label="รอพบแพทย์เฉลี่ย" icon={Hourglass} {...timeKpi("WAIT_DOCTOR")} />
+      <Kpi opts={opts} label="รอยาหลังพบแพทย์เฉลี่ย" icon={Pill} {...timeKpi("WAIT_DRUG")} />
       <Kpi
         opts={opts}
         label="ผู้ป่วยนัด"
@@ -284,7 +285,7 @@ function StageBars({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }
             <tr key={s} className="border-t border-line">
               <th scope="row" className={`py-2 text-left align-top font-normal whitespace-nowrap ${isSplit(s) ? "pl-4" : ""}`}>
                 <span className="block">{STAGE_LABEL[s]}</span>
-                <span className="block text-xs text-subtle">{STAGE_SPAN[s]}</span>
+                <span className="block text-xs whitespace-pre text-subtle">{STAGE_SPAN[s]}</span>
               </th>
               <td className="w-full py-2 pl-3 align-top">
                 <span className="sr-only">ปีงบ {data.fy}</span>
@@ -307,6 +308,7 @@ function Appointment({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts
   const rows: [string, Agg][] = [["ผู้ป่วยนัด", data.appt], ["ไม่นัด", data.walkin], ["รวม", data.total]];
   return (
     <Card id="opd-appt" title="ผู้ป่วยนัดและไม่นัด" className="lg:col-span-2" sql={<CardSql card="appt" name="ผู้ป่วยนัดและไม่นัด" opts={opts} />}>
+      <div className="overflow-x-auto">
       <table className="w-full border-collapse text-sm">
         <caption className="sr-only">ผู้ป่วยนัดและไม่นัด ปีงบ {data.fy}</caption>
         <thead className="text-xs text-muted">
@@ -315,6 +317,7 @@ function Appointment({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts
             <th scope="col" className={head}>ครั้ง</th>
             <th scope="col" className={head}>สัดส่วน</th>
             <th scope="col" className={head}>รอพบแพทย์ (นาที)</th>
+            <th scope="col" className={head}>รอยาหลังพบแพทย์ (นาที)</th>
             <th scope="col" className={head}>เวลารวม (นาที)</th>
           </tr>
         </thead>
@@ -325,16 +328,21 @@ function Appointment({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts
               <td className="py-2 pl-3 text-right align-top tabular-nums">{formatCount(agg.visits)}</td>
               <td className="py-2 pl-3 text-right align-top tabular-nums">{pctText(data.total.visits ? agg.visits / data.total.visits : null)}</td>
               <AvgCell agg={agg} stage="WAIT_DOCTOR" split />
+              <AvgCell agg={agg} stage="WAIT_DRUG" />
               <AvgCell agg={agg} stage="TOTAL" />
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </Card>
   );
 }
 
 /* ---------- รายเดือน ---------- */
+
+/** ใช้กับส่วนที่แสดงปีงบ FIRST_FY */
+const FIRST_FY_NOTE = `ปีงบ ${FIRST_FY}: HOSxP เริ่มบันทึกเวลาพบแพทย์และจ่ายยาต่อเนื่องตั้งแต่ 10 ก.พ. 2568 เดือนก่อนหน้านั้นวัดได้ไม่ถึง 1%`;
 
 function Monthly({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) {
   const shown = data.months.flatMap((m, i) => (data.by_month[i] ? [{ month: m, agg: data.by_month[i]! }] : []));
@@ -382,6 +390,7 @@ function Monthly({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) 
             ))}
           </tbody>
         </DataTableToggle>
+        {data.fy === FIRST_FY && <p className="mt-3 text-xs text-muted">{FIRST_FY_NOTE}</p>}
       </Card>
       <Card id="opd-visits" title="ครั้งรับบริการรายเดือน" sql={<CardSql card="visits" name="ครั้งรับบริการรายเดือน" opts={opts} />} aside={partial && <span className="tabular-nums">{monthMid(partial)} ถึง {formatThaiDate(data.through)}</span>}>
         <TrendChart points={points} tickFormat={formatCount} unit="ครั้ง" ariaLabel={`ครั้งรับบริการรายเดือน ปีงบ ${data.fy}`} />
@@ -408,7 +417,7 @@ function Monthly({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) 
 
 /* ---------- 10 แผนก ---------- */
 
-const DEP_STAGES: Stage[] = ["WAIT_DOCTOR", "DOCTOR", "DRUG", "TOTAL"];
+const DEP_STAGES: Stage[] = ["WAIT_DOCTOR", "DOCTOR", "WAIT_DRUG", "TOTAL"];
 
 function Departments({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) {
   return (
@@ -489,6 +498,7 @@ function Compare({ cmp, retry, opts }: { cmp: Cmp; retry: () => void; opts: Card
               ))}
             </tbody>
           </table>
+          {years[0]?.fy === FIRST_FY && <p className="mt-3 text-xs text-muted">{FIRST_FY_NOTE}</p>}
         </div>
       )}
     </Card>
@@ -614,7 +624,7 @@ const BY_SEG: Record<GroupBy, string> = { lab: "Lab", rx: "จ่ายยา" }
 const GROUP_LABEL: Record<GroupBy, [string, string]> = { lab: ["มี Lab", "ไม่มี Lab"], rx: ["มีบันทึกจ่ายยา", "ไม่มีบันทึกจ่ายยา"] };
 const GROUP_NOTE: Record<GroupBy, string> = {
   lab: "มี Lab = visit ที่มีใบสั่งแล็บ ; ห้อง LAB (เจาะเลือดอย่างเดียว) อยู่ในกลุ่มมี Lab ทุกครั้ง",
-  rx: "มีบันทึกจ่ายยา = ห้องยาบันทึกรับใบสั่งยาหรือจ่ายยา ; ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกนี้ จึงอยู่ในกลุ่มไม่มีบันทึกแม้ได้ยา",
+  rx: "มีบันทึกจ่ายยา = ห้องยาบันทึกรับใบสั่งยาหรือจ่ายยา ; ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกนี้ จึงอยู่ในกลุ่มไม่มีบันทึกแม้ได้ยา ; ครั้งที่มียาแต่ไม่มีบันทึกวัดเวลารวมไม่ได้",
 };
 /** สีผูกกับกลุ่ม: มี = accent, ไม่มี = สีกลาง */
 const GROUP_COLOR = ["--accent-text", "--chart-other"] as const;
@@ -801,8 +811,8 @@ function SqlButton() {
           sql={MONTH_SQL}
           note={
             <>
-              ทุกการ์ดของหน้านี้อ่านด้วย SQL นี้ทีละเดือน (cache รายเดือน) ; params = <code className="font-mono">[start, end]</code> × 6 คือวันแรกและวันสุดท้ายของเดือนที่อ่าน
-              (เดือนปัจจุบันสิ้นสุดที่วันนี้) ใส่ซ้ำ 6 คู่ตามเครื่องหมาย <code className="font-mono">?</code> ตามลำดับ ; SQL ของแต่ละการ์ดอยู่ที่ปุ่ม SQL ในหัวการ์ด
+              ทุกการ์ดของหน้านี้อ่านด้วย SQL นี้ทีละเดือน (cache รายเดือน) ; params = <code className="font-mono">[start, end]</code> × 5 คือวันแรกและวันสุดท้ายของเดือนที่อ่าน
+              (เดือนปัจจุบันสิ้นสุดที่วันนี้) ใส่ซ้ำ 5 คู่ตามเครื่องหมาย <code className="font-mono">?</code> ตามลำดับ ; SQL ของแต่ละการ์ดอยู่ที่ปุ่ม SQL ในหัวการ์ด
             </>
           }
         />
@@ -840,8 +850,8 @@ function CardSql({ card, name, opts }: { card: CardId; name: string; opts: CardS
               <>
                 {CARD_NOTE[card]}. ครอบ SQL หลักเป็นตาราง <code className="font-mono">b</code> (แถวต่อวัน × แผนก × นัด × มีแล็บ × มีบันทึกจ่ายยา × ขั้นตอน ;
                 n = ครั้งที่วัดได้, sum_sec = ผลรวมวินาที, ขั้นตอน VISITS = ครั้งทั้งหมด) ใส่วันที่ไว้แล้ว คัดลอกไปรันได้เลย ; หน้าเว็บอ่านทีละเดือนเพื่อ cache
-                ส่วน SQL นี้อ่านทั้งช่วงครั้งเดียว ผลเท่ากัน (ราว 4 วินาทีต่อเดือน) ; คอลัมน์ <code className="font-mono">&lt;ขั้นตอน&gt;_min</code> = เฉลี่ย (นาที),
-                <code className="font-mono"> _n</code> = ครั้งที่วัดได้, <code className="font-mono">_pct</code> = % ของครั้งที่วัดได้ ; <code className="font-mono">wait_doctor_lab</code>/<code className="font-mono">_nolab</code> = รอพบแพทย์เฉพาะครั้งที่มี/ไม่มีใบสั่งแล็บ (_pct หารด้วยครั้งของกลุ่มนั้น)
+                ส่วน SQL นี้อ่านทั้งช่วงครั้งเดียว ผลเท่ากัน (ราว 6–8 วินาทีต่อเดือน) ; คอลัมน์ <code className="font-mono">&lt;ขั้นตอน&gt;_min</code> = เฉลี่ย (นาที),
+                <code className="font-mono"> _n</code> = ครั้งที่วัดได้, <code className="font-mono">_pct</code> = % ของครั้งที่วัดได้ ; <code className="font-mono">wait_doctor_lab</code>/<code className="font-mono">_nolab</code> = รอพบแพทย์เฉพาะครั้งที่มี/ไม่มีใบสั่งแล็บ (_pct หารด้วยครั้งของกลุ่มนั้น) ; <code className="font-mono">wait_drug</code> = รอยาหลังพบแพทย์, <code className="font-mono">drug</code> = ห้องยาจัดยา
               </>
             }
           />
