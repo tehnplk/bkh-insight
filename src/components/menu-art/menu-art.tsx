@@ -252,6 +252,14 @@ const ARTS = {
       <path d="M12 24h8M28 24h7M38 24l1.5 1.5 3-3M8 34v4h32v-4M8 14v-4h32v4"/>
     </>
   ),
+  wheelchair: (
+    <>
+      <circle className={A} cx="20" cy="31" r="11"/>
+      <circle cx="20" cy="31" r="3"/>
+      <circle cx="37" cy="39" r="3"/>
+      <path d="M9 10h5l4 13h15l4 13M16 16h14"/>
+    </>
+  ),
   precheck: (
     <>
       <path d="M8 5h22v37l-3.5-2.5L23 42l-3.5-2.5L16 42l-3.5-2.5L8 42z"/>

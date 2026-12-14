@@ -5,13 +5,14 @@ import { ipdDue } from "../ar-sync/ledger";
 export type PrecheckType = "opd" | "ipd";
 /** ค่าเดียวต่อราย ตามลำดับการตรวจ (ข้อแรกที่ไม่ผ่าน) */
 export type PrecheckStatus =
-  | "no_stat" | "stale_slip" | "stale_fixed" | "admitted" | "overdue_lock" | "pending_lock"
+  | "no_stat" | "stale_slip" | "stale_fixed" | "admitted" | "moved_an" | "overdue_lock" | "pending_lock"
   | "total" | "stale_stat" | "split" | "keyed_after" | "debt" | "unlocked" | "unpaid" | "ok";
 export const STATUS_LABEL: Record<PrecheckStatus, string> = {
   no_stat: "ไม่มีข้อมูลสรุป",
   stale_slip: "ใบลูกหนี้ค้างหลัง admit",
   stale_fixed: "สมุดไม่ค้างหนี้",
   admitted: "admit แล้ว ตรวจที่ผู้ป่วยใน",
+  moved_an: "รายการย้ายไป AN",
   overdue_lock: "ค้างล็อกเกินกำหนด",
   pending_lock: "ยังไม่ล็อกรายการ",
   total: "ค่าใช้จ่ายไม่ตรง",
@@ -26,6 +27,9 @@ export const STATUS_LABEL: Record<PrecheckStatus, string> = {
 /** สถานะที่ยังไม่ต้องแก้: ไม่พบจุดต้องแก้ หรือรอขั้นตอนปกติของ HOSxP (นับ "ไม่ตรง" และ only=mismatch จากนี้ที่เดียว) */
 const SETTLED = new Set<PrecheckStatus>(["ok", "admitted", "pending_lock", "stale_fixed"]);
 export const isMismatch = (s: PrecheckStatus) => !SETTLED.has(s);
+/** ข้อความสถานะของแถว (ตาราง, modal, Excel) ; moved_an ต่อท้ายด้วยเลข AN */
+export const statusText = (r: Pick<PrecheckRow, "status" | "moved_an">) =>
+  r.status === "moved_an" ? `${STATUS_LABEL.moved_an} ${r.moved_an}` : STATUS_LABEL[r.status];
 /** หัวของสถานะในจุดที่แสดงยอดที่ลงสมุด: ตรวจเฉพาะข้อมูลใน HOSxP ไม่เทียบกับ booked (stale_fixed ดูแค่ว่าสมุดคงเหลือ 0) */
 export const STATUS_HEAD = "สถานะ (ไม่ได้เทียบยอดที่ลงสมุด)";
 /** หัวคอลัมน์ PrecheckRow.debt: ผู้ป่วยในเป็นยอดตามเงื่อนไข ipdDue อาจยังไม่ลงสมุด */
@@ -74,6 +78,8 @@ export type PrecheckSource = {
   debt_amount: Num;
   /** OPD: ovst.finance_lock, IPD: ipt.finance_lock ('Y' = ล็อกแล้ว) */
   finance_lock: string | null;
+  /** OPD ที่ ovst.an ว่าง: AN ที่พบรายการของ visit นี้ (withMovedAn) ไม่พบ = ไม่มีค่า */
+  moved_an?: string | null;
 };
 export type RxSum = { key: string; n_items: Num; rx_total: Num; rx_pay: Num; rx_debt: Num };
 /** booked = ยอดของ source HOSxP, balance = คงเหลือทางบัญชีทุก source (รวม stm/manual) */
@@ -106,6 +112,10 @@ const baht = (c: number) => c / 100;
 export const isStaleSlip = (v: { has_stat: boolean | number | string; an: string | null; debt_amount: Num; n_items: Num }) =>
   Boolean(Number(v.has_stat)) && !!v.an && cents(v.debt_amount) > 0 && Number(v.n_items ?? 0) === 0;
 
+/** visit ที่ไม่ได้ผูก AN ไม่เหลือรายการและไม่มีใบลูกหนี้ แต่ vn_stat ยังมีลูกหนี้: รายการอาจถูกย้ายไป AN ที่ admit ผ่าน VN อื่น */
+export const isMovedCandidate = (v: Pick<PrecheckSource, "has_stat" | "an" | "debt_amount" | "uc_money">, nItems: Num) =>
+  Boolean(Number(v.has_stat)) && !v.an && Number(nItems ?? 0) === 0 && cents(v.debt_amount) === 0 && cents(v.uc_money) > 0;
+
 /** booked = null คืออ่านสมุดลูกหนี้ไม่ได้ (ทุกแถวเป็น null) ไม่มีแถวในสมุด = 0 ; today = วันนี้เวลาไทย ISO */
 export function buildRows(type: PrecheckType, sources: PrecheckSource[], rx: RxSum[], booked: Booked[] | null, today: string): PrecheckRow[] {
   const rxBy = new Map(rx.map((r) => [r.key, r]));
@@ -128,6 +138,8 @@ export function buildRows(type: PrecheckType, sources: PrecheckSource[], rx: RxS
           // สมุดคงเหลือ 0 (HOSxP ยังมีใบอยู่): ar-sync ไม่ตั้ง/กลับรายการหนี้ OPD ของ visit ที่ admit (ADMIT_NOTE) หรือปรับปรุงแล้ว
           // ยังค้าง (sync ยังไม่รอบ หรือตัดแล้วจึงไม่กลับรายการ) / ติดลบ (ลดเกิน) / อ่านสมุดไม่ได้ = stale_slip
           : ledger && ledger.balance === 0 ? "stale_fixed" : "stale_slip"
+      // มาก่อนการล็อก: VN ไม่เหลือรายการให้ล็อก
+      : opd && s.moved_an && isMovedCandidate({ has_stat, an: s.an, debt_amount, uc_money }, nItems) ? "moved_an"
       : opd && !locked ? (lockOverdue(s.date, today) ? "overdue_lock" : "pending_lock")
       : total !== inc ? "total"
       // ใบลูกหนี้ตรงกับรายการ paidst 02 แล้ว แต่ vn_stat.uc_money ยังเป็นยอดเดิม หรือลบค่าธรรมเนียม 30 บาทตอนยกเว้น HOSxP คำนวณ income ใหม่แต่ paid_money ค้าง
@@ -206,8 +218,8 @@ export function summarize(rows: PrecheckRow[]): PrecheckSummary {
   return { total: totals(rows, ledgerOk), funds };
 }
 
-/** ค้นหา VN/AN/HN/ชื่อ แบบมีคำนั้นอยู่ */
-export const matches = (r: PrecheckRow, q: string) => [r.vn, r.an, r.hn, r.patient_name].some((v) => v?.includes(q));
+/** ค้นหา VN/AN (รวม AN ที่รายการย้ายไป)/HN/ชื่อ แบบมีคำนั้นอยู่ */
+export const matches = (r: PrecheckRow, q: string) => [r.vn, r.an, r.moved_an, r.hn, r.patient_name].some((v) => v?.includes(q));
 
 export type SortKey = keyof PrecheckRow;
 /** เรียงตามคอลัมน์ ค่าว่างอยู่ท้ายทั้งสองทิศ แล้วเรียงตามวันที่และ key ให้ผลคงที่ */

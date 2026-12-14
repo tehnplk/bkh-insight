@@ -7,9 +7,10 @@ import { todayIso } from "@/lib/thai-date";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { FULL_NAME_SQL, badRequest, fundOf, isAuthed, loadLookups, parseRange, pttypeName, unauthorized } from "../_lib/fund";
 import {
-  ADMIT_LABEL, DEBT_LABEL, STATUS_HEAD, STATUS_LABEL, buildRows, isMismatch, lockLabel, matches, sortRows, summarize,
+  ADMIT_LABEL, DEBT_LABEL, STATUS_HEAD, STATUS_LABEL, buildRows, isMismatch, lockLabel, matches, sortRows, statusText, summarize,
   type Booked, type PrecheckRow, type PrecheckPage, type PrecheckSource, type PrecheckStatus, type PrecheckType, type RxSum,
 } from "./precheck";
+import { withMovedAn } from "./moved-an";
 
 // ดึงทั้งช่วงแล้วกรอง/เรียง/แบ่งหน้าในหน่วยความจำ (OPD ราว 18k visit ต่อเดือน) เพราะยอดลงสมุดอยู่ insight ซึ่ง JOIN ข้ามฐานไม่ได้
 const SORTABLE = {
@@ -88,9 +89,9 @@ async function loadRows(type: PrecheckType, start: string, end: string, today: s
       ),
     ]);
     rx = items;
-    sources = visits.map(({ vn, vstdate, pttype, patient_name, sex, age_y, age_m, age_d, ...r }) => ({
+    sources = await withMovedAn(visits.map(({ vn, vstdate, pttype, patient_name, sex, age_y, age_m, age_d, ...r }) => ({
       ...r, ...base(pttype), key: vn, vn, patient_name: patient_name ?? "", sex_age: sexAgeText(sex, age_y, age_m, age_d), date: String(vstdate).slice(0, 10), regdate: null,
-    }));
+    })), items);
   } else {
     const admits = await hisQuery<StatCols & { an: string; hn: string; patient_name: string | null; regdate: string | null; dchdate: string; pttype: string | null; finance_lock: string | null }>(
       IP_ADMITS,
@@ -181,7 +182,7 @@ export async function GET(request: NextRequest) {
   const rows = sortRows([...filterRows(pool, filters, FILTER_GET)], sort ?? "date", dir);
 
   if (format === "xlsx") {
-    return xlsxResponse(`ar-precheck-${type}-${start}_${end}.xlsx`, XLSX_COLUMNS[type], rows.map((r) => ({ ...r, lock_label: lockLabel(r.finance_lock), status_label: STATUS_LABEL[r.status] })));
+    return xlsxResponse(`ar-precheck-${type}-${start}_${end}.xlsx`, XLSX_COLUMNS[type], rows.map((r) => ({ ...r, lock_label: lockLabel(r.finance_lock), status_label: statusText(r) })));
   }
   const body: PrecheckPage = {
     rows: rows.slice((page - 1) * pageSize, page * pageSize),
