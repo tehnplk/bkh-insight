@@ -193,15 +193,17 @@ export const loadBatches = (q: Query, id: string) => q<SettleBatch>(BATCHES_SQL,
 export const loadOpenFrom = async (q: Query) => (await q<{ open_from: string | null }>(OPEN_FROM_SQL))[0]?.open_from ?? null;
 
 // ---------- ตัดด้วย REP (scheme ใน REP_ACCOUNTS เช่น LGO ที่ไม่มี STM) ; $1 = rep_no, $2 = scheme ที่รองรับ ----------
-// หนึ่ง REP มี patient_type เดียว ; ยอดจ่ายต่อราย = ชดเชยสุทธิ net_nhso + net_affiliation (ผลรวมต่อ REP = ยอดโอน SMT ของ REP นั้น)
+// หนึ่ง REP มี patient_type เดียว ; ยอดจ่ายต่อราย = net_nhso (ค่ารักษา) อย่างเดียว ไม่รวม net_affiliation (= PP ของ อปท.) เพราะเงินโอน SMT ของ อปท. มีแต่ค่ารักษา
+// ส่วน PP สปสช. จ่ายผ่าน STM UC OP และลงรายได้ ไม่ตัดหนี้ (ตรวจ 3 REP: ยอดโอน = SUM(net_nhso)) ; ผลรวมต่อ REP = ยอดโอน SMT ของ REP นั้น ; ใช้ร่วมกับ alias `r`
+export const REP_PAY = "COALESCE(r.net_nhso, 0)";
 const REP_FILE_SQL = `SELECT r.rep_no AS id, r.scheme, max(r.patient_type) AS patient_type, r.rep_no AS doc_no, NULL::text AS period_month, 0 AS run_no,
-  max(f.printed_at)::date::text AS transfer_date, SUM(COALESCE(r.net_nhso, 0) + COALESCE(r.net_affiliation, 0)) AS net_total
+  max(f.printed_at)::date::text AS transfer_date, SUM(${REP_PAY}) AS net_total
 FROM rep_row r JOIN rep_file f ON f.id = r.rep_file_id
 WHERE r.rep_no = $1 AND r.scheme = ANY($2::text[])
 GROUP BY r.rep_no, r.scheme ORDER BY r.scheme LIMIT 1`;
 // บรรทัดของ REP: id = tran_id (ar_ledger.rep_tran_id) ; REP อุทธรณ์ที่ upsert tran_id เดิมมาอยู่ REP ใหม่ยังนับว่า done
 const REP_LINES_SQL = `SELECT r.tran_id AS id, r.patient_type, r.rep_no, r.tran_id, r.hn, NULLIF(r.seq_no, '') AS vn, NULLIF(r.an, '') AS an,
-  COALESCE(r.net_nhso, 0) + COALESCE(r.net_affiliation, 0) AS paid_total,
+  ${REP_PAY} AS paid_total,
   EXISTS (SELECT 1 FROM ar_ledger l WHERE l.rep_tran_id = r.tran_id) AS done
 FROM rep_row r WHERE r.rep_no = $1 AND r.scheme = ANY($2::text[])
 ORDER BY r.tran_id`;

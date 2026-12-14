@@ -843,3 +843,16 @@ test("ยังไม่ได้รัน migration ทะเบียนรา
   assert.deepEqual(postFailure(res.status, body.error), { unknown: false, error: CASE_NOT_MIGRATED });
   globalThis.fakeTx = tx;
 });
+
+test("REP อปท.: ยอดจ่ายของ REP (รายการ ไฟล์ ตัวอย่าง รายละเอียด) = net_nhso เท่านั้น ไม่รวม PP ใน net_affiliation", async () => {
+  globalThis.log = [];
+  KINDS["REP อปท."].set(A);
+  await preview("rep=690100077");
+  await REP_LIST({ nextUrl: new URL("http://x/") });
+  const repSql = globalThis.log.map(([sql]) => sql).filter((sql) => sql.includes("FROM rep_row r"));
+  assert.ok(repSql.length >= 3); // ไฟล์ บรรทัด และรายการ REP
+  for (const sql of repSql) assert.doesNotMatch(sql, /net_affiliation/);
+  // รายละเอียด: REP อปท. ไม่รวม PP ส่วน scheme อื่น (กลุ่ม "REP งวดนี้ STM ไม่จ่าย") คงสูตรเดิม
+  const detail = readFileSync(new URL("./detail/route.ts", import.meta.url), "utf8");
+  assert.match(detail, /CASE WHEN r\.scheme = ANY\(\$2::text\[\]\) THEN \$\{REP_PAY\} ELSE \$\{REP_PAY\} \+ COALESCE\(r\.net_affiliation, 0\) END/);
+});

@@ -4,7 +4,7 @@ import { escapeLike, insightQuery } from "@/lib/db";
 import { parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { xlsxResponse } from "@/lib/xlsx";
 import { REP_ACCOUNTS, REP_DISABLED_MSG, REP_GATE_LABEL, REP_SETTLE_ENABLED, repGate, type RepTransferAgg, type SettleRepRow } from "../settle";
-import { REP_SCHEMES, notMigrated, transferAggSql } from "../sql";
+import { REP_PAY, REP_SCHEMES, notMigrated, transferAggSql } from "../sql";
 
 // รายการเลขที่ REP ที่ใช้ตัดหนี้รายตัวได้ (scheme ที่ไม่มี STM เช่น LGO) สัญญา DataGrid ; หนึ่งแถวต่อ (rep_no, scheme)
 // settled_rows = บรรทัดที่ลง ar_ledger แล้ว (rep_tran_id) ; settled_amount = รับชำระที่ตัดแล้วของบรรทัดใน REP นี้ ; $1 = scheme, $2 = คำค้น (null หรือ LIKE pattern)
@@ -12,7 +12,7 @@ import { REP_SCHEMES, notMigrated, transferAggSql } from "../sql";
 // shortcut: $3 รวมบัญชีของทุก scheme (ตอนนี้มีแค่ LGO) ถ้าเพิ่ม scheme ให้ตรวจบัญชีต่อ scheme
 
 const SORTABLE = ["rep_no", "patient_type", "printed_on", "row_count", "net_total", "settled_rows", "settled_amount"] as const;
-const PAY = "COALESCE(r.net_nhso, 0) + COALESCE(r.net_affiliation, 0)";
+const PAY = REP_PAY;
 const WHERE = "WHERE r.scheme = ANY($1::text[]) AND ($2::text IS NULL OR r.rep_no LIKE $2)";
 const LIST_SQL = `SELECT r.rep_no AS id, r.rep_no, r.scheme, max(f.rep_type) AS rep_type, max(r.patient_type) AS patient_type, max(f.printed_at)::date::text AS printed_on,
   count(*)::int AS row_count, SUM(${PAY}) AS net_total, count(*) FILTER (WHERE ${PAY} <> 0)::int AS paid_rows,
@@ -54,7 +54,7 @@ ORDER BY ${sort ?? "rep_no"} ${dir === "desc" || !sort ? "DESC" : "ASC"} NULLS L
         { key: "patient_type", header: "OP/IP", width: 8 },
         { key: "printed_on", header: "วันที่ออกรายงาน", width: 14 },
         { key: "row_count", header: "รายการ", width: 10, type: "count" },
-        { key: "net_total", header: "ชดเชยสุทธิ (บาท)", width: 16, type: "money" },
+        { key: "net_total", header: "ชดเชยสุทธิ ไม่รวม PP (บาท)", width: 16, type: "money" },
         { key: "transfer_label", header: "เงินโอน SMT", width: 14 },
         { key: "transfer_total", header: "ยอดโอน SMT (บาท)", width: 16, type: "money" },
         { key: "paid_rows", header: "รายการที่จ่าย", width: 12, type: "count" },

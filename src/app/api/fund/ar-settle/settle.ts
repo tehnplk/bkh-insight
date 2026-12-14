@@ -12,7 +12,7 @@ export type SettleFileRow = {
   row_count: number; net_total: string; paid_rows: number; settled_rows: number; settled_amount: string;
   last_receipt_no: string | null; last_receipt_date: string | null;
 };
-/** แถวของรายการ REP ที่ใช้ตัดได้ (GET /api/fund/ar-settle/rep) หนึ่งแถวต่อเลขที่ REP ; net_total = ชดเชยสุทธิรวม (net_nhso + net_affiliation) */
+/** แถวของรายการ REP ที่ใช้ตัดได้ (GET /api/fund/ar-settle/rep) หนึ่งแถวต่อเลขที่ REP ; net_total = ค่ารักษารวม (net_nhso ไม่รวม PP ใน net_affiliation) */
 export type SettleRepRow = {
   id: string; rep_no: string; scheme: string; rep_type: string; patient_type: PatientType; printed_on: string | null;
   row_count: number; net_total: string; paid_rows: number; settled_rows: number; settled_amount: string;
@@ -47,7 +47,7 @@ export type RepGate = {
 
 /**
  * REP ตัดได้เมื่อ (ก) มีเงินโอน SMT ของ REP และรับแล้วทุกแถว ลงบัญชีลูกหนี้ของ scheme ทุกแถว (other_n = 0 ; งบปีก่อนหรือแก้บัญชีเอง = ตัดซ้ำกับรายได้)
- * (ข) ผลรวมยอดโอนทุกแถว (รวมแถวหักติดลบ) = ชดเชยรวมของ REP ทุกบรรทัด ระดับสตางค์ ; REP อุทธรณ์ที่ย้าย tran_id ไปทำให้ยอด REP เดิมเปลี่ยน = ไม่ตรง
+ * (ข) ผลรวมยอดโอนทุกแถว (รวมแถวหักติดลบ) = ค่ารักษา (net_nhso) รวมของ REP ทุกบรรทัด ไม่รวม PP เพราะ PP ไม่อยู่ในเงินโอน SMT ของ อปท. ระดับสตางค์ ; REP อุทธรณ์ที่ย้าย tran_id ไปทำให้ยอด REP เดิมเปลี่ยน = ไม่ตรง
  * (ค) ไม่มีเงินโอนของ REP ที่ไม่นำมาลงบัญชี: ยอดที่เหลืออาจตรง REP พอดีทั้งที่เงินเข้าจริงต่าง และนำกลับมาหลังตัดแล้วสมุดรายวันจะข้ามเงินนั้น (บัญชีลูกหนี้ลงตอนตัดเท่านั้น)
  * (ง) ไม่มีบรรทัดที่ลงสมุดด้วย REP อื่นแล้ว (moved) ตรวจก่อนทุกข้อ: เงินที่รับก่อนย้ายบรรทัดมายอดตรงกันได้ แต่บรรทัดนั้นตัดซ้ำไม่ได้ ปิดส่วนต่างจะลงว่าได้รับต่ำกว่าทั้งที่เงินเข้าแล้ว
  *   REP ที่มีทั้งบรรทัดเดิมและใหม่พักทั้งใบ (การเงินข้อ 16) ; ตัดบางส่วนหรือปิดส่วนต่างหลังตัดด้วย REP เดียวกันไม่นับ
@@ -73,7 +73,7 @@ export function repGateReason(g: RepGate, fmt: (n: number) => string): string | 
     case "none": return "ยังไม่พบเงินโอน SMT ของ REP นี้ ดึงจาก SMT ที่หน้าเงินโอนที่ได้รับ";
     case "pending": return "เงินโอนของ REP นี้รอออกใบเสร็จ ลงรับที่หน้าเงินโอนที่ได้รับก่อน";
     case "other_account": return "เงินโอนของ REP นี้ลงบัญชีอื่นที่ไม่ใช่ลูกหนี้ของสิทธินี้ แก้บัญชีที่หน้าเงินโอนที่ได้รับ";
-    case "mismatch": return `ยอดโอน ${fmt(g.transfer_total)} บาท ไม่ตรงยอด REP ${fmt(g.rep_total)} บาท`;
+    case "mismatch": return `ยอดโอน ${fmt(g.transfer_total)} บาท ไม่ตรงยอด REP ไม่รวม PP ${fmt(g.rep_total)} บาท`;
     default: return null;
   }
 }
@@ -158,7 +158,7 @@ export type SettleSummary = {
 };
 export type SettlePreviewPage = GridPage<PreviewRow> & { summary: SettleSummary };
 
-/** บรรทัด STM ของไฟล์ (SQL S2) vn/an จาก stm_row หรือ rep_row ด้วย tran_id ; done = ลง ar_ledger แล้ว ; REP: id = tran_id, paid_total = ชดเชยสุทธิ */
+/** บรรทัด STM ของไฟล์ (SQL S2) vn/an จาก stm_row หรือ rep_row ด้วย tran_id ; done = ลง ar_ledger แล้ว ; REP: id = tran_id, paid_total = net_nhso (ไม่รวม PP) */
 export type StmLine = {
   id: string; patient_type: PatientType; rep_no: string; tran_id: string | null; hn: string | null;
   vn: string | null; an: string | null; paid_total: string | number; done: boolean;
