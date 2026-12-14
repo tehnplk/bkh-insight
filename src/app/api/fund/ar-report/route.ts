@@ -5,15 +5,17 @@ import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { parseRange } from "../_lib/fund";
 import { MONTH_ERROR, parseMonth } from "../ar-capitation/data";
 import { fail, sessionUser } from "../fwf-card/data";
-import { BALANCE_SQL, DAILY_SQL, MAX_DAYS, REPORTS, toReport, type PatientType, type ReportKind, type ReportRow, type ReportTotal } from "./report";
+import { BALANCE_SQL, DAILY_BY_DAY_SQL, DAILY_SQL, MAX_DAYS, MAX_PRINT_DAYS, REPORTS, splitDays, toReport, type PatientType, type ReportDay, type ReportKind, type ReportRow, type ReportTotal } from "./report";
 
 /** response ของ GET: daily = ตั้งหนี้ตาม ref_date start..end ; balance = คงเหลือ ณ end (สิ้นเดือน, เดือนนี้ = วันนี้) */
 export type ArReport = {
   report: ReportKind; patient_type: PatientType; start: string | null; end: string; month: string | null;
   rows: ReportRow[]; total: ReportTotal;
+  /** เฉพาะ daily + by=day: ใบละวันที่มีรายการ สำหรับพิมพ์ */
+  days?: ReportDay[];
 };
 
-/** GET ?report=daily&type=OP|IP&start&end หรือ ?report=balance&type&month=YYYY-MM [&format=xlsx] */
+/** GET ?report=daily&type=OP|IP&start&end[&by=day] หรือ ?report=balance&type&month=YYYY-MM [&format=xlsx] */
 export async function GET(request: NextRequest) {
   if (!(await sessionUser())) return fail("unauthorized", 401);
   const params = request.nextUrl.searchParams;
@@ -26,8 +28,14 @@ export async function GET(request: NextRequest) {
   if (report === "daily") {
     const r = parseRange(params, MAX_DAYS);
     if (!r.ok) return fail(r.error);
-    const { start, end } = r.range;
-    body = { report, patient_type: type, start, end, month: null, ...toReport(await insightQuery(DAILY_SQL, [start, end, type]), report) };
+    const { start, end, days } = r.range;
+    const byDay = params.get("by") === "day";
+    if (byDay && days > MAX_PRINT_DAYS) return fail(`แยกรายวันได้ไม่เกิน ${MAX_PRINT_DAYS} วัน`);
+    const [all, perDay] = await Promise.all([
+      insightQuery(DAILY_SQL, [start, end, type]),
+      byDay ? insightQuery(DAILY_BY_DAY_SQL, [start, end, type]) : null,
+    ]);
+    body = { report, patient_type: type, start, end, month: null, ...toReport(all, report), ...(perDay && { days: splitDays(perDay) }) };
   } else {
     const m = parseMonth(params.get("month") ?? "", todayIso());
     if (!m) return fail(MONTH_ERROR);

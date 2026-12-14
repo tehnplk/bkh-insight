@@ -1,8 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { NextRequest } from "next/server";
 import NextAuth, { customFetch, type DefaultSession } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import Credentials from "next-auth/providers/credentials";
 import { insightQuery } from "@/lib/db";
+import { isInternalRequest } from "@/lib/internal-host";
+import { safePath } from "@/lib/safe-path";
+import { parseRedirectUris, pickRedirectUri } from "@/lib/sso-redirect";
 
 // userId = users.id (absent for the super user), role = users.role ("admin" for the super user),
 // teams = users.teams (insurance/finance, absent for the super user).
@@ -31,13 +35,17 @@ const safeEqual = (a: string, b: string) => timingSafeEqual(sha256(a), sha256(b)
 const providers: Provider[] = [];
 
 // Super user from .env, signs in at /super/login. Off unless both vars are set, so an empty password can never match.
+// Internal network only (isInternalRequest): the app is also on the internet through a Cloudflare Tunnel, and outside
+// users sign in with SSO. This is the real gate: the password goes to /api/auth/callback/credentials (directly or via
+// the /super/login server action, whose request headers signIn() forwards here), not to the page.
 const { AUTH_ADMIN_USER: adminUser, AUTH_ADMIN_PASSWORD: adminPassword } = process.env;
 export const superUserEnabled = Boolean(adminUser && adminPassword);
 if (adminUser && adminPassword) {
   providers.push(
     Credentials({
       credentials: { username: {}, password: {} },
-      authorize({ username, password }) {
+      authorize({ username, password }, request) {
+        if (!isInternalRequest(request.headers)) return null; // same "wrong username or password" answer as a bad login
         // Compare both fields every time, so the response time does not tell which one was wrong.
         const userOk = safeEqual(String(username ?? ""), adminUser);
         const passOk = safeEqual(String(password ?? ""), adminPassword);
@@ -48,8 +56,9 @@ if (adminUser && adminPassword) {
 }
 
 // SSO: PLK Health ID (OIDC). The IdP only accepts its registered {origin}/auth/callback, not the Auth.js default
-// /api/auth/callback/plkhealth, so AUTH_PLKHEALTH_REDIRECT_URI replaces redirect_uri in both requests that carry it
-// (they must match), and src/app/auth/callback/route.ts hands the response on to Auth.js.
+// /api/auth/callback/plkhealth, so an entry of AUTH_PLKHEALTH_REDIRECT_URI (one per origin: internal host, Cloudflare
+// Tunnel) replaces redirect_uri in both requests that carry it (they must match), and src/app/auth/callback/route.ts
+// hands the response on to Auth.js. The entry follows the request host; the callback comes back to that same host.
 // /login starts this sign-in by itself (proxy.ts -> /login/sso). More IdPs plug in the same way: push one provider and
 // set its env.
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -57,9 +66,13 @@ const {
   AUTH_PLKHEALTH_ISSUER: plkIssuer,
   AUTH_PLKHEALTH_ID: plkId,
   AUTH_PLKHEALTH_SECRET: plkSecret,
-  AUTH_PLKHEALTH_REDIRECT_URI: plkRedirectUri,
 } = process.env;
-export const plkhealthEnabled = Boolean(plkIssuer && plkId && plkSecret && plkRedirectUri);
+const plkRedirectUris = parseRedirectUris(process.env.AUTH_PLKHEALTH_REDIRECT_URI);
+export const plkhealthEnabled = Boolean(plkIssuer && plkId && plkSecret && plkRedirectUris.length);
+// The request host as Auth.js reads it (createActionURL in @auth/core lib/utils/env.js).
+const requestHost = (h: Headers) => h.get("x-forwarded-host") ?? h.get("host");
+// Third argument of signIn("plkhealth", ...): the authorize request's redirect_uri for this host (query overrides params).
+export const plkAuthorizationParams = (h: Headers) => ({ redirect_uri: pickRedirectUri(plkRedirectUris, requestHost(h))! });
 if (plkhealthEnabled) {
   providers.push({
     id: "plkhealth",
@@ -69,11 +82,14 @@ if (plkhealthEnabled) {
     clientId: plkId,
     clientSecret: plkSecret,
     // Authorize request: params override Auth.js's redirect_uri (@auth/core lib/actions/signin/authorization-url.js).
-    authorization: { params: { scope: "openid profile email organization", redirect_uri: plkRedirectUri } },
-    // Token request: Auth.js always sends provider.callbackUrl (lib/actions/callback/oauth/callback.js), so swap it here.
+    // Default only; callers pass plkAuthorizationParams so the entry follows the host.
+    authorization: { params: { scope: "openid profile email organization", redirect_uri: plkRedirectUris[0] } },
+    // Token request: Auth.js always sends provider.callbackUrl (lib/actions/callback/oauth/callback.js), whose origin is
+    // the registered origin `handlers` below gave the callback request, so swap in the entry of that host.
     [customFetch]: (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       if (init?.body instanceof URLSearchParams && init.body.get("grant_type") === "authorization_code") {
-        init.body.set("redirect_uri", plkRedirectUri!);
+        const sent = URL.parse(init.body.get("redirect_uri") ?? "");
+        init.body.set("redirect_uri", pickRedirectUri(plkRedirectUris, sent?.host)!);
       }
       return fetch(input, init);
     },
@@ -111,14 +127,23 @@ function organizations(p: Claims) {
   return p?.org_code || p?.org_name ? [org(p)] : [];
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const nextAuth = NextAuth({
   providers,
   // No DB adapter yet: the session is an encrypted JWT cookie (AUTH_SECRET). 3 days, sliding: proxy.ts re-issues the
   // cookie on every request, so it expires after 3 idle days. jwt.maxAge defaults to this value.
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 3 },
   // Auth.js errors land on /login?error=<type>.
   pages: { signIn: "/login", error: "/login" },
+  // Fixed, not from the request: without AUTH_URL each part reads https from X-Forwarded-Proto (the proxy defaults to
+  // https when it is missing, pages and route handlers get Next's "http"), and they would look for different cookie names.
+  useSecureCookies: process.env.NODE_ENV === "production",
   callbacks: {
+    // Paths on this origin only, returned relative so the browser stays on the host it came in on: signIn()/signOut()
+    // take the origin from headers, the route handlers from the registered entry, and the protocol may differ.
+    redirect({ url, baseUrl }) {
+      const u = new URL(url, baseUrl);
+      return u.origin === new URL(baseUrl).origin ? safePath(u.pathname + u.search + u.hash) : "/";
+    },
     async signIn({ user, account, profile }) {
       if (account?.provider !== "plkhealth") return true;
       const sub = str(profile?.sub);
@@ -158,3 +183,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 });
+
+export const { auth, signIn, signOut } = nextAuth;
+
+// `next start` gives route handlers a localhost:3000 URL, and AUTH_URL would pin one origin for both hosts (so it must not
+// be set). Auth.js builds the callback URL, its absolute redirects and the token request's redirect_uri from the request
+// origin, so hand it the registered origin of the host the request came in on. Without SSO entries: the request as is.
+const onOrigin = (handler: (req: NextRequest) => Promise<Response>) => (req: NextRequest) => {
+  const uri = pickRedirectUri(plkRedirectUris, requestHost(req.headers));
+  if (!uri) return handler(req);
+  const { pathname, search } = new URL(req.url);
+  return handler(new NextRequest(new URL(pathname + search, uri), req));
+};
+export const handlers = { GET: onOrigin(nextAuth.handlers.GET), POST: onOrigin(nextAuth.handlers.POST) };

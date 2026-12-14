@@ -71,8 +71,8 @@ const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 // so icons never move while the width animates.
 const itemBase = `group/tip flex h-8 w-full items-center gap-2.5 rounded-md border pl-[14px] pr-2.5 text-sm transition-colors ${focusRing}`;
 const tones = {
-  active: "border-accent-line bg-accent-soft font-medium text-accent-text",
-  idle: "border-transparent text-foreground hover:bg-hover",
+  active: "border-accent-line bg-accent-soft font-semibold text-accent-text",
+  idle: "border-transparent font-medium text-foreground hover:bg-hover",
 };
 const iconClass = (active: boolean) =>
   `size-[18px] shrink-0 ${active ? "" : "text-muted group-hover/tip:text-foreground"}`;

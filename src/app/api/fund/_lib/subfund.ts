@@ -5,7 +5,7 @@ import { formatBaht } from "@/lib/number-format";
 import { fundOf, inList, type Lookups } from "./fund";
 import { CHUNK, ITEMS_SQL, TOTALS_SQL, byChunks, itemNames, loadFundRules, withAdpIcodes, type ItemScope } from "@/app/api/admin/ar-funds/sql";
 import {
-  REP_PAY_LABEL, classifyVisits, repPay, ruleReady, ruleSide,
+  REP_PAY_LABEL, classifyVisits, repPay, ruleReady, ruleSide, subfundBadges,
   type Diag, type FundRule, type ItemRow, type SubFund, type SubFundSide, type VisitTotal,
 } from "@/app/api/admin/ar-funds/rules";
 
@@ -109,6 +109,8 @@ export async function loadSubfunds(
   return funds;
 }
 
-/** ข้อความในไฟล์ Excel เช่น "INST 1,200.00 (REP จ่าย), PP 50.00 (ยังไม่มี REP)" ; undefined (โหลดไม่ได้) = ว่าง */
+/** ข้อความในไฟล์ Excel เช่น "INST 2,800.00 (เป็นค่าเลนส์ 2,800.00) (REP จ่าย), PP 50.00 (ยังไม่มี REP)" ; undefined (โหลดไม่ได้) = ว่าง */
 export const subfundText = (list: SubFund[] | undefined) =>
-  (list ?? []).map((f) => `${f.code} ${formatBaht(f.amount)} (${REP_PAY_LABEL[f.rep]})`).join(", ");
+  subfundBadges(list ?? [])
+    .map(({ fund: f, lens }) => `${f.code} ${formatBaht(f.amount)}${lens ? ` (เป็นค่าเลนส์ ${formatBaht(lens.amount)})` : ""} (${REP_PAY_LABEL[f.rep]})`)
+    .join(", ");

@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { formatBaht } from "@/lib/number-format";
-import { REP_PAY_LABEL, type RepPay, type SubFund } from "@/app/api/admin/ar-funds/rules";
+import { REP_PAY_LABEL, subfundBadges, type RepPay, type SubFund } from "@/app/api/admin/ar-funds/rules";
 import { Fact, Facts, Section } from "@/app/(app)/fund/uc-debtor/uc-debtor-detail";
 import { Money, focusRing, num } from "./ui";
 
@@ -23,24 +23,34 @@ const TONE: Record<RepPay, string> = {
  * funds: [] = ไม่เข้ากองทุนใด, undefined = โหลดไม่ได้ (บอกในแถบสรุปแล้ว) ทั้งคู่แสดงขีด
  */
 export function SubfundBadges({ funds, title }: { funds?: SubFund[]; title: ReactNode }) {
-  const [open, setOpen] = useState<SubFund | null>(null);
+  const [open, setOpen] = useState<{ fund: SubFund; lens?: SubFund } | null>(null);
   if (!funds?.length) return dash;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap">
-      {funds.map((f) => (
-        <button
-          key={f.code}
-          type="button"
-          onClick={() => setOpen(f)}
-          aria-label={`ดูรายละเอียดกองทุนย่อย ${f.code} ${formatBaht(f.amount)} บาท ${REP_PAY_LABEL[f.rep]}`}
-          title={`${f.name} · ${REP_PAY_LABEL[f.rep]}`}
-          className={`${chip} ${TONE[f.rep]} cursor-pointer hover:underline ${focusRing}`}
-        >
-          <span className="font-medium">{f.code}</span> {formatBaht(f.amount)}
-        </button>
-      ))}
+      {subfundBadges(funds).map((b) => {
+        const { fund: f, lens } = b;
+        const note = lens ? ` (เป็นค่าเลนส์ ${formatBaht(lens.amount)})` : "";
+        return (
+          <button
+            key={f.code}
+            type="button"
+            onClick={() => setOpen(b)}
+            aria-label={`ดูรายละเอียดกองทุนย่อย ${f.code} ${formatBaht(f.amount)} บาท${note} ${REP_PAY_LABEL[f.rep]}`}
+            title={`${f.name} · ${REP_PAY_LABEL[f.rep]}`}
+            className={`${chip} ${TONE[f.rep]} cursor-pointer hover:underline ${focusRing}`}
+          >
+            <span className="font-medium">{f.code}</span> {formatBaht(f.amount)}
+            {note}
+          </button>
+        );
+      })}
       <DetailModal open={!!open} onClose={() => setOpen(null)} size="medium" title={title}>
-        {open && <SubfundDetail fund={open} />}
+        {open && <SubfundDetail fund={open.fund} />}
+        {open?.lens && (
+          <div className="mt-6 border-t border-line pt-5">
+            <SubfundDetail fund={open.lens} />
+          </div>
+        )}
       </DetailModal>
     </span>
   );

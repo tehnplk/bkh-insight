@@ -48,7 +48,7 @@ async function post() {
   const secret = process.env.AUTH_SECRET;
   // Fields the jwt/session callbacks in src/auth.ts read; no userId because there is no users row. name lands in ar_sync_log.
   const token = { name: "ระบบตั้งเวลา", role: "user", sub: "ar-sync-timer" };
-  // Auth.js picks the cookie name (which is also the encryption salt) from AUTH_URL or the request protocol, so send both. New on every try.
+  // The cookie name (which is also the encryption salt) depends on useSecureCookies in src/auth.ts (__Secure- in production), so send both. New on every try.
   const names = ["authjs.session-token", "__Secure-authjs.session-token"];
   const cookie = (await Promise.all(names.map(async (salt) => `${salt}=${await encode({ token, secret, salt, maxAge: 300 })}`))).join("; ");
   const url = new URL("/api/fund/ar-sync", process.env.AR_SYNC_URL ?? "http://127.0.0.1:3000");
