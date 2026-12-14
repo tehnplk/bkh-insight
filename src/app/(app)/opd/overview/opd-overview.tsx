@@ -4,9 +4,9 @@ import { Fragment, useMemo, useState, type ComponentType, type ReactNode } from 
 import { ArrowDown, ArrowUp, CalendarCheck, CalendarX, CircleAlert, Clock, Code, Download, Hourglass, Minus, Pill, RefreshCw, Users } from "lucide-react";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { DataTableToggle, MultiTrendChart, TrendChart, type TrendSeries } from "@/components/charts/charts";
-import { CopyButton } from "@/components/copy-button/copy-button";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { MultiSelect } from "@/components/multi-select/multi-select";
+import { SqlBody, SqlButton } from "@/components/sql-button/sql-button";
 import { formatCount } from "@/lib/number-format";
 import { usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
@@ -783,43 +783,12 @@ function DailySection({ opts }: { opts: CardSqlOpts }) {
 
 const iconBtn = `inline-grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-foreground ${focusRing}`;
 
-function SqlBody({ sql, note }: { sql: string; note: ReactNode }) {
-  return (
-    <>
-      <div className="flex flex-wrap items-start justify-between gap-3 text-sm">
-        <p className="max-w-[75ch] text-muted">{note}</p>
-        <CopyButton value={sql} label="SQL" />
-      </div>
-      <pre className="mt-3 overflow-auto rounded-md bg-surface-sunken p-3 font-mono text-sm leading-relaxed">
-        <code>{sql}</code>
-      </pre>
-    </>
-  );
-}
-
-/** SQL หลักที่ route รันทีละเดือน */
-function SqlButton() {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button type="button" className={btn} onClick={() => setOpen(true)}>
-        <Code aria-hidden="true" className="size-4" />
-        SQL หลัก
-      </button>
-      <DetailModal open={open} onClose={() => setOpen(false)} title="SQL ที่อ่านจาก HOSxP" size="wide">
-        <SqlBody
-          sql={MONTH_SQL}
-          note={
-            <>
-              ทุกการ์ดของหน้านี้อ่านด้วย SQL นี้ทีละเดือน (cache รายเดือน) ; params = <code className="font-mono">[start, end]</code> × 5 คือวันแรกและวันสุดท้ายของเดือนที่อ่าน
-              (เดือนปัจจุบันสิ้นสุดที่วันนี้) ใส่ซ้ำ 5 คู่ตามเครื่องหมาย <code className="font-mono">?</code> ตามลำดับ ; SQL ของแต่ละการ์ดอยู่ที่ปุ่ม SQL ในหัวการ์ด
-            </>
-          }
-        />
-      </DetailModal>
-    </>
-  );
-}
+const MONTH_NOTE = (
+  <>
+    ทุกการ์ดของหน้านี้อ่านด้วย SQL นี้ทีละเดือน (cache รายเดือน) ; params = <code className="font-mono">[start, end]</code> × 5 คือวันแรกและวันสุดท้ายของเดือนที่อ่าน
+    (เดือนปัจจุบันสิ้นสุดที่วันนี้) ใส่ซ้ำ 5 คู่ตามเครื่องหมาย <code className="font-mono">?</code> ตามลำดับ ; SQL ของแต่ละการ์ดอยู่ที่ปุ่ม SQL ในหัวการ์ด
+  </>
+);
 
 /** ความหมายคอลัมน์/แถวเฉพาะของแต่ละการ์ด */
 const CARD_NOTE: Record<CardId, string> = {
@@ -974,7 +943,7 @@ export function OpdOverview({ title }: { title: ReactNode }) {
         {title}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
           {data && <Freshness data={data} onRefreshed={retry} />}
-          <SqlButton />
+          <SqlButton label="SQL หลัก" sql={MONTH_SQL} note={MONTH_NOTE} />
           <label className="flex items-center gap-2">
             <span className="text-muted">ปีงบ</span>
             <select

@@ -2,6 +2,7 @@
 // has_lab = มีใบสั่งแล็บ (lab_head) ; has_rx = มีบันทึกจ่ายยาของห้องยา (rx_dispenser_detail type 1/4) ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกจึงเป็น 0
 // แต่ละ derived table กรอง ovst ตามช่วงวันเอง (params = [start, end] × 5) ห้ามตัดเหลือคู่เดียว: ตัด JOIN ovst ใน derived แล้ว full scan เกิน 120 วินาที
 // ราว 6–8 วินาทีต่อเดือน (~16–19k visit) ; แต่ละขั้นตอนนับเฉพาะค่า 0–480 นาที (ตัดค่าสุดโต่ง)
+// นิยาม WAIT_SCREEN, WAIT_DOCTOR, WAIT_DRUG และ rx_finish ใช้ร่วมกับ ../wait-board/sql.ts (ส่งจังหวัด) แก้ต้องแก้ทั้งสองที่
 // rx_finish (เวลาจบ ตามนิยามของผู้ใช้ 14 ธ.ค. 2569): มียา (ovstost 99 + รายการยา icode 1…) = บันทึกห้องยาครั้งสุดท้ายทุก type ไม่มีบันทึก = NULL วัดไม่ได้ ; ไม่มียา = จบพบแพทย์รอบแรก
 // WAIT_DRUG = จบพบแพทย์รอบสุดท้ายที่ไม่เกิน rx_finish→rx_finish (rx_finish ผู้ไม่มียา = จบรอบแรก จึงเป็น 0 นาที นับรวมในค่าเฉลี่ยโดยตั้งใจ ; ไม่มีรอบใดจบก่อน rx_finish = วัดไม่ได้) ; TOTAL = ลงทะเบียนเสร็จ→rx_finish (ไม่มี OPD-NEW-VISIT ใช้ vstdate+vsttime เฉพาะ TOTAL ห้ามใช้กับ WAIT_SCREEN)
 // opitemrece เป็น MyISAM: อ่านด้วย EXISTS ตาม ix_vn เฉพาะ ovstost 99 เท่านั้น

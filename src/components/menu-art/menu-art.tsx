@@ -147,6 +147,14 @@ const ARTS = {
       <path d="M33 22v7l5 3"/>
     </>
   ),
+  opSend: (
+    <>
+      <circle cx="17" cy="26" r="13"/>
+      <path d="M17 18v8l5 3"/>
+      <circle className={A} cx="35" cy="16" r="9"/>
+      <path d="M35 21V11M31 15l4-4 4 4"/>
+    </>
+  ),
   ipList: (
     <>
       <path d="M4 14v17M4 25h19v6M23 25v-3a3 3 0 0 0-3-3h-8v6"/>
