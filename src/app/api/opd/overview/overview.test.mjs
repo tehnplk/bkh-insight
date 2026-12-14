@@ -38,14 +38,31 @@ test("wait for doctor splits by lab order: parts add up to the whole, coverage d
   assert.deepEqual(MEASURES.filter((s) => STAGES.includes(s)), [...STAGES]);
 });
 
-test("stage definitions in the SQL: screen/doctor sum every round, wait starts at the end of the first screening", () => {
+test("stage definitions in the SQL: screen/doctor sum HOSxP service_time_second of finished rounds, wait starts at the end of the first screening", () => {
   for (const [code, col] of [["OPD-SCREEN", "scr_sec"], ["OPD-DOCTOR", "doc_sec"]])
     // ELSE NULL: รอบที่ยังไม่จบ (end ว่าง) หรือไม่มีรอบเลย ต้องไม่เป็น 0 นาที
-    assert.ok(MONTH_SQL.includes(`SUM(IF(t.ovst_service_time_type_code = '${code}', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS ${col}`), col);
+    assert.ok(MONTH_SQL.includes(`SUM(IF(t.ovst_service_time_type_code = '${code}' AND t.service_end_datetime IS NOT NULL, t.service_time_second, NULL)) AS ${col}`), col);
+  // ห้ามกลับไปใช้ end − begin ของแถว (แถวที่เปิดหน้าค้างไว้ยาวเกินจริง)
+  assert.ok(!MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, t.service_begin_datetime"));
   assert.ok(MONTH_SQL.includes("MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1"));
   assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd"));
-  // เวลารวมดูทุกรหัสของ ovst_service_time ; ไม่ใช้ ovst.vsttime แทนเวลาลงทะเบียน
-  assert.ok(!MONTH_SQL.includes("ovst_service_time_type_code IN") && !MONTH_SQL.includes("vsttime"));
+  // vsttime แทนเวลาลงทะเบียนได้เฉพาะจุดเริ่มของเวลารวม (new_visit) รอคัดกรองใช้ reg_end ตรงๆ
+  assert.equal(MONTH_SQL.split("vsttime").length, 2);
+  assert.ok(MONTH_SQL.includes("COALESCE(s.reg_end, TIMESTAMP(o.vstdate, o.vsttime)) AS new_visit"));
+  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.reg_end, y.scr_beg) AS ws"));
+});
+
+test("drug wait and total end at rx_finish: last pharmacy record when drugs were ordered (NULL if none), else end of the first doctor round; drug wait starts at the last doctor round ending by rx_finish", () => {
+  // EXISTS ของ opitemrece ต้องอยู่หลัง ovstost 99 และใช้ ix_vn (MyISAM 19 ล้านแถว)
+  assert.ok(MONTH_SQL.includes("IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish"));
+  assert.ok(MONTH_SQL.includes("MAX(d.rx_dispenser_datetime) AS rx_last") && !MONTH_SQL.includes("rx_dispenser_type_id IN"));
+  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime) FROM ovst_service_time t5 WHERE t5.vn = y.vn AND t5.ovst_service_time_type_code = 'OPD-DOCTOR' AND t5.service_end_datetime <= y.rx_finish), y.rx_finish) AS wdr"));
+  assert.ok(MONTH_SQL.includes("SELECT o.vn, o.vstdate, o.main_dep,") && !MONTH_SQL.includes("y.doc_end1"));
+  assert.equal(MONTH_SQL.split("?").length - 1, 10);
+  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.new_visit, y.rx_finish) AS tot"));
+  // ไม่มียา = 0 นาที ต้องนับเป็นครั้งที่วัดได้
+  const a = aggregate([row("2026-11-01", "010", false, "VISITS", 4), row("2026-11-01", "010", false, "WAIT_DRUG", 2, 0), row("2026-11-01", "010", false, "WAIT_DRUG", 1, 3600, false, true)]);
+  assert.deepEqual([avgMin(a, "WAIT_DRUG"), coverage(a, "WAIT_DRUG")], [20, 0.75]);
 });
 
 test("fiscal months and ranges: Oct..Sep, current month cut at today, live = this + previous month", () => {
@@ -157,11 +174,11 @@ const opts = {
   day: { start: "2026-11-01", end: "2026-11-07" }, groupBy: "lab", deps: [],
 };
 
-test("card SQL: every card builds one statement with the dates inlined in place of the 12 placeholders", () => {
-  assert.equal(MONTH_SQL.split("?").length, 13);
+test("card SQL: every card builds one statement with the dates inlined in place of the 10 placeholders", () => {
+  assert.equal(MONTH_SQL.split("?").length, 11);
   const base = baseSql({ start: "2026-11-01", end: "2026-11-07" });
   assert.ok(!base.includes("?"));
-  assert.equal(base.match(/BETWEEN '2026-11-01' AND '2026-11-07'/g).length, 6);
+  assert.equal(base.match(/BETWEEN '2026-11-01' AND '2026-11-07'/g).length, 5);
   for (const id of CARD_IDS) {
     const sql = cardSql(id, opts);
     assert.ok(!sql.includes(";") && !sql.includes("?"), id);

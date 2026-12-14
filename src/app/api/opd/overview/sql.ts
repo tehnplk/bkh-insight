@@ -1,10 +1,13 @@
 // SQL รายเดือนของ /opd/overview ไม่มี server-only เพราะหน้า import ไปแสดงในปุ่ม "ดู SQL" (ข้อความเดียวกับที่ route รัน)
 // has_lab = มีใบสั่งแล็บ (lab_head) ; has_rx = มีบันทึกจ่ายยาของห้องยา (rx_dispenser_detail type 1/4) ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกจึงเป็น 0
-// แต่ละ derived table กรอง ovst ตามช่วงวันเอง (params = [start, end] × 6) ห้ามตัดเหลือคู่เดียว: ตัด JOIN ovst ใน derived แล้ว full scan เกิน 120 วินาที
-// ไม่แตะ opitemrece ; ราว 3.5–4 วินาทีต่อเดือน (~16–19k visit) ; แต่ละขั้นตอนนับเฉพาะค่า 0–480 นาที (ตัดค่าสุดโต่ง)
-// คัดกรอง/พบแพทย์ = รวมเวลาของทุกแถว (sc, dc) เพราะผู้ป่วยหลายแผนกมีหลายแถวคนละรอบ ห้ามใช้ MAX(end) − MIN(begin) ที่นับช่วงรอระหว่างรอบด้วย ; แถวที่ยังไม่จบ (end ว่าง) ไม่นับ ไม่ใช่ 0
+// แต่ละ derived table กรอง ovst ตามช่วงวันเอง (params = [start, end] × 5) ห้ามตัดเหลือคู่เดียว: ตัด JOIN ovst ใน derived แล้ว full scan เกิน 120 วินาที
+// ราว 6–8 วินาทีต่อเดือน (~16–19k visit) ; แต่ละขั้นตอนนับเฉพาะค่า 0–480 นาที (ตัดค่าสุดโต่ง)
+// rx_finish (เวลาจบ ตามนิยามของผู้ใช้ 14 ธ.ค. 2569): มียา (ovstost 99 + รายการยา icode 1…) = บันทึกห้องยาครั้งสุดท้ายทุก type ไม่มีบันทึก = NULL วัดไม่ได้ ; ไม่มียา = จบพบแพทย์รอบแรก
+// WAIT_DRUG = จบพบแพทย์รอบสุดท้ายที่ไม่เกิน rx_finish→rx_finish (rx_finish ผู้ไม่มียา = จบรอบแรก จึงเป็น 0 นาที นับรวมในค่าเฉลี่ยโดยตั้งใจ ; ไม่มีรอบใดจบก่อน rx_finish = วัดไม่ได้) ; TOTAL = ลงทะเบียนเสร็จ→rx_finish (ไม่มี OPD-NEW-VISIT ใช้ vstdate+vsttime เฉพาะ TOTAL ห้ามใช้กับ WAIT_SCREEN)
+// opitemrece เป็น MyISAM: อ่านด้วย EXISTS ตาม ix_vn เฉพาะ ovstost 99 เท่านั้น
+// คัดกรอง/พบแพทย์ = ผลรวม service_time_second ทุกแถว (sc, dc) ค่าที่ HOSxP จับเอง ตรงกับหน้าจอ "ตรวจแล้ววันนี้" ; ห้ามกลับไปใช้ end − begin เพราะแถวที่เปิดหน้าค้างไว้ยาวเกินจริง (เห็นชัดตั้งแต่ HOSxP อัปเดต 11 ธ.ค. 2569) ; แถวที่ยังไม่จบ (end ว่าง) ไม่นับ ไม่ใช่ 0
 // แผนกใช้ ovst.main_dep ตรงๆ (ไม่ใช้ SVC_OVERRIDE_DEP) เพราะวัดเวลาตามแผนกที่ลงทะเบียน
-export const STAGE_EXPR = `CASE st.stage WHEN 'WAIT_SCREEN' THEN x.ws WHEN 'SCREEN' THEN x.sc WHEN 'WAIT_DOCTOR' THEN x.wd WHEN 'DOCTOR' THEN x.dc WHEN 'LAB' THEN x.lab WHEN 'XRAY' THEN x.xr WHEN 'DRUG' THEN x.drug WHEN 'TOTAL' THEN x.tot ELSE 0 END`;
+export const STAGE_EXPR = `CASE st.stage WHEN 'WAIT_SCREEN' THEN x.ws WHEN 'SCREEN' THEN x.sc WHEN 'WAIT_DOCTOR' THEN x.wd WHEN 'DOCTOR' THEN x.dc WHEN 'LAB' THEN x.lab WHEN 'XRAY' THEN x.xr WHEN 'WAIT_DRUG' THEN x.wdr WHEN 'DRUG' THEN x.drug WHEN 'TOTAL' THEN x.tot ELSE 0 END`;
 export const MONTH_SQL = `SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, st.stage,
   COUNT(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, 1, NULL)) AS n,
   COALESCE(SUM(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, ${STAGE_EXPR}, NULL)), 0) AS sum_sec
@@ -17,26 +20,26 @@ FROM (
     TIMESTAMPDIFF(SECOND, y.lab_beg, y.lab_end) AS lab,
     TIMESTAMPDIFF(SECOND, y.xr_beg, y.xr_end) AS xr,
     TIMESTAMPDIFF(SECOND, y.rx1, y.rx4) AS drug,
-    IF(y.tb < '9999-01-01' AND y.te > '1001-01-01' AND y.te > y.tb, TIMESTAMPDIFF(SECOND, y.tb, y.te), NULL) AS tot
+    TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime) FROM ovst_service_time t5 WHERE t5.vn = y.vn AND t5.ovst_service_time_type_code = 'OPD-DOCTOR' AND t5.service_end_datetime <= y.rx_finish), y.rx_finish) AS wdr,
+    TIMESTAMPDIFF(SECOND, y.new_visit, y.rx_finish) AS tot
   FROM (
-    SELECT o.vstdate, o.main_dep,
+    SELECT o.vn, o.vstdate, o.main_dep,
       IF(EXISTS (SELECT 1 FROM oapp a WHERE a.visit_vn = o.vn AND a.oapp_status_id <> 4), 1, 0) AS appt,
       IF(l.lab_beg IS NOT NULL, 1, 0) AS has_lab, IF(r.rx1 IS NOT NULL OR r.rx4 IS NOT NULL, 1, 0) AS has_rx,
       s.reg_end, s.scr_beg, s.scr_end1, s.scr_sec, s.doc_beg, s.doc_sec,
       l.lab_beg, l.lab_end, xr.xr_beg, xr.xr_end, r.rx1, r.rx4,
-      LEAST(COALESCE(s.any_beg,'9999-12-31'), COALESCE(l.lab_beg,'9999-12-31'), COALESCE(xr.xr_beg,'9999-12-31'), COALESCE(r.rx1,'9999-12-31'), COALESCE(r.rx4,'9999-12-31'), COALESCE(rc.rc,'9999-12-31')) AS tb,
-      GREATEST(COALESCE(s.any_end,'1000-01-01'), COALESCE(l.lab_end,'1000-01-01'), COALESCE(xr.xr_end,'1000-01-01'), COALESCE(r.rx1,'1000-01-01'), COALESCE(r.rx4,'1000-01-01'), COALESCE(rc.rc,'1000-01-01')) AS te
+      COALESCE(s.reg_end, TIMESTAMP(o.vstdate, o.vsttime)) AS new_visit,
+      IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish
     FROM ovst o
     LEFT JOIN (
       SELECT t.vn,
-        MAX(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_end_datetime, NULL)) AS reg_end,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_end_datetime, NULL)) AS reg_end,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1,
-        SUM(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS scr_sec,
+        SUM(IF(t.ovst_service_time_type_code = 'OPD-SCREEN' AND t.service_end_datetime IS NOT NULL, t.service_time_second, NULL)) AS scr_sec,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_begin_datetime, NULL)) AS doc_beg,
-        SUM(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS doc_sec,
-        MIN(t.service_begin_datetime) AS any_beg,
-        MAX(t.service_end_datetime) AS any_end
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_end_datetime, NULL)) AS doc_end1,
+        SUM(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR' AND t.service_end_datetime IS NOT NULL, t.service_time_second, NULL)) AS doc_sec
       FROM ovst_service_time t JOIN ovst o1 ON o1.vn = t.vn
       WHERE o1.vstdate BETWEEN ? AND ? AND o1.an IS NULL
       GROUP BY t.vn
@@ -56,28 +59,23 @@ FROM (
     LEFT JOIN (
       SELECT d.vn,
         MIN(IF(d.rx_dispenser_type_id = 1, d.rx_dispenser_datetime, NULL)) AS rx1,
-        MIN(IF(d.rx_dispenser_type_id = 4, d.rx_dispenser_datetime, NULL)) AS rx4
+        MIN(IF(d.rx_dispenser_type_id = 4, d.rx_dispenser_datetime, NULL)) AS rx4,
+        MAX(d.rx_dispenser_datetime) AS rx_last
       FROM rx_dispenser_detail d JOIN ovst o4 ON o4.vn = d.vn
-      WHERE o4.vstdate BETWEEN ? AND ? AND o4.an IS NULL AND d.rx_dispenser_type_id IN (1, 4)
+      WHERE o4.vstdate BETWEEN ? AND ? AND o4.an IS NULL
       GROUP BY d.vn
     ) r ON r.vn = o.vn
-    LEFT JOIN (
-      SELECT p.vn, MAX(COALESCE(p.bill_date_time, TIMESTAMP(p.bill_date, p.bill_time))) AS rc
-      FROM rcpt_print p JOIN ovst o5 ON o5.vn = p.vn
-      WHERE o5.vstdate BETWEEN ? AND ? AND o5.an IS NULL
-      GROUP BY p.vn
-    ) rc ON rc.vn = o.vn
     WHERE o.vstdate BETWEEN ? AND ? AND o.an IS NULL
   ) y
 ) x
-JOIN (SELECT 'VISITS' AS stage UNION ALL SELECT 'WAIT_SCREEN' UNION ALL SELECT 'SCREEN' UNION ALL SELECT 'WAIT_DOCTOR' UNION ALL SELECT 'DOCTOR' UNION ALL SELECT 'LAB' UNION ALL SELECT 'XRAY' UNION ALL SELECT 'DRUG' UNION ALL SELECT 'TOTAL') st
+JOIN (SELECT 'VISITS' AS stage UNION ALL SELECT 'WAIT_SCREEN' UNION ALL SELECT 'SCREEN' UNION ALL SELECT 'WAIT_DOCTOR' UNION ALL SELECT 'DOCTOR' UNION ALL SELECT 'LAB' UNION ALL SELECT 'XRAY' UNION ALL SELECT 'WAIT_DRUG' UNION ALL SELECT 'DRUG' UNION ALL SELECT 'TOTAL') st
 GROUP BY x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, st.stage`;
 
 /* ---------- SQL ของแต่ละการ์ด (ปุ่ม "ดู SQL" ในหัวการ์ด) ----------
  * ไม่ได้รันในแอป: หน้าเว็บรวมผลของ MONTH_SQL ในหน่วยความจำ ส่วนนี้สร้าง SQL เดี่ยวที่ได้ตัวเลขเท่าการ์ดนั้น ให้คัดลอกไปรันเอง
  * ครอบ MONTH_SQL เป็น derived table b แล้วใส่วันที่เป็น literal (ผ่าน ISO เท่านั้น) ; รหัสแผนกผ่าน DEP_CODE เท่านั้น */
 
-const STAGE_KEYS = ["WAIT_SCREEN", "SCREEN", "WAIT_DOCTOR", "DOCTOR", "LAB", "XRAY", "DRUG", "TOTAL"] as const; // = STAGES ของ overview.ts (test ตรวจ)
+const STAGE_KEYS = ["WAIT_SCREEN", "SCREEN", "WAIT_DOCTOR", "DOCTOR", "LAB", "XRAY", "WAIT_DRUG", "DRUG", "TOTAL"] as const; // = STAGES ของ overview.ts (test ตรวจ)
 type StageKey = (typeof STAGE_KEYS)[number];
 
 export const CARD_IDS = ["kpi", "stage", "appt", "trend", "visits", "deps", "compare", "daily", "groups"] as const;
@@ -108,10 +106,10 @@ const lit = (iso: string) => {
   return `'${iso}'`;
 };
 
-/** MONTH_SQL ที่ใส่ start/end แทน ? ทั้ง 12 ตัว (คู่ละ BETWEEN ? AND ?) เยื้องให้อ่านเป็น derived table */
+/** MONTH_SQL ที่ใส่ start/end แทน ? ทั้ง 10 ตัว (คู่ละ BETWEEN ? AND ?) เยื้องให้อ่านเป็น derived table */
 export function baseSql({ start, end }: Range): string {
   const parts = MONTH_SQL.split("?");
-  if (parts.length !== 13) throw new Error("MONTH_SQL ต้องมี ? 12 ตัว");
+  if (parts.length !== 11) throw new Error("MONTH_SQL ต้องมี ? 10 ตัว");
   return parts.reduce((s, p, i) => s + lit(i % 2 ? start : end) + p).replace(/\n/g, "\n  ");
 }
 const from = (r: Range) => `FROM (\n  ${baseSql(r)}\n) b`;
@@ -164,7 +162,7 @@ export function cardSql(card: CardId, o: CardSqlOpts): string {
     case "kpi":
     case "stage": {
       // แถว fy = ทั้งปีงบ, last30 = 30 วันล่าสุด (แถวเดียวกันของ b นับซ้ำได้ทั้งสองช่วง) ; kpi มี prev = ปีงบก่อนช่วงเดียวกัน
-      const c = card === "kpi" ? withAppt(["TOTAL", "WAIT_DOCTOR"]) : cols(STAGE_KEYS.filter((s) => s !== "TOTAL"));
+      const c = card === "kpi" ? withAppt(["TOTAL", "WAIT_DOCTOR", "WAIT_DRUG"]) : cols(STAGE_KEYS.filter((s) => s !== "TOTAL"));
       const sql = `SELECT p.k, p.period,\n${list(c)}\n${from(fy)}\nJOIN (SELECT 1 AS k, 'fy${o.fy}' AS period UNION ALL SELECT 2, 'last30') p ON p.k = 1 OR b.vstdate >= ${lit(o.last30)}\nGROUP BY p.k, p.period`;
       if (card === "stage" || !o.prev) return `${sql}\nORDER BY k`;
       return `${sql}\nUNION ALL\nSELECT 3, 'fy${o.prev.fy}_same',\n${list(c)}\n${from(o.prev)}\nORDER BY k`;
@@ -173,7 +171,7 @@ export function cardSql(card: CardId, o: CardSqlOpts): string {
       // g.k: 1 = นัด, 0 = ไม่นัด, 2 = รวม (ทุกแถว) ; share_pct = ครั้ง ÷ ครั้งของแถวรวม
       return `SELECT CASE g.k WHEN 1 THEN 'appt' WHEN 0 THEN 'walkin' ELSE 'total' END AS grp,
   ROUND(100 * ${sum("VISITS", "n")} / MAX(${sum("VISITS", "n")}) OVER ()) AS share_pct,
-${list(cols(["WAIT_DOCTOR", "TOTAL"]))}
+${list(cols(["WAIT_DOCTOR", "WAIT_DRUG", "TOTAL"]))}
 ${from(fy)}
 JOIN (SELECT 1 AS k UNION ALL SELECT 0 UNION ALL SELECT 2) g ON g.k = b.appt OR g.k = 2
 GROUP BY g.k
@@ -186,7 +184,7 @@ ORDER BY g.k = 2, g.k DESC`;
       return `SELECT t.*, k.department
 FROM (
 SELECT COALESCE(b.main_dep, '') AS dep,
-${list(cols(["WAIT_DOCTOR", "DOCTOR", "DRUG", "TOTAL"]))}
+${list(cols(["WAIT_DOCTOR", "DOCTOR", "WAIT_DRUG", "TOTAL"]))}
 ${from(fy)}
 GROUP BY dep
 ORDER BY visits DESC, dep

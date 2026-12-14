@@ -2,7 +2,7 @@
 // ไม่มี import ค่า จึงใช้ได้ทั้ง route, หน้า (client) และ overview.test.mjs
 
 /** ขั้นตอนที่วัดเวลา (ลำดับ = ลำดับในหน้า) ; แถว VISITS ของ SQL = จำนวน visit ทั้งหมด */
-export const STAGES = ["WAIT_SCREEN", "SCREEN", "WAIT_DOCTOR", "DOCTOR", "LAB", "XRAY", "DRUG", "TOTAL"] as const;
+export const STAGES = ["WAIT_SCREEN", "SCREEN", "WAIT_DOCTOR", "DOCTOR", "LAB", "XRAY", "WAIT_DRUG", "DRUG", "TOTAL"] as const;
 export type Stage = (typeof STAGES)[number];
 /** รอพบแพทย์แยกตามใบสั่งแล็บ (ค่าย่อย ไม่ใช่ขั้นตอน: รวมกันได้ WAIT_DOCTOR) เพราะผู้ป่วยที่มีแล็บต้องรอผลก่อนพบแพทย์ */
 export const WAIT_SPLIT = ["WAIT_DOCTOR_LAB", "WAIT_DOCTOR_NOLAB"] as const;
@@ -20,10 +20,11 @@ export const STAGE_LABEL: Record<Measure, string> = {
   DOCTOR: "พบแพทย์",
   LAB: "แล็บ",
   XRAY: "เอกซเรย์",
-  DRUG: "รับยา",
+  WAIT_DRUG: "รอยาหลังพบแพทย์",
+  DRUG: "ห้องยาจัดยา",
   TOTAL: "เวลารวม",
 };
-/** จุดเริ่ม→จุดจบของแต่ละขั้นตอน (HOSxP ไม่เก็บเวลาอ่านผลเอกซเรย์ จึงวัดถึงรังสีรับงาน) */
+/** จุดเริ่ม→จุดจบของแต่ละขั้นตอน (HOSxP ไม่เก็บเวลาอ่านผลเอกซเรย์ จึงวัดถึงรังสีรับงาน) ; \n = ขึ้นบรรทัดใหม่ */
 export const STAGE_SPAN: Record<Measure, string> = {
   WAIT_SCREEN: "ลงทะเบียนเสร็จ→เริ่มคัดกรอง",
   SCREEN: "รวมเวลาคัดกรองทุกรอบ",
@@ -33,10 +34,11 @@ export const STAGE_SPAN: Record<Measure, string> = {
   DOCTOR: "รวมเวลาพบแพทย์ทุกรอบ",
   LAB: "สั่งแล็บ→รายงานผล",
   XRAY: "ขอเอกซเรย์→รังสีรับงาน",
+  WAIT_DRUG: "จบพบแพทย์รอบสุดท้าย→จ่ายยา\nไม่มียา = 0 นาที นับรวมในค่าเฉลี่ย",
   DRUG: "คีย์ใบสั่งยา→จ่ายยา",
-  TOTAL: "ขั้นแรก→ขั้นสุดท้ายรวมใบเสร็จ",
+  TOTAL: "ลงทะเบียนเสร็จ→จ่ายยา\nไม่มียา = ถึงจบพบแพทย์",
 };
-/** สีผูกกับขั้นตอน (ไม่ใช่อันดับ) ใช้ทั้งแท่งและเส้น */
+/** สีผูกกับขั้นตอน (ไม่ใช่อันดับ) ของกราฟเส้นรายเดือน ; DRUG ไม่อยู่ในกราฟ (สีครบ 7 แล้ว) */
 export const STAGE_COLOR: Record<Stage, string> = {
   WAIT_SCREEN: "--chart-1",
   SCREEN: "--chart-2",
@@ -44,7 +46,8 @@ export const STAGE_COLOR: Record<Stage, string> = {
   DOCTOR: "--chart-4",
   LAB: "--chart-5",
   XRAY: "--chart-6",
-  DRUG: "--chart-7",
+  WAIT_DRUG: "--chart-7",
+  DRUG: "--chart-other",
   TOTAL: "--accent-text",
 };
 /** ovst_service_time มีตั้งแต่ พ.ย. 2567 ปีงบก่อนนี้ไม่มีเวลารายขั้นตอน */
