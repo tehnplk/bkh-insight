@@ -2,6 +2,7 @@
 // has_lab = มีใบสั่งแล็บ (lab_head) ; has_rx = มีบันทึกจ่ายยาของห้องยา (rx_dispenser_detail type 1/4) ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกจึงเป็น 0
 // แต่ละ derived table กรอง ovst ตามช่วงวันเอง (params = [start, end] × 6) ห้ามตัดเหลือคู่เดียว: ตัด JOIN ovst ใน derived แล้ว full scan เกิน 120 วินาที
 // ไม่แตะ opitemrece ; ราว 3.5–4 วินาทีต่อเดือน (~16–19k visit) ; แต่ละขั้นตอนนับเฉพาะค่า 0–480 นาที (ตัดค่าสุดโต่ง)
+// คัดกรอง/พบแพทย์ = รวมเวลาของทุกแถว (sc, dc) เพราะผู้ป่วยหลายแผนกมีหลายแถวคนละรอบ ห้ามใช้ MAX(end) − MIN(begin) ที่นับช่วงรอระหว่างรอบด้วย ; แถวที่ยังไม่จบ (end ว่าง) ไม่นับ ไม่ใช่ 0
 // แผนกใช้ ovst.main_dep ตรงๆ (ไม่ใช้ SVC_OVERRIDE_DEP) เพราะวัดเวลาตามแผนกที่ลงทะเบียน
 export const STAGE_EXPR = `CASE st.stage WHEN 'WAIT_SCREEN' THEN x.ws WHEN 'SCREEN' THEN x.sc WHEN 'WAIT_DOCTOR' THEN x.wd WHEN 'DOCTOR' THEN x.dc WHEN 'LAB' THEN x.lab WHEN 'XRAY' THEN x.xr WHEN 'DRUG' THEN x.drug WHEN 'TOTAL' THEN x.tot ELSE 0 END`;
 export const MONTH_SQL = `SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, st.stage,
@@ -10,9 +11,9 @@ export const MONTH_SQL = `SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has
 FROM (
   SELECT y.vstdate, y.main_dep, y.appt, y.has_lab, y.has_rx,
     TIMESTAMPDIFF(SECOND, y.reg_end, y.scr_beg) AS ws,
-    TIMESTAMPDIFF(SECOND, y.scr_beg, y.scr_end) AS sc,
-    TIMESTAMPDIFF(SECOND, y.scr_end, y.doc_beg) AS wd,
-    TIMESTAMPDIFF(SECOND, y.doc_beg, y.doc_end) AS dc,
+    y.scr_sec AS sc,
+    TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd,
+    y.doc_sec AS dc,
     TIMESTAMPDIFF(SECOND, y.lab_beg, y.lab_end) AS lab,
     TIMESTAMPDIFF(SECOND, y.xr_beg, y.xr_end) AS xr,
     TIMESTAMPDIFF(SECOND, y.rx1, y.rx4) AS drug,
@@ -21,22 +22,23 @@ FROM (
     SELECT o.vstdate, o.main_dep,
       IF(EXISTS (SELECT 1 FROM oapp a WHERE a.visit_vn = o.vn AND a.oapp_status_id <> 4), 1, 0) AS appt,
       IF(l.lab_beg IS NOT NULL, 1, 0) AS has_lab, IF(r.rx1 IS NOT NULL OR r.rx4 IS NOT NULL, 1, 0) AS has_rx,
-      s.reg_beg, s.reg_end, s.scr_beg, s.scr_end, s.doc_beg, s.doc_end,
-      l.lab_beg, l.lab_end, xr.xr_beg, xr.xr_end, r.rx1, r.rx4, rc.rc,
-      LEAST(COALESCE(s.reg_beg,'9999-12-31'), COALESCE(s.scr_beg,'9999-12-31'), COALESCE(s.doc_beg,'9999-12-31'), COALESCE(l.lab_beg,'9999-12-31'), COALESCE(xr.xr_beg,'9999-12-31'), COALESCE(r.rx1,'9999-12-31'), COALESCE(r.rx4,'9999-12-31'), COALESCE(rc.rc,'9999-12-31')) AS tb,
-      GREATEST(COALESCE(s.reg_end,'1000-01-01'), COALESCE(s.scr_end,'1000-01-01'), COALESCE(s.doc_end,'1000-01-01'), COALESCE(l.lab_end,'1000-01-01'), COALESCE(xr.xr_end,'1000-01-01'), COALESCE(r.rx1,'1000-01-01'), COALESCE(r.rx4,'1000-01-01'), COALESCE(rc.rc,'1000-01-01')) AS te
+      s.reg_end, s.scr_beg, s.scr_end1, s.scr_sec, s.doc_beg, s.doc_sec,
+      l.lab_beg, l.lab_end, xr.xr_beg, xr.xr_end, r.rx1, r.rx4,
+      LEAST(COALESCE(s.any_beg,'9999-12-31'), COALESCE(l.lab_beg,'9999-12-31'), COALESCE(xr.xr_beg,'9999-12-31'), COALESCE(r.rx1,'9999-12-31'), COALESCE(r.rx4,'9999-12-31'), COALESCE(rc.rc,'9999-12-31')) AS tb,
+      GREATEST(COALESCE(s.any_end,'1000-01-01'), COALESCE(l.lab_end,'1000-01-01'), COALESCE(xr.xr_end,'1000-01-01'), COALESCE(r.rx1,'1000-01-01'), COALESCE(r.rx4,'1000-01-01'), COALESCE(rc.rc,'1000-01-01')) AS te
     FROM ovst o
     LEFT JOIN (
       SELECT t.vn,
-        MIN(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_begin_datetime, NULL)) AS reg_beg,
         MAX(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_end_datetime, NULL)) AS reg_end,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg,
-        MAX(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1,
+        SUM(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS scr_sec,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_begin_datetime, NULL)) AS doc_beg,
-        MAX(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_end_datetime, NULL)) AS doc_end
+        SUM(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS doc_sec,
+        MIN(t.service_begin_datetime) AS any_beg,
+        MAX(t.service_end_datetime) AS any_end
       FROM ovst_service_time t JOIN ovst o1 ON o1.vn = t.vn
       WHERE o1.vstdate BETWEEN ? AND ? AND o1.an IS NULL
-        AND t.ovst_service_time_type_code IN ('OPD-NEW-VISIT', 'OPD-SCREEN', 'OPD-DOCTOR')
       GROUP BY t.vn
     ) s ON s.vn = o.vn
     LEFT JOIN (
@@ -116,19 +118,22 @@ const from = (r: Range) => `FROM (\n  ${baseSql(r)}\n) b`;
 
 /** ผลรวมของขั้นตอน ; cond = เงื่อนไขเพิ่ม เช่น " AND b.has_lab = 1" */
 const sum = (stage: string, col: "n" | "sum_sec", cond = "") => `SUM(IF(b.stage = '${stage}'${cond}, b.${col}, 0))`;
-/** visits + ต่อขั้นตอน: <stage>_min เฉลี่ยนาที, _n ครั้งที่วัดได้, _pct % ของครั้งทั้งหมดที่วัดได้ (เหมือน avgMin/coverage) */
+/** <name>_min เฉลี่ยนาที, _n ครั้งที่วัดได้, _pct % ของครั้งทั้งหมด (ภายใต้ cond เดียวกัน) ที่วัดได้ (เหมือน avgMin/coverage) */
+const measure = (s: StageKey, name: string, cond: string, suffix: string) => [
+  `ROUND(${sum(s, "sum_sec", cond)} / NULLIF(${sum(s, "n", cond)}, 0) / 60, 1) AS ${name}_min${suffix}`,
+  `${sum(s, "n", cond)} AS ${name}_n${suffix}`,
+  `ROUND(100 * ${sum(s, "n", cond)} / NULLIF(${sum("VISITS", "n", cond)}, 0)) AS ${name}_pct${suffix}`,
+];
+/** visits + measure ต่อขั้นตอน ; รอพบแพทย์มี _lab/_nolab ต่อท้าย (= WAIT_SPLIT ของ overview.ts) */
 function cols(stages: readonly StageKey[], cond = "", suffix = ""): string[] {
-  const visits = sum("VISITS", "n", cond);
   return [
-    `${visits} AS visits${suffix}`,
-    ...stages.flatMap((s) => {
-      const k = s.toLowerCase();
-      return [
-        `ROUND(${sum(s, "sum_sec", cond)} / NULLIF(${sum(s, "n", cond)}, 0) / 60, 1) AS ${k}_min${suffix}`,
-        `${sum(s, "n", cond)} AS ${k}_n${suffix}`,
-        `ROUND(100 * ${sum(s, "n", cond)} / NULLIF(${visits}, 0)) AS ${k}_pct${suffix}`,
-      ];
-    }),
+    `${sum("VISITS", "n", cond)} AS visits${suffix}`,
+    ...stages.flatMap((s) => [
+      ...measure(s, s.toLowerCase(), cond, suffix),
+      ...(s === "WAIT_DOCTOR"
+        ? [...measure(s, "wait_doctor_lab", `${cond} AND b.has_lab = 1`, suffix), ...measure(s, "wait_doctor_nolab", `${cond} AND b.has_lab = 0`, suffix)]
+        : []),
+    ]),
   ];
 }
 const list = (xs: string[]) => xs.map((x) => `  ${x}`).join(",\n");

@@ -4,10 +4,19 @@
 /** ขั้นตอนที่วัดเวลา (ลำดับ = ลำดับในหน้า) ; แถว VISITS ของ SQL = จำนวน visit ทั้งหมด */
 export const STAGES = ["WAIT_SCREEN", "SCREEN", "WAIT_DOCTOR", "DOCTOR", "LAB", "XRAY", "DRUG", "TOTAL"] as const;
 export type Stage = (typeof STAGES)[number];
-export const STAGE_LABEL: Record<Stage, string> = {
+/** รอพบแพทย์แยกตามใบสั่งแล็บ (ค่าย่อย ไม่ใช่ขั้นตอน: รวมกันได้ WAIT_DOCTOR) เพราะผู้ป่วยที่มีแล็บต้องรอผลก่อนพบแพทย์ */
+export const WAIT_SPLIT = ["WAIT_DOCTOR_LAB", "WAIT_DOCTOR_NOLAB"] as const;
+export type WaitSplit = (typeof WAIT_SPLIT)[number];
+export type Measure = Stage | WaitSplit;
+export const isSplit = (s: Measure): s is WaitSplit => s === "WAIT_DOCTOR_LAB" || s === "WAIT_DOCTOR_NOLAB";
+/** STAGES ที่มีค่าย่อยต่อท้ายรอพบแพทย์ (แถว/คอลัมน์ของตาราง) */
+export const MEASURES: Measure[] = STAGES.flatMap((s): Measure[] => (s === "WAIT_DOCTOR" ? [s, ...WAIT_SPLIT] : [s]));
+export const STAGE_LABEL: Record<Measure, string> = {
   WAIT_SCREEN: "รอคัดกรอง",
   SCREEN: "คัดกรอง",
   WAIT_DOCTOR: "รอพบแพทย์",
+  WAIT_DOCTOR_LAB: "รอพบแพทย์ มีแล็บ",
+  WAIT_DOCTOR_NOLAB: "รอพบแพทย์ ไม่มีแล็บ",
   DOCTOR: "พบแพทย์",
   LAB: "แล็บ",
   XRAY: "เอกซเรย์",
@@ -15,11 +24,13 @@ export const STAGE_LABEL: Record<Stage, string> = {
   TOTAL: "เวลารวม",
 };
 /** จุดเริ่ม→จุดจบของแต่ละขั้นตอน (HOSxP ไม่เก็บเวลาอ่านผลเอกซเรย์ จึงวัดถึงรังสีรับงาน) */
-export const STAGE_SPAN: Record<Stage, string> = {
+export const STAGE_SPAN: Record<Measure, string> = {
   WAIT_SCREEN: "ลงทะเบียนเสร็จ→เริ่มคัดกรอง",
-  SCREEN: "เริ่ม→จบคัดกรอง",
-  WAIT_DOCTOR: "จบคัดกรอง→เริ่มพบแพทย์",
-  DOCTOR: "เริ่ม→จบพบแพทย์",
+  SCREEN: "รวมเวลาคัดกรองทุกรอบ",
+  WAIT_DOCTOR: "จบคัดกรองรอบแรก→เริ่มพบแพทย์",
+  WAIT_DOCTOR_LAB: "เฉพาะครั้งที่มีใบสั่งแล็บ",
+  WAIT_DOCTOR_NOLAB: "เฉพาะครั้งที่ไม่มีใบสั่งแล็บ",
+  DOCTOR: "รวมเวลาพบแพทย์ทุกรอบ",
   LAB: "สั่งแล็บ→รายงานผล",
   XRAY: "ขอเอกซเรย์→รังสีรับงาน",
   DRUG: "คีย์ใบสั่งยา→จ่ายยา",
@@ -42,8 +53,8 @@ export const FIRST_FY = 2568;
 /** แถวจาก SQL ต่อ (วันรับบริการ, แผนกหลัก, นัด, มีใบสั่งแล็บ, มีบันทึกจ่ายยา, ขั้นตอน) ; sec = ผลรวมวินาทีของ n visit ที่วัดได้ */
 export type RawRow = { date: string; dep: string; appt: boolean; lab: boolean; rx: boolean; stage: Stage | "VISITS"; n: number; sec: number };
 
-/** ผลรวมที่บวกกันได้: เฉลี่ย = sec ÷ n ; สัดส่วนที่วัดได้ = n ÷ visits */
-export type Agg = { visits: number; n: Record<Stage, number>; sec: Record<Stage, number> };
+/** ผลรวมที่บวกกันได้: เฉลี่ย = sec ÷ n ; สัดส่วนที่วัดได้ = n ÷ visits (ค่าย่อย = ÷ visit ของกลุ่มนั้น ดู baseVisits) */
+export type Agg = { visits: number; lab_visits: number; n: Record<Measure, number>; sec: Record<Measure, number> };
 
 export type DepAgg = { code: string; name: string; agg: Agg };
 
@@ -80,15 +91,19 @@ export type CompareResponse = {
 };
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
-const zero = () => Object.fromEntries(STAGES.map((s) => [s, 0])) as Record<Stage, number>;
-export const emptyAgg = (): Agg => ({ visits: 0, n: zero(), sec: zero() });
+const zero = () => Object.fromEntries(MEASURES.map((s) => [s, 0])) as Record<Measure, number>;
+export const emptyAgg = (): Agg => ({ visits: 0, lab_visits: 0, n: zero(), sec: zero() });
 
 /** บวกแถวเข้า agg (แก้ agg เดิม) */
 export function addRow(agg: Agg, r: RawRow): Agg {
-  if (r.stage === "VISITS") agg.visits += r.n;
-  else {
-    agg.n[r.stage] += r.n;
-    agg.sec[r.stage] += r.sec;
+  if (r.stage === "VISITS") {
+    agg.visits += r.n;
+    if (r.lab) agg.lab_visits += r.n;
+    return agg;
+  }
+  for (const s of r.stage === "WAIT_DOCTOR" ? [r.stage, WAIT_SPLIT[r.lab ? 0 : 1]] : [r.stage]) {
+    agg.n[s] += r.n;
+    agg.sec[s] += r.sec;
   }
   return agg;
 }
@@ -96,9 +111,11 @@ export function addRow(agg: Agg, r: RawRow): Agg {
 export const aggregate = (rows: RawRow[]) => rows.reduce(addRow, emptyAgg());
 
 /** เฉลี่ยเป็นนาที ; ไม่มี visit ที่วัดได้ = null */
-export const avgMin = (a: Agg, s: Stage) => (a.n[s] ? a.sec[s] / a.n[s] / 60 : null);
+export const avgMin = (a: Agg, s: Measure) => (a.n[s] ? a.sec[s] / a.n[s] / 60 : null);
+/** ตัวหารของ coverage: visit ทั้งหมด หรือของกลุ่มมี/ไม่มีแล็บ */
+export const baseVisits = (a: Agg, s: Measure) => (s === "WAIT_DOCTOR_LAB" ? a.lab_visits : s === "WAIT_DOCTOR_NOLAB" ? a.visits - a.lab_visits : a.visits);
 /** สัดส่วน visit ที่วัดขั้นตอนนี้ได้ (0..1) ; ไม่มี visit = null */
-export const coverage = (a: Agg, s: Stage) => (a.visits ? a.n[s] / a.visits : null);
+export const coverage = (a: Agg, s: Measure) => (baseVisits(a, s) ? a.n[s] / baseVisits(a, s) : null);
 
 /** 12 เดือนของปีงบ พ.ศ. (ปีงบ 2570 = 2026-10..2027-09) */
 export function fiscalMonths(fy: number): string[] {
@@ -255,7 +272,7 @@ export function buildGroups(rows: RawRow[], start: string, end: string, depName:
   };
 }
 
-/** [มี, ไม่มี] เป็น Agg ที่มีแค่ visits และ TOTAL (ใช้ avgMin/coverage เดิมได้) */
+/** [มี, ไม่มี] เป็น Agg ที่มีแค่ visits และ TOTAL (ใช้ avgMin/coverage ของ TOTAL ได้) */
 export type GroupPair = [yes: Agg, no: Agg];
 const pair = (): GroupPair => [emptyAgg(), emptyAgg()];
 
