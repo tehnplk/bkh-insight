@@ -103,7 +103,19 @@ test("นิยามเวลาใน SQL ตรงกับ /opd/overview แ
       .map(([x, as]) => `MIN(IF(t.ovst_service_time_type_code = 'OPD-${x}_datetime, NULL)) AS ${as}`),
     "BETWEEN 0 AND 28800",
   ]) {
-    assert.ok(DAY_SQL.includes(part), `DAY_SQL: ${part}`);
+    // ชื่อดิบ scr_*0 ของ DAY_SQL: ต่างแค่ชื่อ เพราะเติมเวลาของ ER ก่อนใช้ (test ถัดไป)
+    assert.ok(DAY_SQL.includes(part.replace("AS scr_beg", "AS scr_beg0").replace("AS scr_end1", "AS scr_end0")), `DAY_SQL: ${part}`);
     assert.ok(MONTH_SQL.includes(part), `MONTH_SQL: ${part}`);
+  }
+});
+
+test("ER: ใช้ OPD-SCREEN ก่อน แล้วเวลาเริ่ม OPD-ER แล้ว triage ทั้งเริ่มและจบคัดกรอง", () => {
+  for (const part of [
+    "MIN(IF(t.ovst_service_time_type_code = 'OPD-ER', t.service_begin_datetime, NULL)) AS er_beg",
+    "COALESCE(s.scr_beg0, s.er_beg, er.triage_datetime) AS scr_beg,",
+    "COALESCE(s.scr_end0, s.er_beg, er.triage_datetime) AS scr_end1,",
+    "LEFT JOIN er_regist er ON er.vn = o.vn",
+  ]) {
+    assert.ok(DAY_SQL.includes(part), part);
   }
 });

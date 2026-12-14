@@ -1,5 +1,7 @@
 // SQL รายวันของ /opd/wait-board ไม่มี server-only เพราะหน้า import ไปแสดงในปุ่ม "ดู SQL" (ข้อความเดียวกับที่ route รัน) ; param เดียว = วันที่ ISO
-// นิยามเวลา (ws, wd, wdr, rx_finish) ต้องตรงกับ MONTH_SQL ใน ../overview/sql.ts (test ตรวจ) ต่างข้อเดียว: ส่งยาถึงบ้าน (prscrpt_delivery) นับรอยา 0 นาทีตามสเปกจังหวัด
+// นิยามเวลา (ws, wd, wdr, rx_finish) ต้องตรงกับ MONTH_SQL ใน ../overview/sql.ts (test ตรวจ) ต่างสองข้อ:
+// - ส่งยาถึงบ้าน (prscrpt_delivery) นับรอยา 0 นาทีตามสเปกจังหวัด
+// - ER ไม่บันทึก OPD-SCREEN จึงใช้เวลาเริ่ม OPD-ER (มีตั้งแต่ 9 ธ.ค. 2569 ก่อนนั้นใช้ triage_datetime) เป็นทั้งเริ่มและจบคัดกรอง เพราะ OPD-ER มักจบหลังแพทย์เริ่มตรวจ
 // กลุ่ม A/W, 1-4 ตามสเปกจังหวัด: A = ovstist 02 (มาตามนัด), ก่อน/หลัง 12:00 จาก vsttime, 3-4 = มี lab_head หรือ xray_report
 export const DAY_SQL = `WITH d AS (SELECT CAST(? AS DATE) AS vd)
 SELECT x.opd_code, COALESCE(sp.name, '') AS opd_name, x.grp,
@@ -20,15 +22,17 @@ FROM (
       CONCAT(IF(o.ovstist = '02', 'A', 'W'),
         IF(o.vsttime < '12:00:00', 1, 2) + IF(EXISTS (SELECT 1 FROM lab_head lh WHERE lh.vn = o.vn) OR EXISTS (SELECT 1 FROM xray_report xz WHERE xz.vn = o.vn), 2, 0)) AS grp,
       IF(EXISTS (SELECT 1 FROM prscrpt_delivery pd WHERE pd.vn = o.vn), 1, 0) AS delivery,
-      s.reg_end, s.scr_beg, s.scr_end1, s.doc_beg,
+      s.reg_end, COALESCE(s.scr_beg0, s.er_beg, er.triage_datetime) AS scr_beg, COALESCE(s.scr_end0, s.er_beg, er.triage_datetime) AS scr_end1, s.doc_beg,
       IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish
     FROM ovst o
     JOIN d ON o.vstdate = d.vd
+    LEFT JOIN er_regist er ON er.vn = o.vn
     LEFT JOIN (
       SELECT t.vn,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_end_datetime, NULL)) AS reg_end,
-        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg,
-        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg0,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end0,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-ER', t.service_begin_datetime, NULL)) AS er_beg,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_begin_datetime, NULL)) AS doc_beg,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_end_datetime, NULL)) AS doc_end1
       FROM ovst_service_time t JOIN ovst o1 ON o1.vn = t.vn JOIN d d1 ON o1.vstdate = d1.vd
