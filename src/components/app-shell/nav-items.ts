@@ -120,6 +120,7 @@ export const navItems: NavItem[] = [
       { label: "นำเข้า REP", href: "/fund/rep-import", art: "repIn", desc: "นำเข้าไฟล์ REP จาก e-Claim หรือดึงอัตโนมัติ", tags: ["REP", "e-Claim"] },
       { label: "คิวแก้ C/Deny", href: "/fund/claim-errors", art: "fixQueue", desc: "รายที่ติด C/Deny เรียงตามยอด พร้อมวิธีแก้", tags: ["REP"], keywords: "rep ติด c deny" },
       { label: "เส้นทางเคลม", href: "/fund/claim-pipeline", art: "pipeline", desc: "ติดตามแต่ละรายตั้งแต่ปิดสิทธิถึงได้รับเงิน", tags: ["REP+STM"] },
+      { label: "ค่าอุปกรณ์ที่ได้รับ", href: "/fund/inst-received", art: "wheelchair", desc: "ยอดเบิกและยอดที่ได้รับต่ออุปกรณ์ ของผู้สูงอายุและคนพิการ", tags: ["UC", "OP", "REP+STM"], keywords: "inst instrument อวัยวะเทียม ไม้เท้า รถเข็น รถนั่งคนพิการ walker disability c357 ท.74 77" },
     ],
   },
   {

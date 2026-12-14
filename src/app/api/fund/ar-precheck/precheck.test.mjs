@@ -14,7 +14,7 @@ registerHooks({
     }
   },
 });
-const { DEBT_LABEL, MAX_STALE_VNS, buildRows, isMismatch, isStaleSlip, lockOverdue, matches, parseStaleVns, planStaleSlip, lockLabel, sortRows, summarize } = await import("./precheck.ts");
+const { DEBT_LABEL, MAX_STALE_VNS, buildRows, isMismatch, isStaleSlip, lockOverdue, matches, parseStaleVns, planStaleSlip, lockLabel, sortRows, statusText, summarize } = await import("./precheck.ts");
 
 const src = (key, extra = {}) => ({
   key, vn: key, an: null, hn: `hn${key}`, patient_name: `name ${key}`, date: "2026-11-01", regdate: null,
@@ -177,6 +177,26 @@ test("OPD ใบค้าง: สมุดคงเหลือ 0 (ปรับ�
   // booked ยังเป็นยอดของ HOSxP ไม่รวม manual
   assert.equal(buildRows("opd", [stale], [], [{ key: "1", booked: "50.00", balance: "0.00" }], TODAY)[0].booked, 50);
   assert.ok(!isMismatch("stale_fixed"));
+});
+
+test("moved_an: รายการย้ายไป AN ที่ admit ผ่าน VN อื่น ต้องพบ AN, ไม่เหลือรายการ, ไม่มีใบลูกหนี้ และ uc_money > 0", () => {
+  // เคสจริง VN 690412140341: vn_stat.income 0 แต่ uc_money 6,138.50
+  const moved = (extra) => src("1", { income: "0", paid_money: "0", rcpt_money: "0", uc_money: "6138.50", debt_amount: null, moved_an: "690003012", ...extra });
+  const [r] = buildRows("opd", [moved()], [], [], TODAY);
+  assert.deepEqual([r.status, statusText(r), r.admit], ["moved_an", "รายการย้ายไป AN 690003012", "no"]);
+  assert.ok(isMismatch("moved_an") && matches(r, "690003012"));
+  // income ค้างด้วย (เดิมเป็น total) และยังไม่ล็อก (VN ไม่เหลือรายการให้ล็อก)
+  assert.equal(statusOf("opd", moved({ income: "6138.50" }), []), "moved_an");
+  for (const date of ["2026-11-17", "2026-11-01"]) assert.equal(statusOf("opd", moved({ finance_lock: null, date }), []), "moved_an");
+  // หา AN ไม่ได้ = สถานะเดิม
+  assert.equal(statusOf("opd", moved({ moved_an: undefined }), []), "stale_stat");
+  assert.equal(statusOf("opd", moved({ moved_an: undefined, finance_lock: null }), []), "overdue_lock");
+  // ยังมีรายการ / มีใบลูกหนี้ / uc 0 / ผูก AN แล้ว / ไม่มีข้อมูลสรุป = สถานะเดิม
+  assert.equal(statusOf("opd", moved(), [rx("1", "0", "0", "0")]), "stale_stat");
+  assert.equal(statusOf("opd", moved({ debt_amount: "50" }), []), "split");
+  assert.equal(statusOf("opd", moved({ uc_money: "0" }), []), "ok");
+  assert.equal(statusOf("opd", moved({ an: "690000001" }), []), "admitted");
+  assert.equal(statusOf("opd", moved({ has_stat: 0 }), []), "no_stat");
 });
 
 test("isStaleSlip: ค่าจาก mysql2 (has_stat 0/1, debt NULL, n_items string)", () => {

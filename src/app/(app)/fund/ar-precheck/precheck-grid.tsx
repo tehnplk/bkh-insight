@@ -14,7 +14,7 @@ import { DebtorItems, Fact, Facts } from "../uc-debtor/uc-debtor-detail";
 import { CaseResync } from "../_components/case-resync";
 import { ADJUST_ADVICE } from "@/app/api/fund/ar-sync/ledger";
 import {
-  DEBT_LABEL, MAX_STALE_VNS, STALE_SLIP_REASON, STATUS_HEAD, STATUS_LABEL, lockLabel,
+  DEBT_LABEL, MAX_STALE_VNS, STALE_SLIP_REASON, STATUS_HEAD, STATUS_LABEL, lockLabel, statusText,
   type PrecheckPage, type PrecheckRow, type PrecheckStatus, type PrecheckTotals, type PrecheckType, type StaleSlipResult,
 } from "@/app/api/fund/ar-precheck/precheck";
 
@@ -30,7 +30,7 @@ const TONE = {
 };
 // รอขั้นตอนปกติของ HOSxP = muted, ต้องตามแต่ไม่ใช่ใบลูกหนี้ผิด = warning, ต้องแก้ใบลูกหนี้/รายการ = danger
 const STATUS_TONE: Record<PrecheckStatus, keyof typeof TONE> = {
-  no_stat: "danger", stale_slip: "danger", stale_fixed: "muted", admitted: "muted", overdue_lock: "warning", pending_lock: "muted",
+  no_stat: "danger", stale_slip: "danger", stale_fixed: "muted", admitted: "muted", moved_an: "warning", overdue_lock: "warning", pending_lock: "muted",
   total: "danger", stale_stat: "warning", split: "danger", keyed_after: "danger", debt: "danger",
   unlocked: "warning", unpaid: "warning", ok: "success",
 };
@@ -39,6 +39,7 @@ const STATUS_HINT: Partial<Record<PrecheckStatus, string>> = {
   stale_slip: "HOSxP XE ยกเลิกใบนี้ไม่ได้ เลือกรายนี้ในตารางแล้วกดขอปรับปรุงลูกหนี้ ผู้ดูแลระบบคนอื่นอนุมัติที่สมุดลูกหนี้",
   stale_fixed: "สมุดลูกหนี้ไม่ค้างหนี้ OPD ของใบนี้แล้ว (ระบบไม่ตั้งหนี้เพราะ admit ตั้งหนี้ที่ผู้ป่วยใน หรือปรับปรุงจนคงเหลือ 0) ใบใน HOSxP ยังอยู่ ไม่ต้องแก้ต่อ",
   admitted: "รายการย้ายไป AN แล้ว ตรวจยอดที่ผู้ป่วยใน",
+  moved_an: "รายการอยู่ที่ AN นี้แล้ว หนี้ตั้งที่ AN ไม่ต้องตั้งที่ VN นี้ ยอดสรุปของ VN ใน HOSxP ยังเป็นค่าเดิม ให้ผู้ดูแล HOSxP คำนวณใหม่ ถ้ามีเงิน REP ผู้ป่วยนอกของ VN นี้ ให้ถามการเงินก่อนลง ห้ามปรับหนี้เอง",
   overdue_lock: "เกิน 3 วันทำการหลังวันรับบริการแล้วยังไม่ล็อกรายการใน HOSxP",
   pending_lock: "HOSxP ล็อกรายการทุกวันราว 16.00 น. ตรวจอีกครั้งหลังล็อก",
   stale_stat: "ใบลูกหนี้ตรงกับรายการลูกหนี้แล้ว ยอดสรุปของ HOSxP ยังเป็นค่าเดิม (เช่น ลบค่าธรรมเนียม 30 บาทตอนยกเว้น) ไม่ต้องแก้ใบลูกหนี้",
@@ -49,7 +50,7 @@ const TYPES = [
   { value: "ipd", label: "ผู้ป่วยใน", date: "วันจำหน่าย" },
 ] as const satisfies readonly { value: PrecheckType; label: string; date: string }[];
 
-const Status = ({ status }: { status: PrecheckStatus }) => <span className={`${badge} ${TONE[STATUS_TONE[status]]}`}>{STATUS_LABEL[status]}</span>;
+const Status = ({ row }: { row: PrecheckRow }) => <span className={`${badge} ${TONE[STATUS_TONE[row.status]]}`}>{statusText(row)}</span>;
 /** ส่วนต่างที่ไม่เป็นศูนย์เน้นสีให้เห็นในตาราง */
 const Diff = ({ value }: { value: number | null }) => <span className={value ? "font-medium text-danger" : undefined}><Money value={value} /></span>;
 
@@ -89,7 +90,7 @@ const amounts = (type: PrecheckType) => [
     cell: (c) => <span className={c.getValue() === "Y" ? undefined : "text-muted"}>{lockLabel(c.getValue())}</span>,
     meta: nowrap,
   }),
-  col.accessor("status", { header: STATUS_HEAD, cell: (c) => <Status status={c.getValue()} />, meta: { filter: true } }),
+  col.accessor("status", { header: STATUS_HEAD, cell: (c) => <Status row={c.row.original} />, meta: { filter: true } }),
 ];
 
 /** ใบค้างหลัง admit ที่เลือกไว้ขอปรับปรุง (key = vn คงอยู่ข้ามหน้าและตัวกรอง) */
@@ -148,11 +149,13 @@ const MAIN_COLUMNS = { opd: col.columns([selectColumn, ...COLUMNS.opd]), ipd: CO
 
 const renderDetail = (r: PrecheckRow) => {
   // HOSxP ย้ายรายการของ visit ไปที่ AN ตอน admit (opitemrece.vn เป็น NULL) แต่ vn_stat ยังเป็นยอดเดิม จึงต้องดูที่ AN
-  const moved = r.vn != null && r.an != null && r.n_items === 0;
+  const an = r.an ?? (r.status === "moved_an" ? r.moved_an : null);
+  const moved = r.vn != null && an != null && r.n_items === 0;
   return (
     <div className="text-sm">
       <Facts>
-        <Fact label={STATUS_HEAD}><Status status={r.status} /></Fact>
+        <Fact label={STATUS_HEAD}><Status row={r} /></Fact>
+        {r.status === "moved_an" && <Fact label="AN ที่รายการย้ายไป">{copyable(r.moved_an, "AN")}</Fact>}
         <Fact label="ส่วนต่างค่าใช้จ่าย (บาท)"><Diff value={r.diff_total} /></Fact>
         <Fact label="ส่วนต่างลูกหนี้ (บาท)"><Diff value={r.diff_debt} /></Fact>
         <Fact label="ลงสมุดแล้ว (บาท)"><Money value={r.booked} /></Fact>
@@ -165,8 +168,8 @@ const renderDetail = (r: PrecheckRow) => {
       {moved ? (
         <>
           {/* ยอดทั้ง AN เทียบกับลูกหนี้ของ visit ไม่ได้ จึงไม่ส่ง debtor */}
-          <DebtorItems vn={null} an={r.an} />
-          <p className="mt-2 text-xs text-muted">รายการของ visit นี้ย้ายไป AN {r.an} ตอน admit จึงแสดงรายการทั้งหมดของ AN</p>
+          <DebtorItems vn={null} an={an} />
+          <p className="mt-2 text-xs text-muted">รายการของ visit นี้ย้ายไป AN {an} ตอน admit จึงแสดงรายการทั้งหมดของ AN</p>
         </>
       ) : (
         <DebtorItems vn={r.vn} an={r.vn ? null : r.an} debtor={r.uc_money ?? undefined} />

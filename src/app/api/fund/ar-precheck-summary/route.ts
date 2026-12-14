@@ -4,6 +4,7 @@ import { hisQuery, insightQuery } from "@/lib/db";
 import { todayIso } from "@/lib/thai-date";
 import { badRequest, fundOf, isAuthed, loadLookups, parseRange, unauthorized } from "../_lib/fund";
 import { buildRows, isMismatch, type Booked, type PrecheckSource, type PrecheckType, type RxSum } from "../ar-precheck/precheck";
+import { withMovedAn } from "../ar-precheck/moved-an";
 import { summarizePanel, type SummaryPanel, type SummaryResponse } from "./summary";
 
 // shortcut: SQL คัดลอกจาก ar-precheck/route.ts (ตัดชื่อ/HN) เพราะห้ามแตะหน้านั้นระหว่างมีงานค้าง, รวมเป็น loader เดียวเมื่องาน ar-precheck commit แล้ว
@@ -62,7 +63,10 @@ async function panel(type: PrecheckType, start: string, end: string, today: stri
     ]);
     rx = items;
     for (const r of items) pp.set(r.key, r.rx_pp);
-    sources = visits.map(({ vn, vstdate, pttype, ...r }) => ({ ...r, ...base(pttype), key: vn, vn, date: String(vstdate).slice(0, 10), regdate: null }));
+    sources = await withMovedAn(
+      visits.map(({ vn, vstdate, pttype, ...r }) => ({ ...r, ...base(pttype), key: vn, vn, date: String(vstdate).slice(0, 10), regdate: null })),
+      items,
+    );
     try {
       booked = await chunked(sources.map((s) => s.key), (part) => insightQuery<Booked>(LEDGER_OPD, [part]));
     } catch (e) {
