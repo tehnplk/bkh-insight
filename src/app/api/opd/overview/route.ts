@@ -6,7 +6,7 @@ import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { badRequest, int, isAuthed, loadDepartments, parseRange, unauthorized } from "@/app/api/fund/_lib/fund";
 import { fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
-  DAILY_MAX_DAYS, DAILY_MIN_DATE, FIRST_FY, STAGES, STAGE_LABEL, aggregate, avgMin, buildDaily, buildGroups, buildOverview, compareYears, monthRanges, prevMonth,
+  DAILY_MAX_DAYS, DAILY_MIN_DATE, FIRST_FY, MEASURES, STAGES, STAGE_LABEL, aggregate, avgMin, buildDaily, buildGroups, buildOverview, compareYears, monthRanges, prevMonth,
   sameDayLastYear, spanMonths,
   type CompareResponse, type DailyResponse, type DayAgg, type MonthRange, type OverviewResponse, type RawRow, type Stage,
 } from "./overview";
@@ -85,7 +85,7 @@ const DAILY_XLSX: XlsxColumn<DailyXlsx>[] = [
   { key: "date", header: "วันรับบริการ", width: 12 },
   { key: "visits", header: "ครั้ง", width: 10, type: "count" },
   { key: "appt", header: "ผู้ป่วยนัด (ครั้ง)", width: 14, type: "count" },
-  ...STAGES.flatMap((s): XlsxColumn<DailyXlsx>[] => [
+  ...MEASURES.flatMap((s): XlsxColumn<DailyXlsx>[] => [
     { key: `${s}_min`, header: `${STAGE_LABEL[s]} เฉลี่ย (นาที)`, width: 14 },
     { key: `${s}_n`, header: `${STAGE_LABEL[s]} วัดได้ (ครั้ง)`, width: 14, type: "count" },
   ]),
@@ -94,7 +94,7 @@ const xlsxRow = (d: DayAgg, date: string): DailyXlsx => ({
   date,
   visits: d.agg.visits,
   appt: d.appt,
-  ...Object.fromEntries(STAGES.flatMap((s) => {
+  ...Object.fromEntries(MEASURES.flatMap((s) => {
     const m = avgMin(d.agg, s);
     return [[`${s}_min`, m === null ? null : Math.round(m * 10) / 10], [`${s}_n`, d.agg.n[s]]];
   })),

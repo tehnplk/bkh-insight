@@ -12,8 +12,8 @@ import { usePersistedFilter } from "@/lib/persisted-filter";
 import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/thai-date";
 import { FY_BACK, fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
-  DAILY_MAX_DAYS, FIRST_FY, STAGES, STAGE_COLOR, STAGE_LABEL, STAGE_SPAN, avgMin, compareYears, coverage, groupView, sameDayLastYear,
-  type Agg, type CompareResponse, type DailyResponse, type GroupBy, type GroupPair, type OverviewResponse, type Stage,
+  DAILY_MAX_DAYS, FIRST_FY, MEASURES, STAGE_COLOR, STAGE_LABEL, STAGE_SPAN, WAIT_SPLIT, avgMin, baseVisits, compareYears, coverage, groupView, isSplit, sameDayLastYear,
+  type Agg, type CompareResponse, type DailyResponse, type GroupBy, type GroupPair, type Measure, type OverviewResponse, type Stage,
 } from "@/app/api/opd/overview/overview";
 import { MONTH_SQL, cardSql, type CardId, type CardSqlOpts } from "@/app/api/opd/overview/sql";
 import { useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
@@ -48,7 +48,7 @@ function thaiTime(iso: string) {
 /** ขั้นตอนที่มีกราฟเส้นรายเดือน (ที่เหลืออยู่ในตารางข้อมูล) */
 const TREND_STAGES: Stage[] = ["TOTAL", "WAIT_SCREEN", "WAIT_DOCTOR", "DOCTOR", "DRUG"];
 /** แท่งรายขั้นตอน (เวลารวมอยู่ใน KPI) */
-const BAR_STAGES = STAGES.filter((s) => s !== "TOTAL");
+const BAR_STAGES = MEASURES.filter((s) => s !== "TOTAL");
 
 /* ---------- layout ---------- */
 
@@ -99,15 +99,22 @@ export function OpdOverviewSkeleton() {
   );
 }
 
-/** ค่าเฉลี่ย (นาที) + บรรทัดสองเป็นสัดส่วน visit ที่วัดได้ */
-function AvgCell({ agg, stage }: { agg: Agg; stage: Stage }) {
-  const p = coverage(agg, stage);
+const measuredTitle = (agg: Agg, s: Measure) => `วัดได้ ${formatCount(agg.n[s])} จาก ${formatCount(baseVisits(agg, s))} ครั้ง`;
+const splitLabel = { WAIT_DOCTOR_LAB: "มีแล็บ", WAIT_DOCTOR_NOLAB: "ไม่มีแล็บ" };
+
+/** ค่าเฉลี่ย (นาที) + บรรทัดสองเป็นสัดส่วน visit ที่วัดได้ ; split = ตารางแคบที่ไม่มีคอลัมน์มี/ไม่มีแล็บ แสดงค่าย่อยใต้รอพบแพทย์ */
+function AvgCell({ agg, stage, split }: { agg: Agg; stage: Measure; split?: boolean }) {
   return (
     <td className="py-2 pl-3 text-right align-top tabular-nums">
       <span className="block">{minText(avgMin(agg, stage))}</span>
-      <span className="block text-xs text-subtle" title={`วัดได้ ${formatCount(agg.n[stage])} จาก ${formatCount(agg.visits)} ครั้ง`}>
-        วัดได้ {pctText(p)}
+      <span className="block text-xs text-subtle" title={measuredTitle(agg, stage)}>
+        วัดได้ {pctText(coverage(agg, stage))}
       </span>
+      {split && stage === "WAIT_DOCTOR" && WAIT_SPLIT.map((s) => (
+        <span key={s} className="block text-xs font-normal whitespace-nowrap text-muted" title={measuredTitle(agg, s)}>
+          {splitLabel[s]} {minText(avgMin(agg, s))} <span className="text-subtle">· {pctText(coverage(agg, s))}</span>
+        </span>
+      ))}
     </td>
   );
 }
@@ -183,6 +190,9 @@ function KpiRow({ data, cmp, opts }: { data: OverviewResponse; cmp: Cmp; opts: C
         <>
           <span className="block">30 วันล่าสุด {minText(avgMin(last30.agg, stage))} นาที</span>
           <span className="block">วัดได้ {formatCount(total.n[stage])} ครั้ง ({pctText(coverage(total, stage))})</span>
+          {stage === "WAIT_DOCTOR" && WAIT_SPLIT.map((s) => (
+            <span key={s} className="block">{splitLabel[s]} {minText(avgMin(total, s))} นาที ({formatCount(total.n[s])} ครั้ง)</span>
+          ))}
         </>
       ),
       delta: delta(() => <Delta value={change(cur, old ?? null)} unit="%" good="down" label={label} title={title(`${minText(old ?? null)} นาที`)} />),
@@ -228,7 +238,7 @@ function KpiRow({ data, cmp, opts }: { data: OverviewResponse; cmp: Cmp; opts: C
 function StageBars({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) {
   const { total, last30 } = data;
   const max = Math.max(1, ...BAR_STAGES.flatMap((s) => [avgMin(total, s) ?? 0, avgMin(last30.agg, s) ?? 0]));
-  const bar = (agg: Agg, s: Stage, tone: string) => {
+  const bar = (agg: Agg, s: Measure, tone: string) => {
     const v = avgMin(agg, s);
     return (
       <div className="flex items-center gap-2">
@@ -272,7 +282,7 @@ function StageBars({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }
         <tbody>
           {BAR_STAGES.map((s) => (
             <tr key={s} className="border-t border-line">
-              <th scope="row" className="py-2 text-left align-top font-normal whitespace-nowrap">
+              <th scope="row" className={`py-2 text-left align-top font-normal whitespace-nowrap ${isSplit(s) ? "pl-4" : ""}`}>
                 <span className="block">{STAGE_LABEL[s]}</span>
                 <span className="block text-xs text-subtle">{STAGE_SPAN[s]}</span>
               </th>
@@ -314,7 +324,7 @@ function Appointment({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts
               <th scope="row" className={`py-2 text-left align-top ${i === 2 ? "font-semibold" : "font-normal"}`}>{label}</th>
               <td className="py-2 pl-3 text-right align-top tabular-nums">{formatCount(agg.visits)}</td>
               <td className="py-2 pl-3 text-right align-top tabular-nums">{pctText(data.total.visits ? agg.visits / data.total.visits : null)}</td>
-              <AvgCell agg={agg} stage="WAIT_DOCTOR" />
+              <AvgCell agg={agg} stage="WAIT_DOCTOR" split />
               <AvgCell agg={agg} stage="TOTAL" />
             </tr>
           ))}
@@ -353,7 +363,7 @@ function Monthly({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) 
             <tr>
               <th scope="col" className="text-left">เดือน</th>
               <th scope="col" className="text-right">ครั้ง</th>
-              {STAGES.map((s) => (
+              {MEASURES.map((s) => (
                 <th key={s} scope="col" className="text-right">{STAGE_LABEL[s]}</th>
               ))}
             </tr>
@@ -363,7 +373,7 @@ function Monthly({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts }) 
               <tr key={month}>
                 <th scope="row">{monthMid(month)}{upTo(month)}</th>
                 <td>{formatCount(agg.visits)}</td>
-                {STAGES.map((s) => (
+                {MEASURES.map((s) => (
                   <td key={s} className="whitespace-nowrap">
                     {minText(avgMin(agg, s))} <span className="text-xs text-subtle">{pctText(coverage(agg, s))}</span>
                   </td>
@@ -423,7 +433,7 @@ function Departments({ data, opts }: { data: OverviewResponse; opts: CardSqlOpts
                 </th>
                 <td className="py-2 pl-3 text-right align-top tabular-nums">{formatCount(d.agg.visits)}</td>
                 {DEP_STAGES.map((s) => (
-                  <AvgCell key={s} agg={d.agg} stage={s} />
+                  <AvgCell key={s} agg={d.agg} stage={s} split />
                 ))}
               </tr>
             ))}
@@ -469,9 +479,9 @@ function Compare({ cmp, retry, opts }: { cmp: Cmp; retry: () => void; opts: Card
                   <td key={y.fy} className="py-2 pl-3 text-right tabular-nums">{formatCount(y.agg.visits)}</td>
                 ))}
               </tr>
-              {STAGES.map((s) => (
+              {MEASURES.map((s) => (
                 <tr key={s} className="border-t border-line">
-                  <th scope="row" className={`py-2 text-left align-top ${s === "TOTAL" ? "font-semibold" : "font-normal"}`}>{STAGE_LABEL[s]}</th>
+                  <th scope="row" className={`py-2 text-left align-top ${s === "TOTAL" ? "font-semibold" : "font-normal"} ${isSplit(s) ? "pl-4" : ""}`}>{STAGE_LABEL[s]}</th>
                   {years.map((y) => (
                     <AvgCell key={y.fy} agg={y.agg} stage={s} />
                   ))}
@@ -502,7 +512,7 @@ function DayRow({ label, sub, agg, appt, strong }: { label: string; sub?: string
         <span className="block">{formatCount(appt)}</span>
         <span className="block text-xs text-subtle">{pctText(agg.visits ? appt / agg.visits : null)}</span>
       </td>
-      {STAGES.map((s) => (
+      {MEASURES.map((s) => (
         <AvgCell key={s} agg={agg} stage={s} />
       ))}
     </>
@@ -551,7 +561,7 @@ function Daily({ url, res, opts }: { url: string; res: DailyRes; opts: CardSqlOp
                 <th scope="col" className="pb-2 text-left font-medium">วันรับบริการ</th>
                 <th scope="col" className={head}>ครั้ง</th>
                 <th scope="col" className={head}>นัด</th>
-                {STAGES.map((s) => (
+                {MEASURES.map((s) => (
                   <th key={s} scope="col" className={head}>{STAGE_LABEL[s]} (นาที)</th>
                 ))}
               </tr>
@@ -831,7 +841,7 @@ function CardSql({ card, name, opts }: { card: CardId; name: string; opts: CardS
                 {CARD_NOTE[card]}. ครอบ SQL หลักเป็นตาราง <code className="font-mono">b</code> (แถวต่อวัน × แผนก × นัด × มีแล็บ × มีบันทึกจ่ายยา × ขั้นตอน ;
                 n = ครั้งที่วัดได้, sum_sec = ผลรวมวินาที, ขั้นตอน VISITS = ครั้งทั้งหมด) ใส่วันที่ไว้แล้ว คัดลอกไปรันได้เลย ; หน้าเว็บอ่านทีละเดือนเพื่อ cache
                 ส่วน SQL นี้อ่านทั้งช่วงครั้งเดียว ผลเท่ากัน (ราว 4 วินาทีต่อเดือน) ; คอลัมน์ <code className="font-mono">&lt;ขั้นตอน&gt;_min</code> = เฉลี่ย (นาที),
-                <code className="font-mono"> _n</code> = ครั้งที่วัดได้, <code className="font-mono">_pct</code> = % ของครั้งที่วัดได้
+                <code className="font-mono"> _n</code> = ครั้งที่วัดได้, <code className="font-mono">_pct</code> = % ของครั้งที่วัดได้ ; <code className="font-mono">wait_doctor_lab</code>/<code className="font-mono">_nolab</code> = รอพบแพทย์เฉพาะครั้งที่มี/ไม่มีใบสั่งแล็บ (_pct หารด้วยครั้งของกลุ่มนั้น)
               </>
             }
           />

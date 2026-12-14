@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CARD_IDS, MONTH_SQL, baseSql, cardSql, depFilter } from "./sql.ts";
-import { STAGES, addDays, aggregate, avgMin, buildDaily, buildGroups, buildOverview, compareYears, coverage, depLabel, fiscalMonths, monthRanges, sameDayLastYear, spanMonths, groupView } from "./overview.ts";
+import { MEASURES, STAGES, addDays, aggregate, avgMin, baseVisits, buildDaily, buildGroups, buildOverview, compareYears, coverage, depLabel, fiscalMonths, monthRanges, sameDayLastYear, spanMonths, groupView } from "./overview.ts";
 
 const row = (date, dep, appt, stage, n, sec = 0, lab = false, rx = false) => ({ date, dep, appt, lab, rx, stage, n, sec });
 
@@ -18,6 +18,34 @@ test("rows add up: average = Σsec ÷ Σn, coverage = n ÷ visits", () => {
   assert.equal(coverage(a, "WAIT_DOCTOR"), 0.25);
   assert.equal(avgMin(a, "LAB"), null);
   assert.equal(coverage(aggregate([]), "LAB"), null);
+});
+
+test("wait for doctor splits by lab order: parts add up to the whole, coverage divides by the group's own visits", () => {
+  const a = aggregate([
+    row("2026-11-01", "010", false, "VISITS", 10, 0, true),
+    row("2026-11-01", "010", false, "WAIT_DOCTOR", 4, 4 * 5400, true),
+    row("2026-11-01", "010", true, "VISITS", 5, 0, false),
+    row("2026-11-01", "010", true, "WAIT_DOCTOR", 1, 1800, false),
+    row("2026-11-01", "010", true, "TOTAL", 5, 5 * 3600, false),
+  ]);
+  assert.deepEqual([avgMin(a, "WAIT_DOCTOR_LAB"), avgMin(a, "WAIT_DOCTOR_NOLAB")], [90, 30]);
+  assert.equal(avgMin(a, "WAIT_DOCTOR"), (4 * 5400 + 1800) / 5 / 60);
+  assert.equal(a.n.WAIT_DOCTOR_LAB + a.n.WAIT_DOCTOR_NOLAB, a.n.WAIT_DOCTOR);
+  assert.deepEqual([baseVisits(a, "WAIT_DOCTOR_LAB"), baseVisits(a, "WAIT_DOCTOR_NOLAB"), baseVisits(a, "WAIT_DOCTOR")], [10, 5, 15]);
+  assert.deepEqual([coverage(a, "WAIT_DOCTOR_LAB"), coverage(a, "WAIT_DOCTOR_NOLAB"), coverage(a, "WAIT_DOCTOR")], [0.4, 0.2, 5 / 15]);
+  assert.equal(coverage(aggregate([row("2026-11-01", "010", false, "VISITS", 3)]), "WAIT_DOCTOR_LAB"), null);
+  assert.equal(a.n.TOTAL, 5);
+  assert.deepEqual(MEASURES.filter((s) => STAGES.includes(s)), [...STAGES]);
+});
+
+test("stage definitions in the SQL: screen/doctor sum every round, wait starts at the end of the first screening", () => {
+  for (const [code, col] of [["OPD-SCREEN", "scr_sec"], ["OPD-DOCTOR", "doc_sec"]])
+    // ELSE NULL: รอบที่ยังไม่จบ (end ว่าง) หรือไม่มีรอบเลย ต้องไม่เป็น 0 นาที
+    assert.ok(MONTH_SQL.includes(`SUM(IF(t.ovst_service_time_type_code = '${code}', TIMESTAMPDIFF(SECOND, t.service_begin_datetime, t.service_end_datetime), NULL)) AS ${col}`), col);
+  assert.ok(MONTH_SQL.includes("MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1"));
+  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd"));
+  // เวลารวมดูทุกรหัสของ ovst_service_time ; ไม่ใช้ ovst.vsttime แทนเวลาลงทะเบียน
+  assert.ok(!MONTH_SQL.includes("ovst_service_time_type_code IN") && !MONTH_SQL.includes("vsttime"));
 });
 
 test("fiscal months and ranges: Oct..Sep, current month cut at today, live = this + previous month", () => {
@@ -140,6 +168,12 @@ test("card SQL: every card builds one statement with the dates inlined in place 
   }
   // รายการขั้นตอนของ sql.ts ต้องตรง STAGES ของ overview.ts
   for (const s of STAGES) assert.ok(cardSql("trend", opts).includes(` AS ${s.toLowerCase()}_min`), s);
+  // ทุกการ์ดที่มีรอพบแพทย์มีค่าแยกมี/ไม่มีแล็บ ซึ่ง _pct หารด้วย visit ของกลุ่มนั้น
+  for (const id of ["kpi", "stage", "appt", "trend", "deps", "compare", "daily"]) {
+    const sql = cardSql(id, opts);
+    for (const [k, v] of [["lab", 1], ["nolab", 0]])
+      assert.ok(sql.includes(`NULLIF(SUM(IF(b.stage = 'VISITS' AND b.has_lab = ${v}, b.n, 0)), 0)) AS wait_doctor_${k}_pct`), `${id} ${k}`);
+  }
   assert.equal(cardSql("compare", opts).split("UNION ALL\nSELECT 'fy").length, 2);
   assert.ok(cardSql("kpi", opts).includes("'fy2569_same'"));
   assert.ok(!cardSql("kpi", { ...opts, prev: null }).includes("UNION ALL\nSELECT 3"));
