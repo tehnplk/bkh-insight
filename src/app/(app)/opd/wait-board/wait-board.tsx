@@ -8,21 +8,20 @@ import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatCount } from "@/lib/number-format";
 import { usePersistedFilter } from "@/lib/persisted-filter";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
-import { Notice, Panel, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
+import { Notice, Panel, Skeleton, btn, num, useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
 import { DAY_SQL } from "@/app/api/opd/wait-board/sql";
 import {
   GROUPS, GROUP_LABEL, WAITS, WAIT_LABEL, avgMin, buildBoard, dayBefore, isIsoDate, sendRows, skipFromUrl, summarize, toRecords,
   type Board, type BoardAgg, type Cell, type DepRow, type SendStatus, type Wait, type WaitBoardResponse,
 } from "@/app/api/opd/wait-board/wait-board";
+import { ScheduleBar } from "./schedule-bar";
+import { primary, thaiTime } from "./shared";
 
-const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
 const th = "px-3 py-2 text-right font-medium whitespace-nowrap";
 const td = `px-3 py-2 align-top ${num}`;
 // เส้นแบ่งระหว่างคู่ HOSxP | กระดาน
 const pair = "border-l border-line";
 
-/** เวลาไทยจาก API ("YYYY-MM-DD HH:mm:ss…") */
-const thaiTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
 const minutes = (n: number | null) => (n === null ? <span className="text-muted">–</span> : formatCount(n));
 
 function TableFrame({ children }: { children: ReactNode }) {
@@ -267,7 +266,10 @@ function History({ data }: { data: WaitBoardResponse }) {
               {data.history.map((h) => (
                 <tr key={h.id} className="border-t border-line align-top">
                   <td className="px-3 py-2 whitespace-nowrap tabular-nums">{thaiTime(h.sent_at)}</td>
-                  <td className="px-3 py-2">{h.sent_by}</td>
+                  <td className="px-3 py-2">
+                    {h.sent_by}
+                    <span className="block text-xs whitespace-nowrap text-muted tabular-nums">{h.run_key ? `รอบ ${thaiTime(h.run_key)}` : "ส่งเอง"}</span>
+                  </td>
                   <td className={td}>{formatCount(h.rows_n)}</td>
                   <td className={td}>{formatCount(h.patients_n)}</td>
                   <td className={`px-3 py-2 font-medium whitespace-nowrap ${STATUS[h.status].tone}`}>{STATUS[h.status].label}</td>
@@ -287,7 +289,7 @@ function History({ data }: { data: WaitBoardResponse }) {
 
 /* ---------- ยืนยันส่ง ---------- */
 
-function Confirm({ data, sel, sending, onSend, onClose }: { data: WaitBoardResponse; sel: Selection; sending: boolean; onSend: () => void; onClose: () => void }) {
+function Confirm({ data, sel, today, sending, onSend, onClose }: { data: WaitBoardResponse; sel: Selection; today: boolean; sending: boolean; onSend: () => void; onClose: () => void }) {
   const { board, skipped } = sel;
   const stale = board?.extra.filter((e) => skipped.some((d) => d.code === e.code)) ?? [];
   return (
@@ -310,6 +312,11 @@ function Confirm({ data, sel, sending, onSend, onClose }: { data: WaitBoardRespo
         <dt>ปลายทาง</dt>
         <dd className="break-all">{data.target}</dd>
       </dl>
+      {today && (
+        <AuthNotice tone="warning">
+          ข้อมูลของวันนี้ยังไม่ครบวัน ระบบจะส่งตัวเลขล่าสุดใน HOSxP ตอนกดยืนยัน ซึ่งอาจต่างจากที่แสดง ต้องส่งวันนี้ซ้ำอีกครั้งหลังจบวัน
+        </AuthNotice>
+      )}
       <AuthNotice tone="warning">
         {!board
           ? "โหลดข้อมูลบนกระดานไม่ได้ จึงไม่ทราบว่าวันนี้เคยส่งแล้วหรือไม่ ถ้าเคยส่ง ข้อมูลเดิมจะถูกทับ"
@@ -415,6 +422,7 @@ export function WaitBoard({ title }: { title: ReactNode }) {
         </div>
       </div>
       {reason && <p id="wait-board-reason" className="mt-1 text-right text-sm text-muted">{reason}</p>}
+      <ScheduleBar />
 
       <div className="mt-6 space-y-8" aria-busy={loading}>
         {result && <AuthNotice tone={result.tone}>{result.text}</AuthNotice>}
@@ -434,7 +442,7 @@ export function WaitBoard({ title }: { title: ReactNode }) {
       </div>
 
       <DetailModal open={confirming && !!data} onClose={() => setConfirming(false)} title="ส่งเวลารอคอย OPD ให้จังหวัด">
-        {data && sel && <Confirm data={data} sel={sel} sending={sending} onSend={onSend} onClose={() => setConfirming(false)} />}
+        {data && sel && <Confirm data={data} sel={sel} today={data.date === today} sending={sending} onSend={onSend} onClose={() => setConfirming(false)} />}
       </DetailModal>
     </>
   );
