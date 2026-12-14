@@ -442,7 +442,7 @@ function SettleForm({ s, onChanged }: { s: SettleSummary; onChanged: () => void 
             )}
             <span className="text-muted"> · ยอดโอน </span>
             {gate.status === "none" ? dash : <Value>{formatBaht(gate.transfer_total)}</Value>}
-            <span className="text-muted"> / ยอด REP </span>
+            <span className="text-muted"> / ยอด REP (ไม่รวม PP) </span>
             <Value>{formatBaht(gate.rep_total)}</Value>
           </span>
         ) : part !== undefined ? (

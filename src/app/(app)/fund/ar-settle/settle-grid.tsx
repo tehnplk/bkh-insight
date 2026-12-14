@@ -79,7 +79,7 @@ const REP_COLUMNS = repCol.columns([
   repCol.accessor("rep_type", { header: "ชนิด REP", enableSorting: false, meta: { className: nowrap } }),
   repCol.accessor("printed_on", { header: "วันที่ออกรายงาน", cell: (c) => formatThaiDate(c.getValue()) || dash, meta: { className: nowrap } }),
   repCol.accessor("row_count", { header: "รายการ", cell: (c) => formatCount(c.getValue()), meta: { className: num } }),
-  repCol.accessor("net_total", { header: "ชดเชยสุทธิ (บาท)", cell: (c) => <Money value={Number(c.getValue())} />, meta: { className: num } }),
+  repCol.accessor("net_total", { header: "ชดเชยสุทธิ ไม่รวม PP (บาท)", cell: (c) => <Money value={Number(c.getValue())} />, meta: { className: num } }),
   repCol.accessor("transfer_status", {
     header: "เงินโอน SMT",
     enableSorting: false,

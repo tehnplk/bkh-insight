@@ -9,7 +9,7 @@ import {
   REP_DISABLED_MSG, REP_NO_RE, REP_SETTLE_ENABLED, SMT_BATCH_RE, cutOf, debtKey, debtPlans, diffDate, isCutDebt, lineKey, openKeys, pickReceipt, previewRows,
   type DebtPlan, type PreviewRow,
 } from "../settle";
-import { loadFile, loadMissing, loadRep, notMigrated, receiptNotFound } from "../sql";
+import { REP_PAY, REP_SCHEMES, loadFile, loadMissing, loadRep, notMigrated, receiptNotFound } from "../sql";
 
 // รายละเอียดของหนึ่งแถวในตัวอย่างการตัด (GET ?id=<stm_file_id>|rep=<rep_no>&key=<PreviewRow.key>[&batch=<PreviewRow.smt_batch> ใบเสร็จของ STM UC ผู้ป่วยใน ว่าง = ส่วนที่ยังไม่พบเงินโอน]) อ่านอย่างเดียว
 // โหลดไฟล์/REP ด้วยตัวเดียวกับ preview แล้วคัดเฉพาะ key นี้ แผนจาก planSettle (debtPlans) บัญชีส่วนต่างจาก journalLines (ไม่เขียนกติกาซ้ำ)
@@ -44,9 +44,10 @@ export type SettleDetail = {
 const KEY_RE = /^(OP:\d{12}|IP:\d{1,12}|row:\d{1,15})$/;
 const STM_ROWS_SQL = `SELECT id::text AS id, section, rep_no, tran_id, adjrw, claim_total, paid_total, fund_amounts
 FROM stm_row WHERE stm_file_id = $1 AND id = ANY($2::bigint[]) ORDER BY id`;
-const REP_ROWS_SQL = `SELECT tran_id AS id, NULL::text AS section, rep_no, tran_id, adjrw, claim_total,
-  COALESCE(net_nhso, 0) + COALESCE(net_affiliation, 0) AS paid_total, fund_amounts, error_codes
-FROM rep_row WHERE tran_id = ANY($1::text[]) ORDER BY tran_id`;
+// $2 = scheme ที่ตัดด้วย REP (REP_SCHEMES) : ยอดจ่ายไม่รวม net_affiliation (PP) เหมือน REP_LINES_SQL ; scheme อื่น (กลุ่ม "REP งวดนี้ STM ไม่จ่าย" ของ UC/OFC) คงสูตรเดิม
+const REP_ROWS_SQL = `SELECT r.tran_id AS id, NULL::text AS section, r.rep_no, r.tran_id, r.adjrw, r.claim_total,
+  CASE WHEN r.scheme = ANY($2::text[]) THEN ${REP_PAY} ELSE ${REP_PAY} + COALESCE(r.net_affiliation, 0) END AS paid_total, r.fund_amounts, r.error_codes
+FROM rep_row r WHERE r.tran_id = ANY($1::text[]) ORDER BY r.tran_id`;
 // ทุกแถวของหนี้ (ทุก source = ยอดคงเหลือทางบัญชี) ใช้ index ar_ledger_debt_idx (patient_type, ref)
 const LEDGER_SQL = `SELECT l.id::text AS id, l.ref, l.entry_date::text AS entry_date, l.orig_entry_date::text AS orig_entry_date, l.kind, l.source,
   l.amount, l.note, l.stm_row_id::text AS stm_row_id, l.rep_tran_id,
@@ -96,7 +97,7 @@ export async function GET(request: NextRequest) {
   const lineDoc = repNo !== null || missing.length ? "rep" : "stm";
   const [docLines, ledger, accounts] = await Promise.all([
     lineDoc === "rep"
-      ? insightQuery<DetailLine>(REP_ROWS_SQL, [lines.length ? lines.map((l) => l.id) : missing.map((m) => m.tran_id)])
+      ? insightQuery<DetailLine>(REP_ROWS_SQL, [lines.length ? lines.map((l) => l.id) : missing.map((m) => m.tran_id), REP_SCHEMES])
       : insightQuery<DetailLine>(STM_ROWS_SQL, [id, lines.map((l) => l.id)]),
     refs.length ? insightQuery<LedgerRow>(LEDGER_SQL, [pt, refs]) : [],
     codes.length ? insightQuery<Account>(ACCOUNTS_SQL, [codes]) : [],

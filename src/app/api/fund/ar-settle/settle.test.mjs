@@ -782,7 +782,7 @@ test("repGate: ตัดด้วย REP ได้เมื่อเงินโ
   assert.equal(repGate("53873.81", agg({ other_n: 1 })).status, "other_account");
   const bad = repGate("1160.00", agg({ total: "-50.00" }));
   assert.equal(bad.status, "mismatch");
-  assert.equal(repGateReason(bad, fmt), "ยอดโอน -50.00 บาท ไม่ตรงยอด REP 1160.00 บาท");
+  assert.equal(repGateReason(bad, fmt), "ยอดโอน -50.00 บาท ไม่ตรงยอด REP ไม่รวม PP 1160.00 บาท");
   // REP เดียวสองชุดโอน (ยอดบวก + หักติดลบ) รวมแล้วตรง = พร้อม ใช้ใบเสร็จล่าสุด
   const two = repGate("2450.00", agg({ n: 2, total: "2450.00", receipts: 2 }));
   assert.deepEqual([two.status, two.receipt.receipts], ["ready", 2]);
@@ -1494,4 +1494,16 @@ test("STM รถไฟ (SRT): ตัดเฉพาะหนี้ .108/.109 ท
   assert.equal(lib.stmCuts("SRT", { account_code: "1102050102.108", settles_by_stm: true }), false);
   assert.equal(lib.stmOnlyText("SRT"), "หนี้สิทธิรถไฟตัดด้วย STM ที่หน้าตัดลูกหนี้");
   assert.equal(lib.stmOnlyText("OFC"), null);
+});
+
+test("REP อปท. ที่มี PP: ค่ารักษา 280 + PP 100 หนี้ 430 ตัดตามค่ารักษา 280 คงเหลือ 150 และพร้อมตัดเมื่อยอดโอน = ผลรวมค่ารักษา", () => {
+  // paid_total ของ REP = net_nhso อย่างเดียว (REP_PAY) ; PP 100 ไม่เข้ายอดจ่ายและไม่เข้ายอดเทียบเงินโอน
+  const l = opLine({ id: "840063480", paid_total: "280.00" });
+  const ds = repDebts("LGO", [opDebt("D1", "430.00", { account_code: "1102050102.801", settles_by_stm: false })]);
+  const [r] = preview([l], ds, [], "OP");
+  assert.deepEqual([r.paid, r.balance, r.remaining], [280, 430, 150]);
+  assert.deepEqual(plan([l], ds).map((e) => [e.kind, e.amount]), [["settle", "-280.00"]]);
+  const agg = { n: 1, pending_n: 0, other_n: 0, total: "280.00", receipt_no: "1/1", receipt_date: "2026-11-27", receipts: 1, cancelled_n: 0, moved: false };
+  assert.equal(repGate("280.00", agg).status, "ready");
+  assert.equal(repGate("380.00", agg).status, "mismatch"); // รวม PP แล้วยอดไม่ตรงเงินโอน (พฤติกรรมเดิมที่แก้)
 });
