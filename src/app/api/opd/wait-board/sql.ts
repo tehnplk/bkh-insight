@@ -1,7 +1,5 @@
 // SQL รายวันของ /opd/wait-board ไม่มี server-only เพราะหน้า import ไปแสดงในปุ่ม "ดู SQL" (ข้อความเดียวกับที่ route รัน) ; param เดียว = วันที่ ISO
-// นิยามเวลา (ws, wd, wdr, rx_finish) ต้องตรงกับ MONTH_SQL ใน ../overview/sql.ts (test ตรวจ) ต่างสองข้อ:
-// - ส่งยาถึงบ้าน (prscrpt_delivery) นับรอยา 0 นาทีตามสเปกจังหวัด
-// - ER ไม่บันทึก OPD-SCREEN จึงใช้เวลาเริ่ม OPD-ER (มีตั้งแต่ 9 ธ.ค. 2569 ก่อนนั้นใช้ triage_datetime) เป็นทั้งเริ่มและจบคัดกรอง เพราะ OPD-ER มักจบหลังแพทย์เริ่มตรวจ
+// นิยามเวลา (ws, wd, wdr, rx_finish) ต้องตรงกับ MONTH_SQL ใน ../overview/sql.ts (test ตรวจ) รวมเวลาของ ER (ดูหัวไฟล์นั้น) ต่างข้อเดียว: ส่งยาถึงบ้าน (prscrpt_delivery) นับรอยา 0 นาทีตามสเปกจังหวัด
 // กลุ่ม A/W, 1-4 ตามสเปกจังหวัด: A = ovstist 02 (มาตามนัด), ก่อน/หลัง 12:00 จาก vsttime, 3-4 = มี lab_head หรือ xray_report
 export const DAY_SQL = `WITH d AS (SELECT CAST(? AS DATE) AS vd)
 SELECT x.opd_code, COALESCE(sp.name, '') AS opd_name, x.grp,
