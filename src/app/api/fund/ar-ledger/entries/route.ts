@@ -7,6 +7,7 @@ import { xlsxResponse } from "@/lib/xlsx";
 import { badRequest, isAuthed, unauthorized } from "../../_lib/fund";
 import { KIND_LABEL, monthRange, type LedgerKind, type PatientType } from "../../ar-sync/ledger";
 import { cidQuery } from "../cid";
+import { DEBT_JOIN, DEBT_STATUS_LABEL, DEBT_STATUS_SQL, type DebtStatus } from "./debt-status";
 
 /** แถวของ /api/fund/ar-ledger/entries */
 export type LedgerEntry = {
@@ -24,6 +25,8 @@ export type LedgerEntry = {
   hospmain: string | null;
   amount: string; // numeric มาเป็น string
   note: string | null;
+  debt_status: DebtStatus; // สถานะปัจจุบันของหนี้ (patient_type, ref) จากทุกแถว ไม่ขึ้นกับเดือน
+  debt_balance: string; // คงเหลือทางบัญชีของหนี้ทุก source
 };
 
 const SORTABLE = ["entry_date", "kind", "ref", "vn", "an", "patient_type", "ref_date", "pttype", "hipdata_code", "hospmain", "amount"] as const;
@@ -49,6 +52,7 @@ const FILTER_DEFS: ColumnFilterDefs = {
   hipdata_code: { expr: "hipdata_code" },
   hospmain: { expr: "hospmain" },
   note: { expr: "note" },
+  debt_status: { expr: DEBT_STATUS_SQL, labels: DEBT_STATUS_LABEL }, // ต้อง FROM ที่มี DEBT_JOIN
 };
 const FILTERABLE = Object.keys(FILTER_DEFS);
 
@@ -75,14 +79,18 @@ export async function GET(request: NextRequest) {
   const cfw = columnFilterWhere(FILTER_DEFS, filters, facet, "pg", base.length + 1);
   const where = `${WHERE}${keyWhere}${cfw.parts.map((p) => ` AND ${p}`).join("")}`;
   const args = [...base, ...cfw.params];
-  if (facet) return Response.json(await loadFacet(insightQuery, FILTER_DEFS, facet, facetQ, "FROM ar_ledger", { sql: where, params: args }, "pg"));
+  // aggregate ของหนี้ทุกแถวเฉพาะเมื่อใช้ ; หน้าและ Excel ใช้เสมอ
+  const debtFrom = `FROM ar_ledger ${DEBT_JOIN}`;
+  const from = filters.debt_status || facet === "debt_status" ? debtFrom : "FROM ar_ledger";
+  if (facet) return Response.json(await loadFacet(insightQuery, FILTER_DEFS, facet, facetQ, from, { sql: where, params: args }, "pg"));
   // sort มาจาก allowlist จึงใช้เป็นชื่อคอลัมน์ได้
-  const select = `SELECT id, entry_date, orig_entry_date, kind, ref, vn, an, patient_type, ref_date, pttype, hipdata_code, hospmain, amount, note
-FROM ar_ledger ${where}
+  const select = `SELECT id, entry_date, orig_entry_date, kind, ref, vn, an, patient_type, ref_date, pttype, hipdata_code, hospmain, amount, note,
+  d.debt_balance, ${DEBT_STATUS_SQL} AS debt_status
+${debtFrom} ${where}
 ORDER BY ${sort ?? "entry_date"} ${dir === "desc" ? "DESC" : "ASC"} NULLS LAST, id`;
 
   if (format === "xlsx") {
-    const rows = (await insightQuery<LedgerEntry>(select, args)).map((r) => ({ ...r, kind_label: KIND_LABEL[r.kind] }));
+    const rows = (await insightQuery<LedgerEntry>(select, args)).map((r) => ({ ...r, kind_label: KIND_LABEL[r.kind], debt_status_label: DEBT_STATUS_LABEL[r.debt_status] }));
     return xlsxResponse<(typeof rows)[number]>(`ar-ledger-${accountRaw}-${params.get("month")}.xlsx`, [
       { key: "entry_date", header: "วันที่ลงบัญชี", width: 12 },
       { key: "kind_label", header: "ประเภท", width: 12 },
@@ -95,6 +103,8 @@ ORDER BY ${sort ?? "entry_date"} ${dir === "desc" ? "DESC" : "ASC"} NULLS LAST, 
       { key: "hipdata_code", header: "กองทุน", width: 10 },
       { key: "hospmain", header: "หน่วยบริการประจำ", width: 12 },
       { key: "amount", header: "จำนวนเงิน (บาท)", width: 14, type: "money" },
+      { key: "debt_status_label", header: "สถานะหนี้", width: 12 },
+      { key: "debt_balance", header: "คงเหลือ (บาท)", width: 14, type: "money" },
       { key: "note", header: "เหตุผล", width: 36 },
     ], rows);
   }
@@ -102,7 +112,7 @@ ORDER BY ${sort ?? "entry_date"} ${dir === "desc" ? "DESC" : "ASC"} NULLS LAST, 
   const [rows, [{ total, amount }]] = await Promise.all([
     insightQuery<LedgerEntry>(`${select}
 LIMIT $${args.length + 1} OFFSET $${args.length + 2}`, [...args, pageSize, (page - 1) * pageSize]),
-    insightQuery<{ total: number; amount: string | null }>(`SELECT count(*)::int AS total, SUM(amount) AS amount FROM ar_ledger ${where}`, args),
+    insightQuery<{ total: number; amount: string | null }>(`SELECT count(*)::int AS total, SUM(amount) AS amount ${from} ${where}`, args),
   ]);
   const body: GridPage<LedgerEntry> & { summary: { amount: number } } = { rows, total, summary: { amount: Number(amount ?? 0) } };
   return Response.json(body);

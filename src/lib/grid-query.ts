@@ -106,22 +106,26 @@ export function parseColumnFilters<C extends string>(
   return { ok: true, query: { filters, facet: facet as C | null, facetQ } };
 }
 
-/** ค่าของคอลัมน์ในแถว (route ที่กรองในหน่วยความจำ) null/"" = ว่าง */
-export type RowGetters<T, C extends string> = Record<C, (row: T) => string | number | null | undefined>;
-const cell = (v: string | number | null | undefined) => (v == null ? "" : String(v));
+/** ค่าของคอลัมน์ในแถว (route ที่กรองในหน่วยความจำ) null/"" = ว่าง ; array = แถวมีหลายค่า (ตรงเมื่อมีค่าใดค่าหนึ่งอยู่ในตัวกรอง, facet นับแถวละครั้งต่อค่า, [] = ว่าง) */
+export type CellValue = string | number | null | undefined | readonly (string | number | null | undefined)[];
+export type RowGetters<T, C extends string> = Record<C, (row: T) => CellValue>;
+const cells = (v: CellValue): string[] => {
+  const xs = Array.isArray(v) ? (v as readonly (string | number | null | undefined)[]) : [v as string | number | null | undefined];
+  const out = [...new Set(xs.map((x) => (x == null ? "" : String(x))))];
+  return out.length ? out : [""];
+};
 
 /** กรองแถวในหน่วยความจำตาม cf (ยกเว้นคอลัมน์ except) ใช้กับ route ที่รวมข้อมูลหลายฐานในโค้ด */
 export function filterRows<T, C extends string>(rows: T[], filters: ColumnFilters<C>, get: RowGetters<T, C>, except: C | null = null): T[] {
   const active = (Object.entries(filters) as [C, string[]][]).filter(([k, v]) => k !== except && v?.length).map(([k, v]) => [get[k], new Set(v)] as const);
-  return active.length ? rows.filter((r) => active.every(([g, set]) => set.has(cell(g(r))))) : rows;
+  return active.length ? rows.filter((r) => active.every(([g, set]) => cells(g(r)).some((v) => set.has(v)))) : rows;
 }
 
 /** facet จากแถวในหน่วยความจำ: ค่าที่ไม่ซ้ำ + จำนวน เรียงมากไปน้อย labelOf แปลงชื่อที่แสดง (ค้นหาในค่าและชื่อ) */
-export function facetRows<T>(rows: T[], get: (row: T) => string | number | null | undefined, facetQ: string, labelOf?: (v: string) => string): FacetPage {
+export function facetRows<T>(rows: T[], get: (row: T) => CellValue, facetQ: string, labelOf?: (v: string) => string): FacetPage {
   const counts = new Map<string, number>();
   for (const r of rows) {
-    const v = cell(get(r));
-    counts.set(v, (counts.get(v) ?? 0) + 1);
+    for (const v of cells(get(r))) counts.set(v, (counts.get(v) ?? 0) + 1);
   }
   const needle = facetQ.toLowerCase();
   const values = [...counts]

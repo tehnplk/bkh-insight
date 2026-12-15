@@ -20,6 +20,7 @@ import { CASE_REGISTER_FAILED, KIND_LABEL, MISSING_RULE, arrearsSummary, failedR
 import { REP_ACCOUNTS, stmOnlyText } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
+import { DEBT_STATUS_LABEL, type DebtStatus } from "@/app/api/fund/ar-ledger/entries/debt-status";
 import type { LedgerPatient } from "@/app/api/fund/ar-ledger/patient/route";
 import { formatCid } from "@/app/api/opd/admissions/admissions";
 import type { SyncLog } from "@/app/api/fund/ar-sync/sync";
@@ -148,6 +149,26 @@ const dash = <span className="text-muted">–</span>;
 // ตัวกรองหัวคอลัมน์จาก /api/fund/ar-ledger/entries?facet=<id> (ยกเว้นจำนวนเงิน)
 const filterable = { ...nowrap, filter: true } as const;
 const dateFilter = { className: "whitespace-nowrap tabular-nums", filter: { format: (v: string) => formatThaiDate(v) || v } } as const;
+const DEBT_TONE: Record<DebtStatus, string> = {
+  open: "border-line bg-surface text-foreground",
+  partial: "border-accent-line bg-accent-soft text-accent-text",
+  closed: "border-success-line bg-success-soft text-success",
+  zero: "border-line bg-surface-sunken text-muted",
+  negative: "border-danger-line bg-danger-soft text-danger",
+};
+/** สถานะปัจจุบันของหนี้ (ทุกแถวของหนี้ ไม่ขึ้นกับเดือน) */
+const DebtStatusChip = ({ status }: { status: DebtStatus }) => (
+  <span className={`inline-block rounded border px-1.5 py-0.5 whitespace-nowrap ${DEBT_TONE[status]}`}>{DEBT_STATUS_LABEL[status]}</span>
+);
+// เซลล์: รับบางส่วน/ติดลบมีคงเหลือเป็นบรรทัดรอง
+const debtStatusCell = (r: LedgerEntry) => (
+  <span className="inline-flex flex-col items-start">
+    <DebtStatusChip status={r.debt_status} />
+    {(r.debt_status === "partial" || r.debt_status === "negative") && (
+      <span className="text-grid-sub whitespace-nowrap text-subtle tabular-nums">คงเหลือ {formatBaht(Number(r.debt_balance))}</span>
+    )}
+  </span>
+);
 const columns = col.columns([
   col.accessor("entry_date", { header: "วันที่ลงบัญชี", cell: (c) => formatThaiDate(c.getValue()), meta: dateFilter }),
   col.accessor("kind", { header: "ประเภท", cell: (c) => KIND_LABEL[c.getValue()], meta: filterable }),
@@ -159,6 +180,7 @@ const columns = col.columns([
   col.accessor("hipdata_code", { header: "กองทุน", cell: (c) => c.getValue() ?? dash, meta: filterable }),
   col.accessor("hospmain", { header: "หน่วยบริการประจำ", cell: (c) => c.getValue() ?? dash, meta: filterable }),
   col.accessor("amount", { header: "จำนวนเงิน (บาท)", cell: (c) => <Money value={Number(c.getValue())} />, meta: { className: num } }),
+  col.accessor("debt_status", { header: "สถานะหนี้", enableSorting: false, cell: (c) => debtStatusCell(c.row.original), meta: filterable }),
   col.accessor("note", { header: "เหตุผล", enableSorting: false, cell: (c) => c.getValue() ?? dash, meta: { filter: true } }),
 ]);
 const renderSummary = ({ total, summary }: EntriesPage) => (
@@ -207,6 +229,11 @@ function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResyn
   const patientQuery = row.patient_type === "IP" ? row.an && `an=${row.an}` : row.vn && `vn=${row.vn}`;
   return (
     <div className="text-sm">
+      <p className="mb-3 flex flex-wrap items-baseline gap-x-2 tabular-nums">
+        <span className="text-muted">สถานะหนี้</span>
+        <DebtStatusChip status={row.debt_status} />
+        <span className="text-muted">คงเหลือ <span className="font-semibold text-foreground">{formatBaht(Number(row.debt_balance))}</span> บาท</span>
+      </p>
       <Facts>
         {patientQuery && <PatientFacts query={patientQuery} />}
         <Fact label="วันที่ลงบัญชี">

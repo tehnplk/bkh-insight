@@ -146,3 +146,19 @@ test("ข้อความบนหนังสือ: วันที่ไม
   ]);
   assert.deepEqual(orgLines({ org_name: "", org_address: "", postcode: "" }), []);
 });
+
+test("รายเดือน: ช่วงเดือน ประเภท และสถานะชำระ", async () => {
+  const { monthBounds, debtKind, payStatus } = await import("./dunning.ts");
+  assert.deepEqual(monthBounds("2026-11"), { from: "2026-11-01", to: "2026-12-01" });
+  assert.deepEqual(monthBounds("2026-12"), { from: "2026-12-01", to: "2027-01-01" });
+  for (const bad of [null, "", "2026-13", "2026-1", "2026-11-01"]) assert.equal(monthBounds(bad), null);
+  assert.equal(debtKind({ agency: true, source: "arrears" }), "agency");
+  assert.equal(debtKind({ agency: false, source: "arrears" }), "arrears");
+  assert.equal(debtKind({ agency: false, source: "rcpt_debt" }), "slip");
+  assert.equal(payStatus("0.00", "500.00"), "paid");
+  assert.equal(payStatus("200.00", "300.00"), "partial");
+  assert.equal(payStatus("500.00", "0"), "unpaid");
+  assert.equal(payStatus("500.00", "-0.004"), "unpaid");
+  assert.equal(payStatus("0", "0"), "zero");
+  assert.equal(payStatus("-50.00", "550.00"), "negative");
+});

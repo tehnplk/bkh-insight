@@ -25,6 +25,24 @@ CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
   WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt', 'arrears') AND s.account_code = ANY($1::text[]) AND b.balance > 0
 ORDER BY s.ref_date, s.ref`;
+// มุมมองรายเดือน: หนี้ชุดเดียวกับ DEBTS_SQL (ตั้งที่ .106/.107) ที่ ref_date ($2 วันแรกของเดือน ≤ ref_date < $3 วันแรกของเดือนถัดไป) ไม่กรองคงเหลือ
+// ยอดใช้ source ชุดเดียวกับคงเหลือของ DEBTS_SQL: debt = แถวที่ไม่ใช่ settle, paid = −settle, balance = ทุกแถว (= debt − paid)
+// รับชำระล่าสุด = แถว settle ที่ลดหนี้ล่าสุด (rcpno มีเฉพาะค้างชำระ)
+const MONTH_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS ref_date, s.pttype, b.debt, b.paid, b.balance,
+  p.entry_date::text AS paid_on, p.rcpno,
+  EXISTS (SELECT 1 FROM ar_right_pttype rp WHERE rp.pttype = s.pttype AND rp.right_code = 'SELF_AGENCY') AS agency
+FROM ar_ledger s
+CROSS JOIN LATERAL (SELECT COALESCE(SUM(x.amount) FILTER (WHERE x.kind <> 'settle'), 0) AS debt,
+    COALESCE(-SUM(x.amount) FILTER (WHERE x.kind = 'settle'), 0) AS paid, SUM(x.amount) AS balance
+  FROM ar_ledger x
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+LEFT JOIN LATERAL (SELECT x.entry_date, x.rcpno FROM ar_ledger x
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')
+    AND x.kind = 'settle' AND x.amount < 0
+  ORDER BY x.entry_date DESC, x.id DESC LIMIT 1) p ON true
+WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt', 'arrears') AND s.account_code = ANY($1::text[])
+  AND s.ref_date >= $2::date AND s.ref_date < $3::date
+ORDER BY s.ref_date, s.ref`;
 // ครั้งล่าสุดที่ส่งต่อหนี้ (รายการที่ส่งครบแล้วแต่แสดงในฉบับถัดไป counted = false ไม่นับ)
 const SENT_SQL = `SELECT DISTINCT ON (i.patient_type, i.ref) i.patient_type, i.ref, i.round_no, l.issued_on::text AS issued_on
 FROM ar_dunning_item i JOIN ar_dunning_letter l ON l.id = i.letter_id
@@ -46,11 +64,22 @@ type DebtRow = Omit<Debt, "hn" | "service_date">;
 
 /** หนี้ .106/.107 พร้อม HN/วันรับบริการจาก HOSxP (ar_ledger ไม่มี HN) ; หนี้ที่ไม่พบใน HOSxP ได้ hn null */
 export const loadDebtRows = (q: InsightTx = insightQuery) => q<DebtRow>(DEBTS_SQL, [DUNNING_ACCOUNTS]);
-export async function loadDebts(q: InsightTx = insightQuery): Promise<Debt[]> {
-  const rows = await loadDebtRows(q);
+export const loadDebts = async (q: InsightTx = insightQuery): Promise<Debt[]> => withHn(await loadDebtRows(q));
+async function withHn<T extends DebtRow>(rows: T[]): Promise<(T & Pick<Debt, "hn" | "service_date">)[]> {
   // attachPatients อ่าน vn/an/patient_type และคงลำดับ ; คืน hn + service_date (OP วันรับบริการ, IP วัน admit)
-  const withHn = await attachPatients(rows as unknown as Parameters<typeof attachPatients>[0]);
-  return rows.map((r, i) => ({ ...r, hn: withHn[i].hn, service_date: withHn[i].service_date }));
+  const found = await attachPatients(rows as unknown as Parameters<typeof attachPatients>[0]);
+  return rows.map((r, i) => ({ ...r, hn: found[i].hn, service_date: found[i].service_date }));
+}
+
+export type MonthDebt = Debt & { debt: string; paid: string; paid_on: string | null; rcpno: string | null; sent: Sent | null };
+/** หนี้ทุกรายการที่ ref_date อยู่ในเดือน (from ≤ ref_date < to) รวมที่จ่ายครบแล้ว พร้อม HN และหนังสือทวงล่าสุด */
+export async function loadMonthDebts(from: string, to: string): Promise<MonthDebt[]> {
+  const [rows, sent] = await Promise.all([
+    insightQuery<DebtRow & { debt: string; paid: string; paid_on: string | null; rcpno: string | null }>(MONTH_SQL, [DUNNING_ACCOUNTS, from, to]),
+    insightQuery<Sent>(SENT_SQL),
+  ]);
+  const last = new Map(sent.map((x) => [keyOf(x), x]));
+  return (await withHn(uniqueDebts(rows))).map((d) => ({ ...d, sent: last.get(keyOf(d)) ?? null }));
 }
 
 /** สถานะการทวงทั้งหมด ณ today (debts ส่งมาเมื่อโหลด HN ไว้แล้ว เช่นก่อนเข้า transaction) */
