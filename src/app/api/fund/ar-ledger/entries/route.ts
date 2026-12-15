@@ -1,11 +1,12 @@
 import type { NextRequest } from "next/server";
-import { escapeLike, insightQuery } from "@/lib/db";
+import { escapeLike, hisQuery, insightQuery } from "@/lib/db";
 import { parseColumnFilters, parseGridQuery, type GridPage } from "@/lib/grid-query";
 import { columnFilterWhere, loadFacet, type ColumnFilterDefs, type SqlValue } from "@/lib/column-filter-sql";
 import { todayIso } from "@/lib/thai-date";
 import { xlsxResponse } from "@/lib/xlsx";
 import { badRequest, isAuthed, unauthorized } from "../../_lib/fund";
 import { KIND_LABEL, monthRange, type LedgerKind, type PatientType } from "../../ar-sync/ledger";
+import { cidQuery } from "../cid";
 
 /** แถวของ /api/fund/ar-ledger/entries */
 export type LedgerEntry = {
@@ -27,9 +28,14 @@ export type LedgerEntry = {
 
 const SORTABLE = ["entry_date", "kind", "ref", "vn", "an", "patient_type", "ref_date", "pttype", "hipdata_code", "hospmain", "amount"] as const;
 const ACCOUNT = /^\d{10}\.\d{3,5}$/;
-// $1..$2 ช่วงเดือน, $3 บัญชี (null = ไม่ระบุบัญชี), $4 คำค้น (null หรือ LIKE pattern)
+// $1..$2 ช่วงเดือน, $3 บัญชี (null = ไม่ระบุบัญชี), $4 คำค้น (null หรือ LIKE pattern), $5 VN/AN ของเลขบัตร (เฉพาะเมื่อค้นด้วยเลขบัตร)
 const WHERE = `WHERE entry_date BETWEEN $1 AND $2 AND account_code IS NOT DISTINCT FROM $3
   AND ($4::text IS NULL OR ref ILIKE $4 OR vn ILIKE $4 OR an ILIKE $4 OR pttype ILIKE $4 OR hipdata_code ILIKE $4 OR hospmain ILIKE $4)`;
+
+// คำค้นเป็นเลขบัตร 13 หลัก: ar_ledger ไม่มี HN/เลขบัตร จึงหา VN/AN ทุกครั้งของผู้ป่วยจาก HOSxP (ix_cid → ovst ix_hn / ipt hn ;
+// HN ที่ visit มากสุดราว 1,700 ครั้ง จึงไม่จำกัดจำนวน) แล้วกรองด้วย vn/an ; ไม่เก็บเลขบัตรที่ใด
+const CID_KEYS_SQL = `SELECT o.vn AS k FROM patient p JOIN ovst o ON o.hn = p.hn WHERE p.cid = ?
+UNION ALL SELECT i.an FROM patient p JOIN ipt i ON i.hn = p.hn WHERE p.cid = ?`;
 
 // ตัวกรองหัวคอลัมน์ (allowlist) บน ar_ledger
 const FILTER_DEFS: ColumnFilterDefs = {
@@ -61,9 +67,13 @@ export async function GET(request: NextRequest) {
   const cf = parseColumnFilters(params, FILTERABLE);
   if (!cf.ok) return badRequest(cf.error);
   const { filters, facet, facetQ } = cf.query;
-  const base = [range.from, range.to, account, q ? `%${escapeLike(q)}%` : null] as SqlValue[];
+  const cid = cidQuery(q);
+  const keys = cid ? (await hisQuery<{ k: string }>(CID_KEYS_SQL, [cid, cid])).map((r) => r.k) : null;
+  // ไม่พบผู้ป่วยหรือ VN/AN = ผลว่าง (ไม่ส่ง array ว่างให้ ANY)
+  const keyWhere = !keys ? "" : keys.length ? " AND (vn = ANY($5::text[]) OR an = ANY($5::text[]))" : " AND false";
+  const base = [range.from, range.to, account, q && !cid ? `%${escapeLike(q)}%` : null, ...(keys?.length ? [keys] : [])] as SqlValue[];
   const cfw = columnFilterWhere(FILTER_DEFS, filters, facet, "pg", base.length + 1);
-  const where = `${WHERE}${cfw.parts.map((p) => ` AND ${p}`).join("")}`;
+  const where = `${WHERE}${keyWhere}${cfw.parts.map((p) => ` AND ${p}`).join("")}`;
   const args = [...base, ...cfw.params];
   if (facet) return Response.json(await loadFacet(insightQuery, FILTER_DEFS, facet, facetQ, "FROM ar_ledger", { sql: where, params: args }, "pg"));
   // sort มาจาก allowlist จึงใช้เป็นชื่อคอลัมน์ได้
