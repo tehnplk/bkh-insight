@@ -4,7 +4,7 @@ import { useState, useTransition, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
-import { copyable } from "@/components/copy-button/copy-button";
+import { CopyButton, copyable } from "@/components/copy-button/copy-button";
 import type { GridPage } from "@/lib/grid-query";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { THAI_MONTHS_SHORT, formatThaiDate } from "@/lib/thai-date";
@@ -20,6 +20,8 @@ import { CASE_REGISTER_FAILED, KIND_LABEL, MISSING_RULE, arrearsSummary, failedR
 import { REP_ACCOUNTS, stmOnlyText } from "@/app/api/fund/ar-settle/settle";
 import type { AccountBalance, ArLedgerSummary } from "@/app/api/fund/ar-ledger/route";
 import type { LedgerEntry } from "@/app/api/fund/ar-ledger/entries/route";
+import type { LedgerPatient } from "@/app/api/fund/ar-ledger/patient/route";
+import { formatCid } from "@/app/api/opd/admissions/admissions";
 import type { SyncLog } from "@/app/api/fund/ar-sync/sync";
 
 const TITLE = "ลูกหนี้ตามผังบัญชี";
@@ -172,14 +174,41 @@ const detailTitle = (r: LedgerEntry) => (
   </>
 );
 
+/** PDPA: ชื่อ HN และเลขบัตรอ่าน HOSxP ตาม AN/VN เฉพาะตอนเปิด modal ไม่อยู่ในแถว grid หรือ Excel */
+function PatientFacts({ query }: { query: string }) {
+  const { loading, data, error } = useJson<LedgerPatient>(`/api/fund/ar-ledger/patient?${query}`);
+  if (loading || error) {
+    return <Fact label="ผู้ป่วย">{loading ? <span className="text-muted">กำลังโหลด…</span> : <span className="text-danger">โหลดไม่สำเร็จ: {error}</span>}</Fact>;
+  }
+  const p = data?.patient;
+  const cid = formatCid(p?.cid);
+  return (
+    <>
+      <Fact label="ชื่อ-สกุล">{p?.name}</Fact>
+      <Fact label="HN">{copyable(p?.hn, "HN")}</Fact>
+      <Fact label="เลขบัตรประชาชน">
+        {cid && (
+          <span className="inline-flex items-center gap-1">
+            <span className="select-all">{cid}</span>
+            {/* คัดลอกเฉพาะตัวเลข (หน้าจอแสดงแบบมีขีด) */}
+            <CopyButton value={cid.replace(/\D/g, "")} label="เลขบัตรประชาชน" />
+          </span>
+        )}
+      </Fact>
+    </>
+  );
+}
+
 /** repSettle = บัญชีที่ตัดรายตัวด้วย REP (อปท.) แทนการบันทึกรับเงินเอง */
 /** capitation = บัญชีตัดเหมาจ่าย (clear_code) บันทึกรับเงินเองไม่ได้ */
 function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResync }: { row: LedgerEntry; account: ReactNode; canReceive: boolean; repSettle: boolean; capitation: boolean; onResync: () => void }) {
   // ค้างชำระของผู้ป่วย: รับชำระมาจากใบเสร็จ HOSxP ไม่มีบันทึกรับเงิน/ขอปรับปรุง และยอดตั้งไม่ใช่ลูกหนี้สิทธิ จึงไม่เทียบส่วนต่าง
   const arrears = isArrearsRef(row.ref);
+  const patientQuery = row.patient_type === "IP" ? row.an && `an=${row.an}` : row.vn && `vn=${row.vn}`;
   return (
     <div className="text-sm">
       <Facts>
+        {patientQuery && <PatientFacts query={patientQuery} />}
         <Fact label="วันที่ลงบัญชี">
           {formatThaiDate(row.entry_date)}
           {row.orig_entry_date && <span className="block text-xs text-muted">เลื่อนจาก {formatThaiDate(row.orig_entry_date)} เพราะงวดนั้นปิดแล้ว</span>}
