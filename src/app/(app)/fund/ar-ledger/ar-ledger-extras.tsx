@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useId, useState, useTransition, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, useTransition, type ReactNode } from "react";
 import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
@@ -8,8 +8,8 @@ import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "../_compo
 import { ReceiptNote, receiptMissing } from "../_components/receipt-note";
 import type { ArJournal } from "@/app/api/fund/ar-journal/route";
 import { CASH_NAME } from "@/app/api/fund/ar-journal/journal";
-import type { AdjustData, DecideResult } from "@/app/api/fund/ar-adjust/route";
-import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
+import type { AdjustData, DecideResult, DiffPreview } from "@/app/api/fund/ar-adjust/route";
+import { KIND_LABEL, MAX_DECIDE_IDS, type AdjustKind } from "@/app/api/fund/ar-adjust/adjust";
 import type { ArTrialBalance } from "@/app/api/fund/ar-trial-balance/route";
 import type { TbRow } from "@/app/api/fund/ar-trial-balance/trial-balance";
 import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
@@ -210,10 +210,35 @@ const OpdAdvice = ({ id }: { id: string }) => (
   <p id={id} className="max-w-[75ch] text-sm text-warning">{ADJUST_ADVICE}</p>
 );
 
-/** ฟอร์มขอปรับปรุงหนึ่งหนี้ (อยู่ใน modal รายละเอียดของแถวสมุดลูกหนี้) */
+/** คงเหลือและบัญชีคู่ก่อนส่งคำขอปิดเป็นส่วนต่าง ; ปิดไม่ได้ = บอกเหตุ (onBlocked) */
+function DiffPreviewNote({ id, patientType, debtRef, onFill, onBlocked }: { id: string; patientType: "OP" | "IP"; debtRef: string; onFill: (v: string) => void; onBlocked: (b: boolean) => void }) {
+  const { data, error } = useJson<DiffPreview>(`/api/fund/ar-adjust?${new URLSearchParams({ patient_type: patientType, ref: debtRef })}`);
+  const blocked = !data || !!data.error || Number(data.balance) <= 0;
+  useEffect(() => onBlocked(blocked), [blocked, onBlocked]);
+  if (error) return <p id={id} role="alert" className="text-danger">{error}</p>;
+  if (!data) return <p id={id} className="text-muted">กำลังโหลดคงเหลือ…</p>;
+  const balance = Number(data.balance);
+  return (
+    <p id={id} className="tabular-nums text-muted">
+      คงเหลือ <span className="font-semibold text-foreground">{formatBaht(balance)}</span> บาท
+      {data.error ? <span className="text-danger"> · {data.error}</span>
+        : balance <= 0 ? <span className="text-danger"> · ไม่มีคงเหลือให้ปิด</span>
+        : <>
+            {" · "}ลง Dr {data.diff_code} / Cr {data.account_code}{" "}
+            <button type="button" onClick={() => onFill(balance.toFixed(2))} className={`${btn} h-7 px-2.5`}>ปิดทั้งยอด</button>
+          </>}
+    </p>
+  );
+}
+
+/** ฟอร์มขอปรับปรุงหนึ่งหนี้ (อยู่ใน modal รายละเอียดของแถวสมุดลูกหนี้) ; diff = ปิดเป็นส่วนต่างได้รับต่ำกว่า กรอกยอดที่ปิดเป็นบวก ส่งเป็นลดหนี้ */
 export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" | "IP"; debtRef: string }) {
   const adviceId = useId();
+  const previewId = useId();
   const opd = patientType === "OP";
+  const [kind, setKind] = useState<AdjustKind>("adjust");
+  const diff = kind === "diff";
+  const [blocked, setBlocked] = useState(false);
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [pending, startTransition] = useTransition();
@@ -221,7 +246,10 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
   function submit() {
     setResult(undefined);
     startTransition(async () => {
-      const r = await send("/api/fund/ar-adjust", { method: "POST", body: JSON.stringify({ patient_type: patientType, ref: debtRef, amount: Number(amount), reason }) });
+      const r = await send("/api/fund/ar-adjust", {
+        method: "POST",
+        body: JSON.stringify({ patient_type: patientType, ref: debtRef, kind, amount: diff ? -Number(amount) : Number(amount), reason }),
+      });
       if (!r.ok) return setResult({ ok: false, text: r.error });
       setResult({ ok: true, text: "ส่งคำขอแล้ว รอผู้ดูแลระบบอนุมัติ" });
       setAmount("");
@@ -238,16 +266,38 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
     >
       <h3 className="font-semibold">ขอปรับปรุงลูกหนี้รายนี้</h3>
       {opd && <OpdAdvice id={adviceId} />}
+      <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
+        <legend className="sr-only">ชนิดคำขอ</legend>
+        {(["adjust", "diff"] as const).map((k) => (
+          <label key={k} className="flex h-7 items-center gap-2">
+            <input type="radio" name={`${adviceId}-kind`} checked={kind === k} onChange={() => {
+                setKind(k);
+                setAmount("");
+                setResult(undefined);
+              }} className={checkbox} />
+            {KIND_LABEL[k]}
+          </label>
+        ))}
+      </fieldset>
+      {diff && <DiffPreviewNote id={previewId} patientType={patientType} debtRef={debtRef} onFill={setAmount} onBlocked={setBlocked} />}
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex flex-col gap-1">
-          <span className="text-muted">จำนวนเงิน (บาท) เพิ่มหนี้ใส่บวก ลดหนี้ใส่ลบ</span>
-          <input required inputMode="decimal" pattern="-?\d+(\.\d{1,2})?" value={amount} onChange={(e) => setAmount(e.target.value)} className={`${FIELD} w-40 text-right tabular-nums`} />
+          <span className="text-muted">{diff ? "ยอดที่ปิด (บาท)" : "จำนวนเงิน (บาท) เพิ่มหนี้ใส่บวก ลดหนี้ใส่ลบ"}</span>
+          <input
+            required
+            inputMode="decimal"
+            pattern={diff ? String.raw`\d+(\.\d{1,2})?` : String.raw`-?\d+(\.\d{1,2})?`}
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            aria-describedby={diff ? previewId : undefined}
+            className={`${FIELD} w-40 text-right tabular-nums`}
+          />
         </label>
         <label className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="text-muted">เหตุผล</span>
           <input required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} className={`${FIELD} min-w-56`} />
         </label>
-        <button type="submit" disabled={pending} aria-describedby={opd ? adviceId : undefined} className={primary}>{pending ? "กำลังส่ง…" : "ส่งคำขอ"}</button>
+        <button type="submit" disabled={pending || (diff && blocked)} aria-describedby={opd ? adviceId : undefined} className={`${primary} disabled:cursor-not-allowed`}>{pending ? "กำลังส่ง…" : "ส่งคำขอ"}</button>
       </div>
       {result && <p role={result.ok ? "status" : "alert"} className={result.ok ? "text-success" : "text-danger"}>{result.text}</p>}
     </form>
@@ -426,6 +476,7 @@ export function AdjustRequests() {
               <th className={TH}>ลูกหนี้</th>
               <th className={TH}>บัญชี</th>
               <th className={`${TH} ${num}`}>คงเหลือ (บาท)</th>
+              <th className={TH}>ชนิด</th>
               <th className={`${TH} ${num}`}>ขอปรับ (บาท)</th>
               <th className={TH}>เหตุผล</th>
               <th className={TH}>ผู้ขอ</th>
@@ -445,6 +496,7 @@ export function AdjustRequests() {
               <td className={`${TD} whitespace-nowrap tabular-nums`}>{r.patient_type} {r.an ? `AN ${r.ref}` : r.vn ? `VN ${r.vn}` : r.ref}</td>
               <td className={`${TD} tabular-nums`}>{r.account_code ?? "–"}</td>
               <td className={`${TD} ${num}`}><Money value={r.balance == null ? null : Number(r.balance)} /></td>
+              <td className={`${TD} whitespace-nowrap`}>{KIND_LABEL[r.kind]}</td>
               <td className={`${TD} ${num}`}><Money value={Number(r.amount)} /></td>
               <td className={`${TD} min-w-48`}>{r.reason}{r.decision_note && <span className="block text-xs text-muted">หมายเหตุ: {r.decision_note}</span>}</td>
               <td className={`${TD} whitespace-nowrap`}>{r.requested_by}<span className="block text-xs text-muted tabular-nums">{thaiDateTime(r.requested_at)}</span></td>
