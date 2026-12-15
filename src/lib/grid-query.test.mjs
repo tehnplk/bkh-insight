@@ -14,6 +14,15 @@ test("filterRows / facetRows: in-memory filters, blank = '', except own column, 
   assert.deepEqual(facetRows(rows, get.s, "B", (v) => v.toUpperCase()).values, [{ value: "b", label: "B", count: 1 }]);
 });
 
+test("filterRows / facetRows: array cell matches any value, counts each row once per value, [] = blank", () => {
+  const rows = [{ k: ["a", "b", "a"] }, { k: ["b"] }, { k: [] }, { k: ["c"] }];
+  const get = { k: (r) => r.k };
+  assert.equal(filterRows(rows, { k: ["a"] }, get).length, 1);
+  assert.equal(filterRows(rows, { k: ["a", "c"] }, get).length, 2);
+  assert.equal(filterRows(rows, { k: [""] }, get).length, 1);
+  assert.deepEqual(facetRows(rows, get.k, "").values.map((v) => [v.value, v.count]), [["b", 2], ["", 1], ["a", 1], ["c", 1]]);
+});
+
 const p = (o) => new URLSearchParams(o);
 
 test("parseColumnFilters: allowlist, JSON shape, dedupe, empty arrays dropped", () => {

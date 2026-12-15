@@ -285,3 +285,27 @@ export function parseAgency(b: unknown, today: string): Parsed<AgencyInput> {
   if (o.status === "refused" && !note) return { ok: false, error: "ระบุเหตุผลที่หน่วยงานไม่จ่าย" };
   return { ok: true, value: { refs: refs.map((r) => ({ patient_type: r.patient_type, ref: r.ref })), status: o.status, status_date: date, note } };
 }
+
+/* ---------- มุมมองรายเดือน (หนี้ทุกรายการที่เกิดในเดือน รวมที่จ่ายครบแล้ว) ---------- */
+
+/** เดือน YYYY-MM -> ช่วง ref_date [from, to) ; ผิดรูปแบบ = null */
+export function monthBounds(month: string | null): { from: string; to: string } | null {
+  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
+  const y = +month.slice(0, 4), m = +month.slice(5, 7);
+  return { from: `${month}-01`, to: m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01` };
+}
+
+export type DebtKind = "arrears" | "agency" | "slip";
+/** ประเภทเดียวกับรายละเอียดหนี้ของหน้าทวงผู้ป่วย: สิทธิ 16/44 ก่อน แล้วค้างชำระ ที่เหลือคือใบลูกหนี้ */
+export const DEBT_KIND_LABEL: Record<DebtKind, string> = { arrears: "ค้างชำระ", agency: "เรียกเก็บหน่วยงาน", slip: "ใบลูกหนี้" };
+export const debtKind = (d: { agency: boolean; source: string }): DebtKind => (d.agency ? "agency" : d.source === "arrears" ? "arrears" : "slip");
+
+export type PayStatus = "paid" | "partial" | "unpaid" | "zero" | "negative";
+export const PAY_LABEL: Record<PayStatus, string> = { paid: "จ่ายครบ", partial: "จ่ายบางส่วน", unpaid: "ยังไม่จ่าย", zero: "ยอดเป็น 0", negative: "ติดลบ" };
+/** สถานะชำระจากคงเหลือและยอดที่รับ (สตางค์) ; คงเหลือ 0 ที่ไม่เคยรับ (ยกเลิก/ปรับลด) = ยอดเป็น 0 ไม่ใช่จ่ายครบ */
+export function payStatus(balance: Num, paid: Num): PayStatus {
+  const b = cents(balance), p = cents(paid);
+  if (b < 0) return "negative";
+  if (b > 0) return p > 0 ? "partial" : "unpaid";
+  return p > 0 ? "paid" : "zero";
+}

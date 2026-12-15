@@ -9,18 +9,21 @@ import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Segmented } from "@/app/(app)/quality/pending/segmented";
-import { AGENCY_LABEL, STAGE_LABEL, printUrl, type AgencyStatus, type Item, type Stage } from "@/app/api/fund/ar-dunning/dunning";
+import { AGENCY_LABEL, DEBT_KIND_LABEL, PAY_LABEL, STAGE_LABEL, printUrl, type AgencyStatus, type DebtKind, type Item, type PayStatus, type Stage } from "@/app/api/fund/ar-dunning/dunning";
+import type { MonthPage, MonthRow } from "@/app/api/fund/ar-dunning/month/route";
+import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
 import type { DunningPage, DunningRow } from "@/app/api/fund/ar-dunning/route";
 import type { AgencyPage, AgencyRow } from "@/app/api/fund/ar-dunning/agency/route";
 import type { HistoryPayload } from "@/app/api/fund/ar-dunning/letters/route";
 import type { IssueResult } from "@/app/api/fund/ar-dunning/issue/route";
 import { Money, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
-import { Flag, Status, dash, primary, send } from "../fwf-card/shared";
+import { Flag, MonthSelect, Status, dash, primary, send } from "../fwf-card/shared";
 import { DunningSettings } from "./settings";
 
 const TABS = [
   { value: "patients", label: "ทวงผู้ป่วย" },
   { value: "agency", label: "เรียกเก็บหน่วยงาน (16/44)" },
+  { value: "month", label: "รายเดือน" },
   { value: "settings", label: "ตั้งค่าหนังสือ" },
 ] as const;
 type Tab = (typeof TABS)[number]["value"];
@@ -89,6 +92,18 @@ const COLUMNS = col.columns([
   }),
   col.accessor("hn", { header: "HN", meta: { className: nowrap } }),
   col.accessor("name", { header: "ชื่อ-สกุล", cell: (c) => <PatientName name={c.getValue()} /> }),
+  col.accessor("rights", {
+    header: "สิทธิ",
+    enableSorting: false,
+    cell: (c) => (c.getValue().length ? c.getValue().map((x) => <span key={x.pttype} className="block">{`${x.pttype} ${x.name ?? ""}`.trim()}</span>) : dash),
+    meta: { filter: true },
+  }),
+  col.accessor("patient_types", {
+    header: "OP/IP",
+    enableSorting: false,
+    cell: (c) => <span className="flex gap-1">{c.getValue().map((t) => <Flag key={t} tone="muted">{t}</Flag>)}</span>,
+    meta: { filter: true },
+  }),
   col.accessor("stage", {
     header: "สถานะ",
     cell: (c) => {
@@ -395,16 +410,79 @@ function Agency() {
   );
 }
 
+/* ---------- รายเดือน ---------- */
+
+const PAY_TONE: Record<PayStatus, "warning" | "danger" | "info" | "muted"> = { paid: "info", partial: "warning", unpaid: "danger", zero: "muted", negative: "warning" };
+const mcol = gridColumnHelper<MonthRow>();
+const MCOLUMNS = mcol.columns([
+  mcol.accessor("ref_date", { header: "วันรับบริการ/จำหน่าย", cell: (c) => itemDate(c.row.original), meta: { className: nowrap } }),
+  mcol.accessor("hn", { header: "HN", cell: (c) => c.getValue() ?? dash, meta: { className: nowrap } }),
+  mcol.accessor("name", { header: "ชื่อ-สกุล", cell: (c) => <PatientName name={c.getValue()} /> }),
+  mcol.display({ id: "vn_an", header: "VN/AN", cell: (c) => c.row.original.vn ?? c.row.original.an ?? dash, meta: { className: nowrap } }),
+  mcol.accessor("patient_type", { header: "OP/IP", meta: { className: nowrap, filter: true } }),
+  mcol.accessor("pttype", { header: "สิทธิ", cell: (c) => `${c.getValue() ?? "–"} ${c.row.original.pttype_name ?? ""}`, meta: { filter: true } }),
+  mcol.accessor("kind", { header: "ประเภท", cell: (c) => DEBT_KIND_LABEL[c.getValue()], meta: { className: "whitespace-nowrap", filter: { format: (v: string) => DEBT_KIND_LABEL[v as DebtKind] ?? v } } }),
+  mcol.accessor("debt", { header: "ยอดหนี้ (บาท)", cell: (c) => <Money value={c.getValue()} />, meta: { className: num } }),
+  mcol.accessor("paid", { header: "ชำระแล้ว (บาท)", cell: (c) => <Money value={c.getValue()} />, meta: { className: num } }),
+  mcol.accessor("balance", { header: "คงเหลือ (บาท)", cell: (c) => <Money value={c.getValue()} />, meta: { className: num } }),
+  mcol.accessor("status", {
+    header: "สถานะ",
+    cell: (c) => <Flag tone={PAY_TONE[c.getValue()]}>{PAY_LABEL[c.getValue()]}</Flag>,
+    meta: { className: "whitespace-nowrap", filter: { format: (v: string) => PAY_LABEL[v as PayStatus] ?? v } },
+  }),
+  mcol.accessor("paid_on", {
+    header: "ชำระล่าสุด",
+    cell: (c) => (c.getValue() ? <span className={nowrap}>{formatThaiDate(c.getValue()!)}{c.row.original.rcpno && <span className="block text-grid-sub text-subtle">{c.row.original.rcpno}</span>}</span> : dash),
+  }),
+  mcol.accessor("letter_on", {
+    header: "หนังสือทวงล่าสุด",
+    cell: (c) => (c.getValue() ? <span className={nowrap}>ครั้งที่ {c.row.original.letter_round} · {formatThaiDate(c.getValue()!)}</span> : dash),
+  }),
+]);
+
+/** เดือนก่อนหน้า (เดือนล่าสุดที่จบแล้ว) ไม่ก่อนเดือนเริ่มสมุด */
+function prevMonth(today: string) {
+  const y = +today.slice(0, 4), m = +today.slice(5, 7);
+  const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+  return prev < LEDGER_START.slice(0, 7) ? LEDGER_START.slice(0, 7) : prev;
+}
+
+function Monthly() {
+  const { month, set } = useUrlParams(["month"]);
+  const today = todayIso();
+  const m = /^\d{4}-\d{2}$/.test(month) && month >= LEDGER_START.slice(0, 7) && month <= today.slice(0, 7) ? month : prevMonth(today);
+  return (
+    <DataGrid<MonthRow, MonthPage>
+      endpoint="/api/fund/ar-dunning/month"
+      params={{ month: m }}
+      columns={MCOLUMNS}
+      getRowId={(r) => r.key}
+      toolbar={<MonthSelect label="เดือนที่เกิดหนี้" value={m} from={LEDGER_START} onChange={(v) => set({ month: v })} />}
+      renderSummary={({ summary: s }) => (
+        <p className="text-sm text-muted tabular-nums">
+          {formatCount(s.count)} รายการ · ยอดหนี้ <span className="font-semibold text-foreground">{formatBaht(s.debt)}</span> · ชำระแล้ว{" "}
+          <span className="font-semibold text-foreground">{formatBaht(s.paid)}</span> · คงเหลือ <span className="font-semibold text-foreground">{formatBaht(s.balance)}</span> บาท
+        </p>
+      )}
+      exportPlacement="summary"
+      liveSearch
+      hideable
+    />
+  );
+}
+
 /* ---------- หน้า ---------- */
 
 export function ArDunning() {
-  const { tab, set } = useUrlParams(["tab"]);
+  const { tab, set } = useUrlParams(["tab", "cf", "sort", "dir", "q"]);
   const current: Tab = TABS.some((t) => t.value === tab) ? (tab as Tab) : "patients";
   return (
     <div className="flex flex-col gap-4">
-      <Segmented label="มุมมอง" options={TABS} value={current} onChange={(v) => set({ tab: v === "patients" ? null : v })} />
+      {/* ตัวกรอง/เรียง/ค้นหาของแต่ละแท็บใช้คอลัมน์คนละชุด เปลี่ยนแท็บจึงล้าง ไม่งั้น API ตอบ 400 */}
+      <Segmented label="มุมมอง" options={TABS} value={current} onChange={(v) => set({ tab: v === "patients" ? null : v, cf: null, sort: null, dir: null, q: null })} />
       {current === "patients" && <Patients />}
       {current === "agency" && <Agency />}
+      {current === "month" && <Monthly />}
       {current === "settings" && <DunningSettings />}
     </div>
   );
