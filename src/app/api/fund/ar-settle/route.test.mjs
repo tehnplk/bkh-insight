@@ -33,7 +33,7 @@ registerHooks({
     return { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(new URL(url), "utf8"), { compilerOptions }).outputText };
   },
 });
-const { POST } = await import("./route.ts");
+const { POST, GET: STM_LIST } = await import("./route.ts");
 const { GET: PREVIEW } = await import("./preview/route.ts");
 const { GET: REP_LIST } = await import("./rep/route.ts");
 const { CASE_NOT_MIGRATED } = await import("./sql.ts");
@@ -81,7 +81,7 @@ beforeEach(() => {
           receipts: new Set(got.map((r) => `${r.receipt_no}|${r.receipt_date}`)).size, cancelled_n: match(rep, sch, true).length, moved: db.moved,
         };
       };
-      if (sql.includes("LEFT JOIN LATERAL")) return [{ rep_no: "690100077", scheme: "LGO", net_total: db.rep_total, paid_rows: 1, settled_rows: db.repDone ? 1 : 0, ...agg("690100077", "LGO", params[2]) }];
+      if (sql.includes("LEFT JOIN LATERAL")) return [{ rep_no: "690100077", scheme: "LGO", net_total: db.rep_total, paid_rows: 1, settled_rows: db.repDone ? 1 : 0, ...agg("690100077", "LGO", params[3]) }];
       return [agg(params[0], params[1], params[2])];
     }
     if (sql.includes("count(DISTINCT (r.rep_no, r.scheme))")) return [{ total: 1 }];
@@ -275,6 +275,25 @@ test("REP อปท. +1,000 และ −50 ที่รอใบเสร็จ
   assert.deepEqual(states.map(([a]) => a), ["pending", "cancelled", "pending", "mismatch"]);
   assert.deepEqual(states.map(([, b]) => b), ["pending", "cancelled", "pending", "mismatch"]);
   assert.match(states[1][2], /^เงินโอนของ REP นี้มี 1 รายการที่เลือกไม่นำมาลงบัญชี .*นำรายการกลับมา.*ตรวจกับการเงินก่อน$/);
+});
+
+test("ค้นรายการไฟล์ STM และ REP ด้วยเลข REP/TRAN_ID/VN/AN ตรงตัว: คำค้นตรงตัวเป็น bind parameter แยกจาก LIKE pattern ทั้งรายการและจำนวน", async () => {
+  const sent = (re) => globalThis.log.filter(([sql]) => re.test(sql)).map(([, p]) => p);
+  const fake = globalThis.fakeTx;
+  globalThis.fakeTx = async (sql, params) => (sql.startsWith("SELECT count(*)::int AS total FROM stm_file") ? (globalThis.log.push([sql, params]), [{ total: 0 }]) : fake(sql, params));
+  globalThis.log = [];
+  await STM_LIST({ nextUrl: new URL("http://x/?q=%20690700048%20") });
+  for (const p of sent(/FROM stm_file f/)) assert.deepEqual(p.slice(0, 2), ["%690700048%", "690700048"]);
+  assert.ok(sent(/f\.id = ANY\(ARRAY\(SELECT x\.stm_file_id FROM stm_row x WHERE x\.rep_no = \$2::text OR x\.tran_id = \$2::text OR x\.seq_no = \$2::text OR x\.an = \$2::text\)/).length >= 2);
+  globalThis.log = [];
+  await STM_LIST({ nextUrl: new URL("http://x/") });
+  for (const p of sent(/FROM stm_file f/)) assert.deepEqual(p.slice(0, 2), [null, null]);
+  globalThis.log = [];
+  await REP_LIST({ nextUrl: new URL("http://x/?q=690400048") });
+  const [list, count] = [sent(/LEFT JOIN LATERAL/), sent(/^SELECT count\(DISTINCT \(r/)];
+  assert.deepEqual(list[0].slice(1, 3), ["%690400048%", "690400048"]);
+  assert.deepEqual(count[0].slice(1), ["%690400048%", "690400048"]);
+  assert.ok(sent(/r\.rep_no = ANY\(ARRAY\(SELECT x\.rep_no FROM rep_row x\s+WHERE x\.scheme = ANY\(\$1::text\[\]\) AND \(x\.rep_no LIKE \$2 OR x\.tran_id = \$3::text OR x\.seq_no = \$3::text OR x\.an = \$3::text\)/).length === 2);
 });
 
 test("UC ผู้ป่วยใน: แถวที่เหลือตรงยอด STM พอดี แต่มีแถวของงวดเดียวกันที่ไม่ลงบัญชี = ตัดไม่ได้ทุกใบ แม้อยู่คนละชุดโอน", async () => {

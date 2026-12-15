@@ -8,12 +8,14 @@ import { REP_PAY, REP_SCHEMES, notMigrated, transferAggSql } from "../sql";
 
 // รายการเลขที่ REP ที่ใช้ตัดหนี้รายตัวได้ (scheme ที่ไม่มี STM เช่น LGO) สัญญา DataGrid ; หนึ่งแถวต่อ (rep_no, scheme)
 // settled_rows = บรรทัดที่ลง ar_ledger แล้ว (rep_tran_id) ; settled_amount = รับชำระที่ตัดแล้วของบรรทัดใน REP นี้ ; $1 = scheme, $2 = คำค้น (null หรือ LIKE pattern)
-// $3 = บัญชีที่ตัดได้ ; transfer_status จาก repGate (เงินโอน SMT ของ REP) หรือ done เมื่อตัดครบทุกบรรทัดที่จ่าย (ยกเว้น moved)
-// shortcut: $3 รวมบัญชีของทุก scheme (ตอนนี้มีแค่ LGO) ถ้าเพิ่ม scheme ให้ตรวจบัญชีต่อ scheme
+// $3 = คำค้นตรงตัว: REP ที่มีบรรทัด TRAN_ID/VN/AN นั้น ; $4 = บัญชีที่ตัดได้ ; transfer_status จาก repGate (เงินโอน SMT ของ REP) หรือ done เมื่อตัดครบทุกบรรทัดที่จ่าย (ยกเว้น moved)
+// shortcut: $4 รวมบัญชีของทุก scheme (ตอนนี้มีแค่ LGO) ถ้าเพิ่ม scheme ให้ตรวจบัญชีต่อ scheme
 
 const SORTABLE = ["rep_no", "patient_type", "printed_on", "row_count", "net_total", "settled_rows", "settled_amount"] as const;
 const PAY = REP_PAY;
-const WHERE = "WHERE r.scheme = ANY($1::text[]) AND ($2::text IS NULL OR r.rep_no LIKE $2)";
+// ค้นใน ARRAY(...) ครั้งเดียวแล้วอ่านแถวของ REP ที่เจอผ่าน index rep_no (IN (SELECT) ทำให้ planner ประเมินแถวเกินจนเปิด JIT ช้าขึ้น ~2 วินาที)
+const WHERE = `WHERE r.scheme = ANY($1::text[]) AND ($2::text IS NULL OR r.rep_no = ANY(ARRAY(SELECT x.rep_no FROM rep_row x
+  WHERE x.scheme = ANY($1::text[]) AND (x.rep_no LIKE $2 OR x.tran_id = $3::text OR x.seq_no = $3::text OR x.an = $3::text))))`;
 const LIST_SQL = `SELECT r.rep_no AS id, r.rep_no, r.scheme, max(f.rep_type) AS rep_type, max(r.patient_type) AS patient_type, max(f.printed_at)::date::text AS printed_on,
   count(*)::int AS row_count, SUM(${PAY}) AS net_total, count(*) FILTER (WHERE ${PAY} <> 0)::int AS paid_rows,
   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ar_ledger l WHERE l.rep_tran_id = r.tran_id))::int AS settled_rows,
@@ -33,10 +35,10 @@ export async function GET(request: NextRequest) {
   const parsed = parseGridQuery(request.nextUrl.searchParams, SORTABLE);
   if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
   const { page, pageSize, sort, dir, q, format } = parsed.query;
-  const args = [REP_SCHEMES, q ? `%${escapeLike(q)}%` : null, ACCOUNTS];
+  const args = [REP_SCHEMES, q ? `%${escapeLike(q)}%` : null, q || null, ACCOUNTS];
   // sort มาจาก allowlist (ชื่อคอลัมน์ผลลัพธ์) ค่าเริ่มต้น REP ล่าสุดก่อน
   const select = `SELECT g.*, tr.* FROM (${LIST_SQL} ${WHERE} GROUP BY r.rep_no, r.scheme) g
-LEFT JOIN LATERAL (${transferAggSql("g.rep_no", "g.scheme", "$3::text[]")}) tr ON true
+LEFT JOIN LATERAL (${transferAggSql("g.rep_no", "g.scheme", "$4::text[]")}) tr ON true
 ORDER BY ${sort ?? "rep_no"} ${dir === "desc" || !sort ? "DESC" : "ASC"} NULLS LAST, rep_no DESC`;
   const withStatus = (rows: DbRow[]): SettleRepRow[] =>
     rows.map(({ n, pending_n, other_n, total, receipt_no, receipt_date, receipts, cancelled_n, moved, ...r }) => {
@@ -66,8 +68,8 @@ ORDER BY ${sort ?? "rep_no"} ${dir === "desc" || !sort ? "DESC" : "ASC"} NULLS L
     }
     const [rows, [{ total }]] = await Promise.all([
       insightQuery<DbRow>(`${select}
-LIMIT $4 OFFSET $5`, [...args, pageSize, (page - 1) * pageSize]),
-      insightQuery<{ total: number }>(`SELECT count(DISTINCT (r.rep_no, r.scheme))::int AS total FROM rep_row r ${WHERE}`, args.slice(0, 2)),
+LIMIT $5 OFFSET $6`, [...args, pageSize, (page - 1) * pageSize]),
+      insightQuery<{ total: number }>(`SELECT count(DISTINCT (r.rep_no, r.scheme))::int AS total FROM rep_row r ${WHERE}`, args.slice(0, 3)),
     ]);
     const body: GridPage<SettleRepRow> = { rows: withStatus(rows), total };
     return Response.json(body);
