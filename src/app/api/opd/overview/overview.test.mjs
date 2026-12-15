@@ -44,7 +44,10 @@ test("stage definitions in the SQL: screen/doctor sum HOSxP service_time_second 
     assert.ok(MONTH_SQL.includes(`SUM(IF(t.ovst_service_time_type_code = '${code}' AND t.service_end_datetime IS NOT NULL, t.service_time_second, NULL)) AS ${col}`), col);
   // ห้ามกลับไปใช้ end − begin ของแถว (แถวที่เปิดหน้าค้างไว้ยาวเกินจริง)
   assert.ok(!MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, t.service_begin_datetime"));
-  assert.ok(MONTH_SQL.includes("MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1"));
+  assert.ok(MONTH_SQL.includes("MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end0"));
+  // ER ไม่มี OPD-SCREEN: ใช้เริ่ม OPD-ER แล้ว triage แทนเฉพาะจุดเริ่ม/จบคัดกรอง ไม่ใช่เวลาคัดกรอง
+  assert.ok(MONTH_SQL.includes("COALESCE(s.scr_beg0, s.er_beg, er.triage_datetime) AS scr_beg, COALESCE(s.scr_end0, s.er_beg, er.triage_datetime) AS scr_end1, s.scr_sec,"));
+  assert.ok(!/OPD-ER'[^)]*service_time_second/.test(MONTH_SQL));
   assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd"));
   // vsttime แทนเวลาลงทะเบียนได้เฉพาะจุดเริ่มของเวลารวม (new_visit) รอคัดกรองใช้ reg_end ตรงๆ
   assert.equal(MONTH_SQL.split("vsttime").length, 2);

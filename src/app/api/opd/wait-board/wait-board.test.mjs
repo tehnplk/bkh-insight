@@ -99,23 +99,15 @@ test("นิยามเวลาใน SQL ตรงกับ /opd/overview แ
     "TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd",
     wdr,
     "IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish",
-    ...[["NEW-VISIT', t.service_end", "reg_end"], ["SCREEN', t.service_begin", "scr_beg"], ["SCREEN', t.service_end", "scr_end1"], ["DOCTOR', t.service_begin", "doc_beg"], ["DOCTOR', t.service_end", "doc_end1"]]
+    ...[["NEW-VISIT', t.service_end", "reg_end"], ["SCREEN', t.service_begin", "scr_beg0"], ["SCREEN', t.service_end", "scr_end0"], ["ER', t.service_begin", "er_beg"], ["DOCTOR', t.service_begin", "doc_beg"], ["DOCTOR', t.service_end", "doc_end1"]]
       .map(([x, as]) => `MIN(IF(t.ovst_service_time_type_code = 'OPD-${x}_datetime, NULL)) AS ${as}`),
-    "BETWEEN 0 AND 28800",
-  ]) {
-    // ชื่อดิบ scr_*0 ของ DAY_SQL: ต่างแค่ชื่อ เพราะเติมเวลาของ ER ก่อนใช้ (test ถัดไป)
-    assert.ok(DAY_SQL.includes(part.replace("AS scr_beg", "AS scr_beg0").replace("AS scr_end1", "AS scr_end0")), `DAY_SQL: ${part}`);
-    assert.ok(MONTH_SQL.includes(part), `MONTH_SQL: ${part}`);
-  }
-});
-
-test("ER: ใช้ OPD-SCREEN ก่อน แล้วเวลาเริ่ม OPD-ER แล้ว triage ทั้งเริ่มและจบคัดกรอง", () => {
-  for (const part of [
-    "MIN(IF(t.ovst_service_time_type_code = 'OPD-ER', t.service_begin_datetime, NULL)) AS er_beg",
+    // ER: OPD-SCREEN ก่อน แล้วเริ่ม OPD-ER แล้ว triage ทั้งเริ่มและจบคัดกรอง
     "COALESCE(s.scr_beg0, s.er_beg, er.triage_datetime) AS scr_beg,",
     "COALESCE(s.scr_end0, s.er_beg, er.triage_datetime) AS scr_end1,",
     "LEFT JOIN er_regist er ON er.vn = o.vn",
+    "BETWEEN 0 AND 28800",
   ]) {
-    assert.ok(DAY_SQL.includes(part), part);
+    assert.ok(DAY_SQL.includes(part), `DAY_SQL: ${part}`);
+    assert.ok(MONTH_SQL.includes(part), `MONTH_SQL: ${part}`);
   }
 });

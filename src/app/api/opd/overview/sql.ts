@@ -2,7 +2,8 @@
 // has_lab = มีใบสั่งแล็บ (lab_head) ; has_rx = มีบันทึกจ่ายยาของห้องยา (rx_dispenser_detail type 1/4) ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกจึงเป็น 0
 // แต่ละ derived table กรอง ovst ตามช่วงวันเอง (params = [start, end] × 5) ห้ามตัดเหลือคู่เดียว: ตัด JOIN ovst ใน derived แล้ว full scan เกิน 120 วินาที
 // ราว 6–8 วินาทีต่อเดือน (~16–19k visit) ; แต่ละขั้นตอนนับเฉพาะค่า 0–480 นาที (ตัดค่าสุดโต่ง)
-// นิยาม WAIT_SCREEN, WAIT_DOCTOR, WAIT_DRUG และ rx_finish ใช้ร่วมกับ ../wait-board/sql.ts (ส่งจังหวัด) แก้ต้องแก้ทั้งสองที่
+// นิยาม WAIT_SCREEN, WAIT_DOCTOR, WAIT_DRUG และ rx_finish ใช้ร่วมกับ ../wait-board/sql.ts (ส่งจังหวัด) แก้ต้องแก้ทั้งสองที่ (ต่างกันแค่ส่งยาถึงบ้านของ wait-board)
+// ER ไม่บันทึก OPD-SCREEN จึงใช้เวลาเริ่ม OPD-ER (มีตั้งแต่ 9 ธ.ค. 2569 ก่อนนั้นใช้ er_regist.triage_datetime) เป็นทั้งเริ่มและจบคัดกรองของรอคัดกรอง/รอพบแพทย์ (OPD-ER มักจบหลังแพทย์เริ่มตรวจ) ; เวลาคัดกรอง (scr_sec) ไม่ใช้ OPD-ER เพราะครอบช่วงพบแพทย์
 // rx_finish (เวลาจบ ตามนิยามของผู้ใช้ 14 ธ.ค. 2569): มียา (ovstost 99 + รายการยา icode 1…) = บันทึกห้องยาครั้งสุดท้ายทุก type ไม่มีบันทึก = NULL วัดไม่ได้ ; ไม่มียา = จบพบแพทย์รอบแรก
 // WAIT_DRUG = จบพบแพทย์รอบสุดท้ายที่ไม่เกิน rx_finish→rx_finish (rx_finish ผู้ไม่มียา = จบรอบแรก จึงเป็น 0 นาที นับรวมในค่าเฉลี่ยโดยตั้งใจ ; ไม่มีรอบใดจบก่อน rx_finish = วัดไม่ได้) ; TOTAL = ลงทะเบียนเสร็จ→rx_finish (ไม่มี OPD-NEW-VISIT ใช้ vstdate+vsttime เฉพาะ TOTAL ห้ามใช้กับ WAIT_SCREEN)
 // opitemrece เป็น MyISAM: อ่านด้วย EXISTS ตาม ix_vn เฉพาะ ovstost 99 เท่านั้น
@@ -27,16 +28,18 @@ FROM (
     SELECT o.vn, o.vstdate, o.main_dep,
       IF(EXISTS (SELECT 1 FROM oapp a WHERE a.visit_vn = o.vn AND a.oapp_status_id <> 4), 1, 0) AS appt,
       IF(l.lab_beg IS NOT NULL, 1, 0) AS has_lab, IF(r.rx1 IS NOT NULL OR r.rx4 IS NOT NULL, 1, 0) AS has_rx,
-      s.reg_end, s.scr_beg, s.scr_end1, s.scr_sec, s.doc_beg, s.doc_sec,
+      s.reg_end, COALESCE(s.scr_beg0, s.er_beg, er.triage_datetime) AS scr_beg, COALESCE(s.scr_end0, s.er_beg, er.triage_datetime) AS scr_end1, s.scr_sec, s.doc_beg, s.doc_sec,
       l.lab_beg, l.lab_end, xr.xr_beg, xr.xr_end, r.rx1, r.rx4,
       COALESCE(s.reg_end, TIMESTAMP(o.vstdate, o.vsttime)) AS new_visit,
       IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish
     FROM ovst o
+    LEFT JOIN er_regist er ON er.vn = o.vn
     LEFT JOIN (
       SELECT t.vn,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-NEW-VISIT', t.service_end_datetime, NULL)) AS reg_end,
-        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg,
-        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end1,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_begin_datetime, NULL)) AS scr_beg0,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-SCREEN', t.service_end_datetime, NULL)) AS scr_end0,
+        MIN(IF(t.ovst_service_time_type_code = 'OPD-ER', t.service_begin_datetime, NULL)) AS er_beg,
         SUM(IF(t.ovst_service_time_type_code = 'OPD-SCREEN' AND t.service_end_datetime IS NOT NULL, t.service_time_second, NULL)) AS scr_sec,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_begin_datetime, NULL)) AS doc_beg,
         MIN(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_end_datetime, NULL)) AS doc_end1,
