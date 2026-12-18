@@ -869,8 +869,61 @@ function UsedAccount({ f, accounts }: { f: FundMapRow; accounts: AccountOption[]
   return inherits(f) ? <span className="text-muted">ใช้ตามบัญชีของกองทุน</span> : <span className="text-warning">ยังไม่จับคู่</span>;
 }
 
+/** ฟอร์มจับคู่บัญชีของแถว mapping หนึ่งแถว ; แถว OP/IP ที่ยังไม่มีในฐาน API สร้างจากแถว ALL ตอนบันทึก */
+function MapEditor({ f, accounts, onCancel, onSaved }: { f: FundMapRow; accounts: AccountOption[]; onCancel: () => void; onSaved: () => void }) {
+  const all = f.side === "ALL";
+  const [code, setCode] = useState(f.account_code ?? (all ? f.fund_key.split("|")[1] || null : null) ?? "");
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string>();
+  const save = (account_code: string | null, ignore: boolean) => {
+    setError(undefined);
+    startTransition(async () => {
+      const r = await send("/api/fund/ar-transfer/fund-map", { method: "POST", body: JSON.stringify({ fund_key: f.fund_key, side: f.side, account_code, ignore }) });
+      if (!r.ok) return setError(r.error);
+      onSaved();
+    });
+  };
+  const bad = code !== "" && !ACCOUNT_RE.test(code.trim());
+  const pickerId = `fund-${f.side}-${f.fund_key.replace(/[^0-9A-Za-z]/g, "-")}`;
+  return (
+    <>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!bad && code.trim()) save(code.trim(), false);
+        }}
+        className="flex flex-wrap items-center gap-2"
+      >
+        <AccountPicker id={pickerId} accounts={accounts} value={code} invalid={bad} onChange={setCode} />
+        <button type="submit" disabled={pending || bad || !code.trim()} className={primary}>บันทึก</button>
+        <button type="button" disabled={pending} onClick={() => save(null, true)} className={btn}>{all ? "ไม่ใช้กองทุนนี้" : `ไม่ใช้ฝั่ง ${f.side}`}</button>
+        {!all && !inherits(f) && <button type="button" disabled={pending} onClick={() => save(null, false)} className={btn}>ใช้ตามบัญชีของกองทุน</button>}
+        <button type="button" disabled={pending} onClick={onCancel} className={btn}>ยกเลิก</button>
+      </form>
+      {error && <p role="alert" className="mt-1 text-danger">{error}</p>}
+    </>
+  );
+}
+
+/** ปุ่มจับคู่ฝั่ง OP/IP ที่มีรายการใน SMT แต่ยังไม่มีแถว mapping (นำเข้าสร้างแถวฝั่งเฉพาะกองทุนที่มีทั้ง OP และ IP) */
+function SideMap({ f, accounts, onSaved }: { f: FundMapRow; accounts: AccountOption[]; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  if (!editing)
+    return (
+      <button type="button" onClick={() => setEditing(true)} className={btn} aria-label={`จับคู่บัญชีของ ${f.fund_name || f.fund_key} ฝั่ง ${f.side}`}>
+        จับคู่ {f.side}
+      </button>
+    );
+  return (
+    <div className="flex w-full flex-col gap-1.5">
+      <span className="text-sm font-medium">บัญชีที่ใช้ {SIDE_LABEL[f.side as "OP" | "IP"]}</span>
+      <MapEditor f={f} accounts={accounts} onCancel={() => setEditing(false)} onSaved={onSaved} />
+    </div>
+  );
+}
+
 /** รายการโอนจริงจาก SMT ของกองทุนในปีงบ (โหลดตอนเปิด modal) ; group = แถว ALL + แถว OP/IP ของกองทุน */
-function FundDetailBody({ group, fy, accounts }: { group: FundMapRow[]; fy: number; accounts: AccountOption[] }) {
+function FundDetailBody({ group, fy, accounts, admin, onSaved }: { group: FundMapRow[]; fy: number; accounts: AccountOption[]; admin: boolean; onSaved: () => void }) {
   const f = group[0];
   const r = useJson<FundDetailResult>(`/api/fund/ar-transfer/fund-detail?${new URLSearchParams({ fy: String(fy), fund_key: f.fund_key })}`);
   if (r.error) return <Notice title={r.error} action={<button type="button" className={btn} onClick={r.retry}>ลองอีกครั้ง</button>} />;
@@ -878,6 +931,8 @@ function FundDetailBody({ group, fy, accounts }: { group: FundMapRow[]; fy: numb
   const d = r.data;
   const prior = d.lines.some((l) => l.prior_year && l.paid);
   const split = d.sides.length > 0;
+  // ฝั่งที่มีรายการแต่ยังไม่มีแถว mapping = ใช้ตามแถว ALL (findMapping)
+  const unsplit = d.sides.flatMap((s) => (s.side && !group.some((g) => g.side === s.side) ? [{ ...f, side: s.side, account_code: null, ignore: false }] : []));
   return (
     <div className="flex flex-col gap-5">
       <Facts>
@@ -899,12 +954,17 @@ function FundDetailBody({ group, fy, accounts }: { group: FundMapRow[]; fy: numb
           </Fact>
         )}
         <Fact label="บัญชีที่ SMT ระบุ"><Account code={f.fund_key.split("|")[1] || null} name={f.smt_account_name} /></Fact>
-        {group.map((g) => (
+        {[...group, ...unsplit].map((g) => (
           <Fact key={g.side} label={g.side === "ALL" ? "บัญชีที่ใช้ (เครดิต)" : `บัญชีที่ใช้ ${g.side}`}>
             <UsedAccount f={g} accounts={accounts} />
           </Fact>
         ))}
       </Facts>
+      {admin && unsplit.length > 0 && (
+        <div className="flex flex-wrap items-start gap-2">
+          {unsplit.map((g) => <SideMap key={g.side} f={g} accounts={accounts} onSaved={onSaved} />)}
+        </div>
+      )}
       {prior && <p className="text-sm text-muted">รายการที่มีป้าย “ปีก่อน” ลงบัญชี {PRIOR_YEAR_ACCOUNT.code} เมื่อนำเข้า ไม่ใช่บัญชีที่จับคู่</p>}
       {d.lines.length === 0 ? (
         <Notice title={`ไม่มีรายการโอนของกองทุนนี้ในปีงบ ${d.fy}`} />
@@ -967,20 +1027,6 @@ function FundRow({ f, group, fy, accounts, admin, onSaved }: { f: FundMapRow; gr
   const name = f.fund_name || f.fund_key;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [code, setCode] = useState(f.account_code ?? (all ? smtCode : null) ?? "");
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string>();
-  const save = (account_code: string | null, ignore: boolean) => {
-    setError(undefined);
-    startTransition(async () => {
-      const r = await send("/api/fund/ar-transfer/fund-map", { method: "POST", body: JSON.stringify({ fund_key: f.fund_key, side: f.side, account_code, ignore }) });
-      if (!r.ok) return setError(r.error);
-      setEditing(false);
-      onSaved();
-    });
-  };
-  const bad = code !== "" && !ACCOUNT_RE.test(code.trim());
-  const pickerId = `fund-${f.side}-${f.fund_key.replace(/[^0-9A-Za-z]/g, "-")}`;
   const target = all ? name : `${name} ${f.side}`;
   return (
     <tr className={`align-top ${all ? "border-t border-line" : "border-t border-dashed border-line"}`}>
@@ -999,7 +1045,7 @@ function FundRow({ f, group, fy, accounts, admin, onSaved }: { f: FundMapRow; gr
               title={<>{f.fund_name || "กองทุน"} <span className="font-normal text-muted tabular-nums">{f.fund_key} · ปีงบ {fy}</span></>}
             >
               <div className="flex flex-col gap-5">
-                <FundDetailBody group={group} fy={fy} accounts={accounts} />
+                <FundDetailBody group={group} fy={fy} accounts={accounts} admin={admin} onSaved={onSaved} />
                 {admin && (
                   <div className="flex justify-end border-t border-line pt-4">
                     <button
@@ -1024,23 +1070,18 @@ function FundRow({ f, group, fy, accounts, admin, onSaved }: { f: FundMapRow; gr
       <td className={TD}>{all ? <Account code={smtCode} name={f.smt_account_name} /> : null}</td>
       <td className={TD}>
         {editing ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!bad && code.trim()) save(code.trim(), false);
+          <MapEditor
+            f={f}
+            accounts={accounts}
+            onCancel={() => setEditing(false)}
+            onSaved={() => {
+              setEditing(false);
+              onSaved();
             }}
-            className="flex flex-wrap items-center gap-2"
-          >
-            <AccountPicker id={pickerId} accounts={accounts} value={code} invalid={bad} onChange={setCode} />
-            <button type="submit" disabled={pending || bad || !code.trim()} className={primary}>บันทึก</button>
-            <button type="button" disabled={pending} onClick={() => save(null, true)} className={btn}>{all ? "ไม่ใช้กองทุนนี้" : `ไม่ใช้ฝั่ง ${f.side}`}</button>
-            {!all && !inherits(f) && <button type="button" disabled={pending} onClick={() => save(null, false)} className={btn}>ใช้ตามบัญชีของกองทุน</button>}
-            <button type="button" disabled={pending} onClick={() => setEditing(false)} className={btn}>ยกเลิก</button>
-          </form>
+          />
         ) : (
           <UsedAccount f={f} accounts={accounts} />
         )}
-        {error && <p role="alert" className="mt-1 text-danger">{error}</p>}
       </td>
       {admin && (
         <td className={`${TD} text-right`}>
