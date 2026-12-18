@@ -1008,6 +1008,12 @@ test("receiptParts: 6810 หัก deduction จาก IP, AE+HC รวมเป
   assert.equal(receiptReason(bad, (n) => n.toFixed(2)), "ค่ารักษา DRG: ยอดโอน 5002534.38 บาท ไม่ตรงยอด STM 6121061.38 บาท");
 });
 
+test("receiptParts: 6910_IP_02 เงินกำไรสะสม 218201 (mophId ว่าง) ใช้เป็น IP ยอดตรง = พร้อมตัด ไม่ตรง = mismatch", () => {
+  const row = (amount) => tr("0349", "218201", amount, { moph_id: "" });
+  assert.deepEqual(shape(parts({ IP: 12977.04 }, [row("12977.04")])), [[id("0349"), "IP", 12977.04, "ready"]]);
+  assert.equal(parts({ IP: 12977.04 }, [row("12977.03")])[0].status, "mismatch");
+});
+
 test("receiptParts: 6811 HC_DRUG 759 แยกชุด, 6901 สามชุด, 6908 ชุด 3384Y ใช้กองทุนตรงตัว", () => {
   assert.deepEqual(shape(parts({ IP: 1000, AE: 5000, HC_DRUG: 759 }, [tr("A", "010201", 900), tr("A", "010406", 5000, either), tr("B", "010406", "759.00", either)], 100)),
     [[id("A"), "IP+AE", 5900, "ready"], [id("B"), "HC_DRUG", 759, "ready"]]);

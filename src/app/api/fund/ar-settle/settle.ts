@@ -597,7 +597,8 @@ export type ReceiptPart = {
   bad?: { key: string; transfer: number; stm: number };
 };
 
-const FUND_KEY: Record<string, string> = { "010201": "IP", "010401": "AE", "010402": "DMIS", "010403": "INST", "010404": "HC_DRUG" };
+// 218201 กำไรสะสม (ตามมติบอร์ด): สปสช. ใช้เงินกำไรสะสมจ่ายค่ารักษา IP ; ยอดต้องตรง IP ของ STM ระดับสตางค์ ไม่ตรง = mismatch ไม่ตัด
+const FUND_KEY: Record<string, string> = { "010201": "IP", "218201": "IP", "010401": "AE", "010402": "DMIS", "010403": "INST", "010404": "HC_DRUG" };
 /** กองทุน 010406 ใช้ร่วมกันหลายกองทุนของ STM แยกด้วย mophId ; .222 เป็น AE, HC_DRUG หรือทั้งสองรวมกัน ต้องหาจากยอด */
 const SHARED_FUND = "010406";
 const EITHER_KEYS = ["AE", "HC_DRUG"];
