@@ -19,6 +19,13 @@ export type OverviewRow = {
   semi_n: number;
   hf_semi_n: number;
   hf_other_n: number;
+  /** จำหน่ายของ Semi ICU (semi_*) และ High flow ทั้งหมด (hf_* = ใน + นอก Semi ICU) : เสียชีวิต / ส่งต่อ / กลับบ้าน (อื่นๆ = รวม − สามค่านี้) */
+  semi_dead: number;
+  semi_refer: number;
+  semi_home: number;
+  hf_dead: number;
+  hf_refer: number;
+  hf_home: number;
 };
 
 /** response ของ GET /api/ipd/overview?fy=<ปีงบ พ.ศ.> หรือ ?start=&end= (ช่วงวันที่จำหน่าย ISO) */
@@ -56,6 +63,12 @@ export type Stat = {
   semi: number;
   hfSemi: number;
   hfOther: number;
+  semiDead: number;
+  semiRefer: number;
+  semiHome: number;
+  hfDead: number;
+  hfRefer: number;
+  hfHome: number;
 };
 
 /** เดือนที่จัดกลุ่ม DRG ไม่ถึงสัดส่วนนี้ = ยังไม่ครบ (เดือนก่อนๆ ≥ 99%) */
@@ -103,12 +116,18 @@ export function partialDays(month: string, start: string, end: string): string |
 }
 
 export function stat(rows: OverviewRow[]): Stat {
-  const s = { n: 0, adjrw: 0, adjrwN: 0, deaths: 0, los: 0, losN: 0, homeLos: 0, homeN: 0, semi: 0, hfSemi: 0, hfOther: 0 };
+  const s = { n: 0, adjrw: 0, adjrwN: 0, deaths: 0, los: 0, losN: 0, homeLos: 0, homeN: 0, semi: 0, hfSemi: 0, hfOther: 0, semiDead: 0, semiRefer: 0, semiHome: 0, hfDead: 0, hfRefer: 0, hfHome: 0 };
   for (const r of rows) {
     s.n += r.n;
     s.semi += r.semi_n;
     s.hfSemi += r.hf_semi_n;
     s.hfOther += r.hf_other_n;
+    s.semiDead += r.semi_dead;
+    s.semiRefer += r.semi_refer;
+    s.semiHome += r.semi_home;
+    s.hfDead += r.hf_dead;
+    s.hfRefer += r.hf_refer;
+    s.hfHome += r.hf_home;
     s.adjrw += r.adjrw_sum;
     s.adjrwN += r.adjrw_n;
     s.deaths += r.deaths;
@@ -132,6 +151,12 @@ export function stat(rows: OverviewRow[]): Stat {
     semi: s.semi,
     hfSemi: s.hfSemi,
     hfOther: s.hfOther,
+    semiDead: s.semiDead,
+    semiRefer: s.semiRefer,
+    semiHome: s.semiHome,
+    hfDead: s.hfDead,
+    hfRefer: s.hfRefer,
+    hfHome: s.hfHome,
   };
 }
 

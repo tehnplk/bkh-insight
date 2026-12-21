@@ -513,6 +513,23 @@ function SemiIcu({ view, scope, data }: { view: OverviewView; scope: Scope; data
       <td className={cell}>{formatCount(s.hfOther)}</td>
     </>
   );
+  // อื่นๆ = รวม − เสียชีวิต − ส่งต่อ − กลับบ้าน (ปฏิเสธการรักษา/หนี/อื่นๆ) จึงรวมได้ 100%
+  const outcomes = (s: Stat) => [
+    { group: "Semi ICU", n: s.semi, b: [s.semiDead, s.semiRefer, s.semiHome] },
+    { group: "High flow", n: s.hfSemi + s.hfOther, b: [s.hfDead, s.hfRefer, s.hfHome] },
+  ];
+  const outcomeCell = (n: number, part: number, key?: number) => (
+    <td key={key} className={cell}>{n ? `${pctText(part, n)} (${formatCount(part)})` : <Dash />}</td>
+  );
+  const outcomeRows = (s: Stat, label: (g: string) => string, cls = "") =>
+    outcomes(s).map(({ group, n, b }) => (
+      <tr key={`${cls}${group}`} className={`border-t border-line ${cls}`}>
+        <th scope="row" className="py-2 text-left font-normal whitespace-nowrap">{label(group)}</th>
+        <td className={cell}>{formatCount(n)}</td>
+        {b.map((v, i) => outcomeCell(n, v, i))}
+        {outcomeCell(n, n - b[0] - b[1] - b[2])}
+      </tr>
+    ));
   const categories = view.months.map((m) => ({ label: monthShort(m.month), title: `${monthLong(m.month)}${partialNote(data, m.month)}` }));
   const trend: TrendSeries[] = [
     { key: "semi", label: "Semi ICU", color: "--chart-1", pick: (s: Stat) => s.semi },
@@ -536,6 +553,26 @@ function SemiIcu({ view, scope, data }: { view: OverviewView; scope: Scope; data
           </div>
         ))}
       </dl>
+      <div className="mt-5 overflow-x-auto">
+        <table className="w-full border-collapse text-sm">
+          <caption className="sr-only">สถานะจำหน่าย Semi ICU และ High flow {scope.name}</caption>
+          <thead className="text-xs text-muted">
+            <tr>
+              <th scope="col" className="pb-2 text-left font-medium">สถานะจำหน่าย</th>
+              <th scope="col" className={head}>รวม (ราย)</th>
+              <th scope="col" className={head}>เสียชีวิต</th>
+              <th scope="col" className={head}>ส่งต่อ</th>
+              <th scope="col" className={head}>กลับบ้าน</th>
+              <th scope="col" className={head}>อื่นๆ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {outcomeRows(cur, (g) => g)}
+            {prev && outcomeRows(prev, (g) => `${g} · ${scope.prev}`, "text-muted")}
+          </tbody>
+        </table>
+        <p className="mt-2 text-xs text-muted">เสียชีวิต = ผลจำหน่าย 09 หรือประเภทจำหน่าย 08/09 · ส่งต่อ = 04 · กลับบ้าน = 01 · อื่นๆ = ที่เหลือ</p>
+      </div>
       <div className="mt-5">
         <MultiTrendChart categories={categories} series={trend} tickFormat={formatCount} valueFormat={formatCount} unit="ราย" ariaLabel={`Semi ICU และ High flow รายเดือน ${scope.name}`} />
       </div>
