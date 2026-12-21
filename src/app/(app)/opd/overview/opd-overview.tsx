@@ -13,12 +13,12 @@ import { THAI_MONTHS, THAI_MONTHS_SHORT, formatThaiDate, todayIso } from "@/lib/
 import { FY_BACK, fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/uc-dashboard/dashboard";
 import {
   DAILY_MAX_DAYS, FIRST_FY, MEASURES, STAGE_COLOR, STAGE_LABEL, STAGE_SPAN, WAIT_SPLIT, avgMin, baseVisits, compareYears, coverage, groupView, isSplit, sameDayLastYear,
-  type Agg, type CompareResponse, type DailyResponse, type GroupBy, type GroupPair, type Measure, type OverviewResponse, type Stage,
+  type Agg, type CompareResponse, type DailyResponse, type GroupAggs, type GroupBy, type Measure, type OverviewResponse, type Stage,
 } from "@/app/api/opd/overview/overview";
 import { MONTH_SQL, cardSql, type CardId, type CardSqlOpts } from "@/app/api/opd/overview/sql";
 import { useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
 
-// fy, ช่วงของตารางรายวัน (start/end) และตัวเลือกของการ์ดแยก Lab/จ่ายยา (gby/gdeps/gview) อยู่ใน URL และจำต่อ browser
+// fy, ช่วงของตารางรายวัน (start/end) และตัวเลือกของการ์ดแยก Lab/จ่ายยา/ส่งยา (gby/gdeps/gview) อยู่ใน URL และจำต่อ browser
 // (ไม่ส่ง fy = ปีงบปัจจุบัน, ไม่ส่ง gby = Lab, ไม่ส่ง gdeps = ทุกแผนก, ไม่ส่ง gview = กราฟ)
 // ส่วนเทียบ 3 ปีงบ/ปีงบก่อน และตารางรายวันโหลดหลังส่วนหลักเสร็จ (คนละ request ; cache รายเดือนอุ่นแล้ว)
 const PARAMS = ["fy", "start", "end", "gby", "gdeps", "gview"] as const;
@@ -618,20 +618,29 @@ function Segmented<T extends string>({ label, options, labels, value, onChange }
   );
 }
 
-const BYS = ["lab", "rx"] as const;
-const BY_SEG: Record<GroupBy, string> = { lab: "Lab", rx: "จ่ายยา" };
-/** [มี, ไม่มี] ; "จ่ายยา" = มีบันทึกของห้องยา ไม่ใช่ได้รับยาจริงทุกราย */
-const GROUP_LABEL: Record<GroupBy, [string, string]> = { lab: ["มี Lab", "ไม่มี Lab"], rx: ["มีบันทึกจ่ายยา", "ไม่มีบันทึกจ่ายยา"] };
+const BYS = ["lab", "rx", "carrier"] as const;
+const BY_SEG: Record<GroupBy, string> = { lab: "Lab", rx: "จ่ายยา", carrier: "ส่งยาถึงบ้าน" };
+/** [มี, ไม่มี] หรือผู้ส่งยาตามลำดับ CARRIERS ; "จ่ายยา" = มีบันทึกของห้องยา ไม่ใช่ได้รับยาจริงทุกราย */
+const GROUP_LABEL: Record<GroupBy, string[]> = {
+  lab: ["มี Lab", "ไม่มี Lab"],
+  rx: ["มีบันทึกจ่ายยา", "ไม่มีบันทึกจ่ายยา"],
+  carrier: ["ไปรษณีย์", "Health Rider", "ผู้ส่งอื่น", "ไม่ระบุผู้ส่ง", "ไม่ส่งยา"],
+};
 const GROUP_NOTE: Record<GroupBy, string> = {
   lab: "มี Lab = visit ที่มีใบสั่งแล็บ ; ห้อง LAB (เจาะเลือดอย่างเดียว) อยู่ในกลุ่มมี Lab ทุกครั้ง",
   rx: "มีบันทึกจ่ายยา = ห้องยาบันทึกรับใบสั่งยาหรือจ่ายยา ; ER และแผนกที่จ่ายยาเอง (PCU, แผนไทย) ไม่มีบันทึกนี้ จึงอยู่ในกลุ่มไม่มีบันทึกแม้ได้ยา ; ครั้งที่มียาแต่ไม่มีบันทึกวัดเวลารวมไม่ได้",
+  carrier: "ส่งยาถึงบ้าน = มีบันทึกส่งยาใน HOSxP ไม่นับเวลารอรับยา เวลารวมจึงถึงจบพบแพทย์รอบสุดท้าย ; ไปรษณีย์ = ไปรษณีย์ไทยและ EMS ; ไม่ระบุผู้ส่ง = ไม่ได้บันทึกบริษัทขนส่ง (ส่วนใหญ่ก่อน ก.ย. 2569)",
 };
-/** สีผูกกับกลุ่ม: มี = accent, ไม่มี = สีกลาง */
-const GROUP_COLOR = ["--accent-text", "--chart-other"] as const;
+/** สีผูกกับกลุ่ม: มี = accent, ไม่มี/ไม่ส่งยา = สีกลาง ; ผู้ส่งยาใช้สีตามลำดับ CARRIERS */
+const GROUP_COLOR: Record<GroupBy, string[]> = {
+  lab: ["--accent-text", "--chart-other"],
+  rx: ["--accent-text", "--chart-other"],
+  carrier: ["--chart-1", "--chart-2", "--chart-3", "--chart-4", "--chart-other"],
+};
 const VIEWS = ["chart", "table"] as const;
 const VIEW_LABEL = { chart: "กราฟ", table: "ตาราง" };
 
-function GroupCells({ pair }: { pair: GroupPair }) {
+function GroupCells({ pair }: { pair: GroupAggs }) {
   return (
     <>
       {pair.map((a, i) => (
@@ -644,7 +653,7 @@ function GroupCells({ pair }: { pair: GroupPair }) {
   );
 }
 
-function GroupHead({ first, labels }: { first: string; labels: [string, string] }) {
+function GroupHead({ first, labels }: { first: string; labels: string[] }) {
   return (
     <>
       <tr>
@@ -667,7 +676,7 @@ function GroupHead({ first, labels }: { first: string; labels: [string, string] 
 
 function Groups({ res, opts }: { res: DailyRes; opts: CardSqlOpts }) {
   const p = useUrlParams(PARAMS);
-  const by: GroupBy = p.gby === "rx" ? "rx" : "lab";
+  const by: GroupBy = p.gby === "rx" || p.gby === "carrier" ? p.gby : "lab";
   const mode = p.gview === "table" ? "table" : "chart";
   const data = res.data;
   const known = useMemo(() => new Set(data?.groups.deps.map((d) => d.code)), [data]);
@@ -680,28 +689,28 @@ function Groups({ res, opts }: { res: DailyRes; opts: CardSqlOpts }) {
     [data],
   );
   const series = useMemo<TrendSeries[]>(
-    () => labels.map((label, i) => ({ key: String(i), label, color: GROUP_COLOR[i], values: view?.days.map((d) => avgMin(d[i], "TOTAL")) ?? [] })),
-    [labels, view],
+    () => labels.map((label, i) => ({ key: String(i), label, color: GROUP_COLOR[by][i], values: view?.days.map((d) => avgMin(d[i], "TOTAL")) ?? [] })),
+    [labels, view, by],
   );
   const depGroups = [{ value: "deps", label: "แผนก", options: (data?.groups.deps ?? []).map((d) => ({ value: d.code, label: d.name, hint: d.code === "-" ? undefined : d.code })) }];
   return (
     <Card
       id="opd-groups"
-      title="เวลารวมตาม Lab และการจ่ายยา"
-      sql={<CardSql card="groups" name="เวลารวมตาม Lab และการจ่ายยา" opts={{ ...opts, groupBy: by, deps }} />}
+      title="เวลารวมตาม Lab การจ่ายยา และส่งยาถึงบ้าน"
+      sql={<CardSql card="groups" name="เวลารวมตาม Lab การจ่ายยา และส่งยาถึงบ้าน" opts={{ ...opts, groupBy: by, deps }} />}
       aside={
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented label="แยกตาม" options={BYS} labels={BY_SEG} value={by} onChange={(v) => p.set({ gby: v === "rx" ? v : null })} />
+          <Segmented label="แยกตาม" options={BYS} labels={BY_SEG} value={by} onChange={(v) => p.set({ gby: v === "lab" ? null : v })} />
           <MultiSelect label="แผนก" hideLabel allLabel="ทุกแผนก" groups={depGroups} value={deps} onChange={(v) => p.set({ gdeps: v.join(",") || null })} />
           <Segmented label="มุมมอง" options={VIEWS} labels={VIEW_LABEL} value={mode} onChange={(v) => p.set({ gview: v === "table" ? v : null })} />
         </div>
       }
     >
-      <Pending res={res} what="เวลารวมตาม Lab และการจ่ายยา">
+      <Pending res={res} what="เวลารวมตาม Lab การจ่ายยา และส่งยาถึงบ้าน">
         {(data) => {
           const span = range(data.start, data.end);
           const sel = deps.length ? `${formatCount(deps.length)} แผนกที่เลือก` : "ทุกแผนก";
-          if (!view || !(view.total[0].visits + view.total[1].visits))
+          if (!view || !view.total.some((a) => a.visits))
             return <p className="py-12 text-center text-sm text-muted">ไม่มีผู้รับบริการ{deps.length ? "ของแผนกที่เลือก" : ""} {span}</p>;
           return (
             <>
@@ -800,7 +809,7 @@ const CARD_NOTE: Record<CardId, string> = {
   deps: "10 แผนกที่มีครั้งมากที่สุด เสมอกันเรียงรหัส ; department เป็นชื่อเต็มใน HOSxP",
   compare: "แถวละปีงบ อ่านทุกปีงบที่เทียบในครั้งเดียว จึงใช้เวลานาน",
   daily: "แถวละวันและแถว total ; วันที่ไม่มีผู้รับบริการไม่มีแถว (ตารางแสดง 0) ; appt = ครั้งผู้ป่วยนัด",
-  groups: "part: day = รายวัน, total = รวม, dep = รายแผนก ; _yes = มี, _no = ไม่มี (ตามตัวเลือกแยกตาม) ; กรองแผนกตามที่เลือก",
+  groups: "part: day = รายวัน, total = รวม, dep = รายแผนก ; _yes = มี, _no = ไม่มี (Lab/จ่ายยา) หรือ _post/_rider/_other/_unknown/_none = ผู้ส่งยา (ส่งยาถึงบ้าน, _none = ไม่ส่งยา) ตามตัวเลือกแยกตาม ; กรองแผนกตามที่เลือก",
 };
 
 /** ปุ่มไอคอนในหัวการ์ด: SQL เดี่ยวที่ได้ตัวเลขเท่าการ์ด วันที่ใส่ตามที่การ์ดแสดง (สร้างตอนเปิด) */

@@ -8,7 +8,7 @@ import { fiscalYearOf, fiscalYearRange, parseFiscalYear } from "@/app/api/fund/u
 import {
   DAILY_MAX_DAYS, DAILY_MIN_DATE, FIRST_FY, MEASURES, STAGES, STAGE_LABEL, aggregate, avgMin, buildDaily, buildGroups, buildOverview, compareYears, monthRanges, prevMonth,
   sameDayLastYear, spanMonths,
-  type CompareResponse, type DailyResponse, type DayAgg, type MonthRange, type OverviewResponse, type RawRow, type Stage,
+  type Carrier, type CompareResponse, type DailyResponse, type DayAgg, type MonthRange, type OverviewResponse, type RawRow, type Stage,
 } from "./overview";
 import { MONTH_SQL } from "./sql";
 
@@ -19,11 +19,14 @@ const REFRESH_MIN_AGE_MS = 30_000;
 const monthTag = (month: string) => `opd-overview:${month}`;
 const KNOWN = new Set<string>(["VISITS", ...STAGES]);
 
-type Raw = { vstdate: string; main_dep: string | null; appt: number | string; has_lab: number | string; has_rx: number | string; stage: string; n: number | string; sum_sec: number | string | null };
+type Raw = { vstdate: string; main_dep: string | null; appt: number | string; has_lab: number | string; has_rx: number | string; carrier: string; stage: string; n: number | string; sum_sec: number | string | null };
 
 // เดือนที่จบไปก่อนเดือนที่แล้วแทบไม่เปลี่ยน (weeks) ; เดือนนี้และเดือนก่อนยังบันทึกเวลาย้อนหลังได้ (minutes)
 // end ของเดือนนี้ = วันนี้ จึงขึ้น entry ใหม่ทุกวัน
-async function loadMonth(start: string, end: string, live: boolean): Promise<{ rows: RawRow[]; computed_at: string }> {
+// CACHE_V อยู่ใน cache key: เพิ่มทุกครั้งที่ MONTH_SQL หรือรูปแถวเปลี่ยน entry เก่า (อายุ weeks) จึงไม่ถูกใช้ (2 = เพิ่ม carrier 21 ธ.ค. 2569)
+const CACHE_V = 2;
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- _v มีไว้ให้อยู่ใน cache key เท่านั้น
+async function loadMonth(start: string, end: string, live: boolean, _v: number): Promise<{ rows: RawRow[]; computed_at: string }> {
   "use cache";
   if (live) cacheLife("minutes");
   else cacheLife("weeks");
@@ -32,7 +35,7 @@ async function loadMonth(start: string, end: string, live: boolean): Promise<{ r
   return {
     rows: raws.flatMap((r) =>
       int(r.n) > 0 && KNOWN.has(r.stage)
-        ? [{ date: String(r.vstdate).slice(0, 10), dep: r.main_dep ?? "", appt: int(r.appt) === 1, lab: int(r.has_lab) === 1, rx: int(r.has_rx) === 1, stage: r.stage as Stage | "VISITS", n: int(r.n), sec: int(r.sum_sec) }]
+        ? [{ date: String(r.vstdate).slice(0, 10), dep: r.main_dep ?? "", appt: int(r.appt) === 1, lab: int(r.has_lab) === 1, rx: int(r.has_rx) === 1, carrier: r.carrier as Carrier, stage: r.stage as Stage | "VISITS", n: int(r.n), sec: int(r.sum_sec) }]
         : [],
     ),
     computed_at: new Date().toISOString(),
@@ -42,7 +45,7 @@ async function loadMonth(start: string, end: string, live: boolean): Promise<{ r
 /** ทีละ CONCURRENCY เดือน */
 async function loadMonths(ranges: MonthRange[]) {
   const out: Awaited<ReturnType<typeof loadMonth>>[] = [];
-  for (let i = 0; i < ranges.length; i += CONCURRENCY) out.push(...(await Promise.all(ranges.slice(i, i + CONCURRENCY).map((r) => loadMonth(r.start, r.end, r.live)))));
+  for (let i = 0; i < ranges.length; i += CONCURRENCY) out.push(...(await Promise.all(ranges.slice(i, i + CONCURRENCY).map((r) => loadMonth(r.start, r.end, r.live, CACHE_V)))));
   return out;
 }
 
@@ -147,7 +150,7 @@ export async function POST() {
   const cur = today.slice(0, 7);
   try {
     // cache ว่างจะดึงสดตรงนี้เลย (อายุ ~0) จึงไม่ต้องล้าง
-    const { computed_at } = await loadMonth(`${cur}-01`, today, true);
+    const { computed_at } = await loadMonth(`${cur}-01`, today, true, CACHE_V);
     if (Date.now() - Date.parse(computed_at) >= REFRESH_MIN_AGE_MS) {
       revalidateTag(monthTag(cur), { expire: 0 });
       revalidateTag(monthTag(prevMonth(cur)), { expire: 0 });
