@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GENERAL_LABEL, TOTAL_LABEL, adjrwMatrix, avgLos, buildAnalysis, buildView, change, cmi, fiscalMonths, keepKnown, parseList, partialDays, rangeMonths, sameDayLastYear, select, stat, toggleWard, wardList } from "./overview.ts";
 
-const row = (o) => ({ month: "2025-10", ward: "01", ward_name: "สามัญชาย", fund: "UCS", home: false, n: 10, adjrw_sum: 10, adjrw_n: 10, los_sum: 30, deaths: 0, semi_n: 0, hf_semi_n: 0, hf_other_n: 0, ...o });
+const row = (o) => ({ month: "2025-10", ward: "01", ward_name: "สามัญชาย", fund: "UCS", home: false, n: 10, adjrw_sum: 10, adjrw_n: 10, los_sum: 30, deaths: 0, semi_n: 0, hf_semi_n: 0, hf_other_n: 0, semi_dead: 0, semi_refer: 0, semi_home: 0, hf_dead: 0, hf_refer: 0, hf_home: 0, ...o });
 
 function data(rows, prev = [], o = {}) {
   return { fy: 2569, range: null, months: fiscalMonths(2569), through: "2025-11-15", rows, prev, prev_same: null, funds: [], fetched_at: "", ...o };
@@ -85,6 +85,17 @@ test("Semi ICU / High flow counts sum like the other figures and follow fund/war
   assert.deepEqual([ucs.semi, ucs.hfSemi, ucs.hfOther], [6, 3, 3]);
   const w02 = buildView(data(rows), [], ["02"]).kpi.cur;
   assert.deepEqual([w02.semi, w02.hfSemi, w02.hfOther], [4, 2, 2]);
+});
+
+test("Semi ICU / High flow discharge outcomes sum and follow filters", () => {
+  const rows = [
+    row({ fund: "UCS", semi_n: 10, semi_dead: 1, semi_refer: 2, semi_home: 6, hf_dead: 1, hf_refer: 0, hf_home: 3 }),
+    row({ ward: "02", fund: "OFC", semi_n: 4, semi_dead: 0, semi_refer: 1, semi_home: 3, hf_dead: 2, hf_refer: 1, hf_home: 1 }),
+  ];
+  const all = buildView(data(rows), [], []).kpi.cur;
+  assert.deepEqual([all.semiDead, all.semiRefer, all.semiHome, all.hfDead, all.hfRefer, all.hfHome], [1, 3, 9, 3, 1, 4]);
+  const ofc = buildView(data(rows), ["OFC"], []).kpi.cur;
+  assert.deepEqual([ofc.semiDead, ofc.semiRefer, ofc.semiHome, ofc.hfDead, ofc.hfRefer, ofc.hfHome], [0, 1, 3, 2, 1, 1]);
 });
 
 test("fund filter", () => {
@@ -187,7 +198,7 @@ const REAL = `
     const [month, first] = line.split(/\|(.*)/s);
     return first.split(" ; ").map((w) => {
       const [ward, home, n, adjrw_sum, adjrw_n, los_sum, deaths] = w.split("|");
-      return { month, ward, ward_name: ward, fund: "UCS", home: home === "1", n: +n, adjrw_sum: +adjrw_sum, adjrw_n: +adjrw_n, los_sum: +los_sum, deaths: +deaths, semi_n: 0, hf_semi_n: 0, hf_other_n: 0 };
+      return { month, ward, ward_name: ward, fund: "UCS", home: home === "1", n: +n, adjrw_sum: +adjrw_sum, adjrw_n: +adjrw_n, los_sum: +los_sum, deaths: +deaths, semi_n: 0, hf_semi_n: 0, hf_other_n: 0, semi_dead: 0, semi_refer: 0, semi_home: 0, hf_dead: 0, hf_refer: 0, hf_home: 0 };
     });
   });
 
