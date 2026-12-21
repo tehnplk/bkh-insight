@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CARD_IDS, MONTH_SQL, baseSql, cardSql, depFilter } from "./sql.ts";
-import { MEASURES, STAGES, addDays, aggregate, avgMin, baseVisits, buildDaily, buildGroups, buildOverview, compareYears, coverage, depLabel, fiscalMonths, monthRanges, sameDayLastYear, spanMonths, groupView } from "./overview.ts";
+import { CARRIERS, MEASURES, STAGES, addDays, aggregate, avgMin, baseVisits, buildDaily, buildGroups, buildOverview, compareYears, coverage, depLabel, fiscalMonths, monthRanges, sameDayLastYear, spanMonths, groupView } from "./overview.ts";
 
-const row = (date, dep, appt, stage, n, sec = 0, lab = false, rx = false) => ({ date, dep, appt, lab, rx, stage, n, sec });
+const row = (date, dep, appt, stage, n, sec = 0, lab = false, rx = false, carrier = "") => ({ date, dep, appt, lab, rx, carrier, stage, n, sec });
 
 test("rows add up: average = Σsec ÷ Σn, coverage = n ÷ visits", () => {
   const a = aggregate([
@@ -57,9 +57,9 @@ test("stage definitions in the SQL: screen/doctor sum HOSxP service_time_second 
 
 test("drug wait and total end at rx_finish: last pharmacy record when drugs were ordered (NULL if none), else end of the first doctor round; drug wait starts at the last doctor round ending by rx_finish", () => {
   // EXISTS ของ opitemrece ต้องอยู่หลัง ovstost 99 และใช้ ix_vn (MyISAM 19 ล้านแถว)
-  assert.ok(MONTH_SQL.includes("IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish"));
+  assert.ok(MONTH_SQL.includes("IF(pd.vn IS NOT NULL, s.doc_endn, IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1)) AS rx_finish"));
   assert.ok(MONTH_SQL.includes("MAX(d.rx_dispenser_datetime) AS rx_last") && !MONTH_SQL.includes("rx_dispenser_type_id IN"));
-  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime) FROM ovst_service_time t5 WHERE t5.vn = y.vn AND t5.ovst_service_time_type_code = 'OPD-DOCTOR' AND t5.service_end_datetime <= y.rx_finish), y.rx_finish) AS wdr"));
+  assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime) FROM ovst_service_time t5 WHERE t5.vn = y.vn AND t5.ovst_service_time_type_code = 'OPD-DOCTOR' AND t5.service_end_datetime <= y.rx_finish), y.rx_finish)) AS wdr"));
   assert.ok(MONTH_SQL.includes("SELECT o.vn, o.vstdate, o.main_dep,") && !MONTH_SQL.includes("y.doc_end1"));
   assert.equal(MONTH_SQL.split("?").length - 1, 10);
   assert.ok(MONTH_SQL.includes("TIMESTAMPDIFF(SECOND, y.new_visit, y.rx_finish) AS tot"));
@@ -207,4 +207,47 @@ test("card SQL: department filter inlines only plain codes ('-' = no department)
   assert.equal(depFilter(["010", "-"]), "WHERE COALESCE(b.main_dep, '') IN ('010', '')\n");
   assert.equal(depFilter(["010", "x' OR '1"]), "");
   assert.ok(cardSql("groups", { ...opts, deps: ["053"] }).includes("IN ('053')"));
+});
+
+test("home delivery: no drug wait or pharmacy time, total ends at the last doctor round, carrier by company id", () => {
+  assert.ok(MONTH_SQL.includes("LEFT JOIN prscrpt_delivery pd ON pd.vn = o.vn"));
+  assert.ok(MONTH_SQL.includes("LEFT JOIN prscrpt_delivery_company pc ON pc.prscrpt_delivery_company_id = pd.prscrpt_delivery_company_id"));
+  assert.ok(MONTH_SQL.includes("MAX(IF(t.ovst_service_time_type_code = 'OPD-DOCTOR', t.service_end_datetime, NULL)) AS doc_endn"));
+  assert.ok(MONTH_SQL.includes("IF(y.carrier <> '', 0, TIMESTAMPDIFF(SECOND, y.rx1, y.rx4)) AS drug"));
+  assert.ok(MONTH_SQL.includes("IF(y.carrier <> '', 0, TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime)"));
+  assert.ok(MONTH_SQL.includes("CASE WHEN pd.vn IS NULL THEN '' WHEN pd.prscrpt_delivery_company_id IN (1, 5) THEN 'post' WHEN pd.prscrpt_delivery_company_id IN (88, 99) THEN 'rider' WHEN pc.prscrpt_delivery_company_id IS NOT NULL THEN 'other' ELSE 'unknown' END AS carrier"));
+  // ทุกค่าที่ SQL คืนอยู่ใน CARRIERS และ carrier อยู่ทั้ง SELECT และ GROUP BY ชั้นนอก
+  assert.deepEqual([...CARRIERS].sort(), ["", "other", "post", "rider", "unknown"]);
+  assert.ok(MONTH_SQL.startsWith("SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, x.carrier, st.stage,"));
+  assert.ok(MONTH_SQL.endsWith("GROUP BY x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, x.carrier, st.stage"));
+});
+
+test("groups by carrier: one group per CARRIERS entry, sums back to the unsplit totals, card SQL has the same groups in order", () => {
+  const rows = [
+    row("2026-12-01", "010", false, "VISITS", 4, 0, false, true, ""),
+    row("2026-12-01", "010", false, "TOTAL", 4, 4 * 3600, false, true, ""),
+    row("2026-12-01", "010", false, "VISITS", 2, 0, false, false, "post"),
+    row("2026-12-01", "010", false, "TOTAL", 2, 2 * 1200, false, false, "post"),
+    row("2026-12-01", "020", true, "VISITS", 1, 0, false, false, "rider"),
+    row("2026-12-01", "020", true, "TOTAL", 1, 600, false, false, "rider"),
+    row("2026-12-02", "020", false, "VISITS", 3, 0, false, false, "unknown"),
+    row("2026-12-02", "020", false, "VISITS", 1, 0, false, false, "other"),
+  ];
+  const g = buildGroups(rows, "2026-12-01", "2026-12-02", (c) => c);
+  const v = groupView(g, 2, "carrier", []);
+  const at = (c) => CARRIERS.indexOf(c);
+  assert.equal(v.total.length, CARRIERS.length);
+  assert.deepEqual(v.total.map((a) => a.visits), CARRIERS.map((c) => ({ post: 2, rider: 1, other: 1, unknown: 3, "": 4 })[c]));
+  assert.equal(avgMin(v.total[at("post")], "TOTAL"), 20);
+  assert.equal(avgMin(v.days[0][at("")], "TOTAL"), 60);
+  assert.equal(v.days[1][at("unknown")].visits, 3);
+  const daily = buildDaily(rows, "2026-12-01", "2026-12-02");
+  assert.equal(v.total.reduce((s, a) => s + a.sec.TOTAL, 0), daily.total.agg.sec.TOTAL);
+  // แยก lab/rx ยังเป็นสองกลุ่มแม้แถวต่างกันที่ carrier
+  assert.deepEqual(groupView(g, 2, "rx", []).total.map((a) => a.visits), [4, 7]);
+  assert.deepEqual(groupView(g, 2, "carrier", ["010"]).deps.map((d) => d.code), ["010"]);
+  const sql = cardSql("groups", { ...opts, groupBy: "carrier" });
+  const order = CARRIERS.map((c) => sql.indexOf(`b.carrier = '${c}', b.n, 0)) AS visits_${c || "none"}`));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), String(order));
+  assert.ok(sql.includes("-(t.visits_post + t.visits_rider + t.visits_other + t.visits_unknown + t.visits_none)"));
 });

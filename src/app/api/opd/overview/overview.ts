@@ -34,9 +34,9 @@ export const STAGE_SPAN: Record<Measure, string> = {
   DOCTOR: "รวมเวลาพบแพทย์ทุกรอบ",
   LAB: "สั่งแล็บ→รายงานผล",
   XRAY: "ขอเอกซเรย์→รังสีรับงาน",
-  WAIT_DRUG: "จบพบแพทย์รอบสุดท้าย→จ่ายยา\nไม่มียา = 0 นาที นับรวมในค่าเฉลี่ย",
-  DRUG: "คีย์ใบสั่งยา→จ่ายยา",
-  TOTAL: "ลงทะเบียนเสร็จ→จ่ายยา\nไม่มียา = ถึงจบพบแพทย์",
+  WAIT_DRUG: "จบพบแพทย์รอบสุดท้าย→จ่ายยา\nไม่มียาหรือส่งยาถึงบ้าน = 0 นาที นับรวมในค่าเฉลี่ย",
+  DRUG: "คีย์ใบสั่งยา→จ่ายยา\nส่งยาถึงบ้าน = 0 นาที",
+  TOTAL: "ลงทะเบียนเสร็จ→จ่ายยา\nไม่มียา = ถึงจบพบแพทย์ ; ส่งยาถึงบ้าน = ถึงจบพบแพทย์รอบสุดท้าย",
 };
 /** สีผูกกับขั้นตอน (ไม่ใช่อันดับ) ของกราฟเส้นรายเดือน ; DRUG ไม่อยู่ในกราฟ (สีครบ 7 แล้ว) */
 export const STAGE_COLOR: Record<Stage, string> = {
@@ -53,8 +53,12 @@ export const STAGE_COLOR: Record<Stage, string> = {
 /** ovst_service_time มีตั้งแต่ พ.ย. 2567 ปีงบก่อนนี้ไม่มีเวลารายขั้นตอน */
 export const FIRST_FY = 2568;
 
-/** แถวจาก SQL ต่อ (วันรับบริการ, แผนกหลัก, นัด, มีใบสั่งแล็บ, มีบันทึกจ่ายยา, ขั้นตอน) ; sec = ผลรวมวินาทีของ n visit ที่วัดได้ */
-export type RawRow = { date: string; dep: string; appt: boolean; lab: boolean; rx: boolean; stage: Stage | "VISITS"; n: number; sec: number };
+/** ผู้ส่งยาถึงบ้าน (carrier ของ MONTH_SQL) ; "" = ไม่ส่งยา ; ลำดับ = ลำดับกลุ่มในหน้า */
+export const CARRIERS = ["post", "rider", "other", "unknown", ""] as const;
+export type Carrier = (typeof CARRIERS)[number];
+
+/** แถวจาก SQL ต่อ (วันรับบริการ, แผนกหลัก, นัด, มีใบสั่งแล็บ, มีบันทึกจ่ายยา, ผู้ส่งยา, ขั้นตอน) ; sec = ผลรวมวินาทีของ n visit ที่วัดได้ */
+export type RawRow = { date: string; dep: string; appt: boolean; lab: boolean; rx: boolean; carrier: Carrier; stage: Stage | "VISITS"; n: number; sec: number };
 
 /** ผลรวมที่บวกกันได้: เฉลี่ย = sec ÷ n ; สัดส่วนที่วัดได้ = n ÷ visits (ค่าย่อย = ÷ visit ของกลุ่มนั้น ดู baseVisits) */
 export type Agg = { visits: number; lab_visits: number; n: Record<Measure, number>; sec: Record<Measure, number> };
@@ -237,27 +241,28 @@ export function buildDaily(rows: RawRow[], start: string, end: string): Omit<Dai
   return { days: [...byDate.values()], total };
 }
 
-/* ---------- เวลารวมแยกกลุ่ม มี/ไม่มี Lab และ มี/ไม่มีบันทึกจ่ายยา ---------- */
+/* ---------- เวลารวมแยกกลุ่ม มี/ไม่มี Lab, มี/ไม่มีบันทึกจ่ายยา และผู้ส่งยาถึงบ้าน ---------- */
 
-export type GroupBy = "lab" | "rx";
+export type GroupBy = "lab" | "rx" | "carrier";
 /** แถวย่อของช่วงรายวัน (ส่งให้หน้ากรองแผนกเองโดยไม่ยิงใหม่) เฉพาะขั้นตอน TOTAL
- *  [ลำดับวันในช่วง, ลำดับใน deps, มีใบสั่งแล็บ, มีบันทึกจ่ายยา, ครั้ง, เวลารวมวัดได้ (ครั้ง), ผลรวมวินาที] */
-export type GroupRow = [day: number, dep: number, lab: 0 | 1, rx: 0 | 1, visits: number, n: number, sec: number];
+ *  [ลำดับวันในช่วง, ลำดับใน deps, มีใบสั่งแล็บ, มีบันทึกจ่ายยา, ลำดับใน CARRIERS, ครั้ง, เวลารวมวัดได้ (ครั้ง), ผลรวมวินาที] */
+export type GroupRow = [day: number, dep: number, lab: 0 | 1, rx: 0 | 1, carrier: number, visits: number, n: number, sec: number];
 /** deps เรียงตามครั้งมากไปน้อย ; แผนกว่าง = code "-" */
 export type GroupData = { deps: { code: string; name: string }[]; rows: GroupRow[] };
 
 export function buildGroups(rows: RawRow[], start: string, end: string, depName: (code: string) => string): GroupData {
   const days = Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) + 1;
-  const acc = new Map<string, { day: number; dep: string; lab: 0 | 1; rx: 0 | 1; visits: number; n: number; sec: number }>();
+  const acc = new Map<string, { day: number; dep: string; lab: 0 | 1; rx: 0 | 1; carrier: number; visits: number; n: number; sec: number }>();
   const depVisits = new Map<string, number>();
   for (const r of rows) {
     if (r.stage !== "VISITS" && r.stage !== "TOTAL") continue;
     const day = Math.round((Date.parse(r.date) - Date.parse(start)) / 86_400_000);
     if (day < 0 || day >= days) continue;
     const dep = r.dep || "-";
-    const key = `${day}|${dep}|${+r.lab}|${+r.rx}`;
+    const carrier = CARRIERS.indexOf(r.carrier);
+    const key = `${day}|${dep}|${+r.lab}|${+r.rx}|${carrier}`;
     let g = acc.get(key);
-    if (!g) acc.set(key, (g = { day, dep, lab: r.lab ? 1 : 0, rx: r.rx ? 1 : 0, visits: 0, n: 0, sec: 0 }));
+    if (!g) acc.set(key, (g = { day, dep, lab: r.lab ? 1 : 0, rx: r.rx ? 1 : 0, carrier, visits: 0, n: 0, sec: 0 }));
     if (r.stage === "VISITS") {
       g.visits += r.n;
       depVisits.set(dep, (depVisits.get(dep) ?? 0) + r.n);
@@ -271,23 +276,24 @@ export function buildGroups(rows: RawRow[], start: string, end: string, depName:
   return {
     deps: codes.map((code) => ({ code, name: code === "-" ? "ไม่ระบุ" : depLabel(depName(code)) })),
     // แถวที่มีแต่ TOTAL โดยไม่มี VISITS เกิดไม่ได้ (ทุก visit มีแถว VISITS) จึงข้ามแผนกที่ไม่อยู่ใน idx
-    rows: [...acc.values()].flatMap((g) => (idx.has(g.dep) ? [[g.day, idx.get(g.dep)!, g.lab, g.rx, g.visits, g.n, g.sec] as GroupRow] : [])),
+    rows: [...acc.values()].flatMap((g) => (idx.has(g.dep) ? [[g.day, idx.get(g.dep)!, g.lab, g.rx, g.carrier, g.visits, g.n, g.sec] as GroupRow] : [])),
   };
 }
 
-/** [มี, ไม่มี] เป็น Agg ที่มีแค่ visits และ TOTAL (ใช้ avgMin/coverage ของ TOTAL ได้) */
-export type GroupPair = [yes: Agg, no: Agg];
-const pair = (): GroupPair => [emptyAgg(), emptyAgg()];
+/** Agg ต่อกลุ่ม ([มี, ไม่มี] หรือตามลำดับ CARRIERS) ที่มีแค่ visits และ TOTAL (ใช้ avgMin/coverage ของ TOTAL ได้) */
+export type GroupAggs = Agg[];
 
 /** รวมแถวย่อเป็นรายวัน รวมทั้งช่วง และรายแผนก ; deps = code ที่เลือก (ว่าง = ทุกแผนก) */
 export function groupView(g: GroupData, days: number, by: GroupBy, deps: string[]) {
   const pick = deps.length ? new Set(deps) : null;
-  const byDay = Array.from({ length: days }, pair);
-  const total = pair();
-  const byDep = g.deps.map((d) => ({ ...d, agg: pair() }));
-  for (const [day, dep, lab, rx, visits, n, sec] of g.rows) {
+  const size = by === "carrier" ? CARRIERS.length : 2;
+  const aggs = (): GroupAggs => Array.from({ length: size }, emptyAgg);
+  const byDay = Array.from({ length: days }, aggs);
+  const total = aggs();
+  const byDep = g.deps.map((d) => ({ ...d, agg: aggs() }));
+  for (const [day, dep, lab, rx, carrier, visits, n, sec] of g.rows) {
     if (pick && !pick.has(g.deps[dep].code)) continue;
-    const i = (by === "lab" ? lab : rx) ? 0 : 1;
+    const i = by === "carrier" ? carrier : (by === "lab" ? lab : rx) ? 0 : 1;
     for (const p of [byDay[day], total, byDep[dep].agg]) {
       if (!p) continue;
       p[i].visits += visits;
@@ -295,5 +301,5 @@ export function groupView(g: GroupData, days: number, by: GroupBy, deps: string[
       p[i].sec.TOTAL += sec;
     }
   }
-  return { days: byDay, total, deps: byDep.filter((d) => d.agg[0].visits + d.agg[1].visits > 0) };
+  return { days: byDay, total, deps: byDep.filter((d) => d.agg.some((a) => a.visits > 0)) };
 }

@@ -98,7 +98,8 @@ test("นิยามเวลาใน SQL ตรงกับ /opd/overview แ
     "TIMESTAMPDIFF(SECOND, y.reg_end, y.scr_beg) AS ws",
     "TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd",
     wdr,
-    "IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1) AS rx_finish",
+    // rx_finish ของรายที่ไม่ส่งยา (overview ครอบด้วยส่งยาถึงบ้าน = จบพบแพทย์รอบสุดท้าย ที่นี่รอยาเป็น 0 อยู่แล้ว)
+    "IF(o.ovstost = '99' AND EXISTS (SELECT 1 FROM opitemrece i FORCE INDEX (ix_vn) WHERE i.vn = o.vn AND i.icode LIKE '1%'), r.rx_last, s.doc_end1)",
     ...[["NEW-VISIT', t.service_end", "reg_end"], ["SCREEN', t.service_begin", "scr_beg0"], ["SCREEN', t.service_end", "scr_end0"], ["ER', t.service_begin", "er_beg"], ["DOCTOR', t.service_begin", "doc_beg"], ["DOCTOR', t.service_end", "doc_end1"]]
       .map(([x, as]) => `MIN(IF(t.ovst_service_time_type_code = 'OPD-${x}_datetime, NULL)) AS ${as}`),
     // ER: OPD-SCREEN ก่อน แล้วเริ่ม OPD-ER แล้ว triage ทั้งเริ่มและจบคัดกรอง
