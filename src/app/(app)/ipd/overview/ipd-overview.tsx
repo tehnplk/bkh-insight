@@ -492,6 +492,87 @@ function Wards({ view, scope, onToggleHref }: { view: OverviewView; scope: Scope
   );
 }
 
+/* ---------- Semi ICU / High flow ---------- */
+
+const pctText = (part: number, whole: number) => (whole ? `${f1.format((part / whole) * 100)}%` : null);
+
+function SemiIcu({ view, scope, data }: { view: OverviewView; scope: Scope; data: OverviewResponse }) {
+  const { cur, prev } = view.kpi;
+  const figures: { label: string; pick: (s: Stat) => number; note?: string | null }[] = [
+    { label: "อยู่ Semi ICU", pick: (s) => s.semi },
+    { label: "High flow ใน Semi ICU", pick: (s) => s.hfSemi, note: cur.semi ? `${pctText(cur.hfSemi, cur.semi)} ของ Semi ICU` : null },
+    { label: "High flow นอก Semi ICU", pick: (s) => s.hfOther },
+  ];
+  const cell = "py-2 pl-3 text-right tabular-nums";
+  const head = "pb-2 pl-3 text-right font-medium whitespace-nowrap";
+  const line = (s: Stat) => (
+    <>
+      <td className={cell}>{formatCount(s.semi)}</td>
+      <td className={cell}>{formatCount(s.hfSemi)}</td>
+      <td className={cell}>{pctText(s.hfSemi, s.semi) ?? <Dash />}</td>
+      <td className={cell}>{formatCount(s.hfOther)}</td>
+    </>
+  );
+  return (
+    <Card id="ipd-semi-icu" title="Semi ICU และ High flow">
+      <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {figures.map(({ label, pick, note }) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-sm text-muted">{label}</dt>
+            <dd className="mt-1 flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+              <span className="text-kpi font-semibold tracking-tight">{formatCount(pick(cur))}</span>
+              <span className="text-sm text-muted">ราย</span>
+              {note && <span className="text-sm text-muted">· {note}</span>}
+            </dd>
+            <dd className="mt-1 text-sm">
+              <Delta value={prev && change(pick(cur), pick(prev))} unit="%" good={null} label={scope.delta} title={`${scope.prevTitle}: ${prev ? `${formatCount(pick(prev))} ราย` : "–"}`} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mt-5 overflow-x-auto">
+        <table className="w-full border-collapse text-sm">
+          <caption className="sr-only">Semi ICU และ High flow รายเดือน {scope.name}</caption>
+          <thead className="text-xs text-muted">
+            <tr>
+              <th scope="col" className="pb-2 text-left font-medium">เดือนจำหน่าย</th>
+              <th scope="col" className={head}>Semi ICU (ราย)</th>
+              <th scope="col" className={head}>High flow ใน Semi ICU (ราย)</th>
+              <th scope="col" className={head}>สัดส่วน</th>
+              <th scope="col" className={head}>High flow นอก Semi ICU (ราย)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.months.flatMap(({ month, cur: s }) =>
+              s
+                ? [
+                    <tr key={month} className="border-t border-line">
+                      <th scope="row" className="py-2 text-left font-normal whitespace-nowrap">{monthMid(month)}{partialNote(data, month)}</th>
+                      {line(s)}
+                    </tr>,
+                  ]
+                : [],
+            )}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-line font-semibold">
+              <th scope="row" className="py-2 text-left font-semibold">{scope.total}</th>
+              {line(cur)}
+            </tr>
+            {prev && (
+              <tr className="border-t border-line text-muted">
+                <th scope="row" className="py-2 text-left font-normal" title={scope.prevTitle}>{scope.prev}</th>
+                {line(prev)}
+              </tr>
+            )}
+          </tfoot>
+        </table>
+      </div>
+      <p className="mt-2 text-xs text-muted">นับ AN ตามเดือนจำหน่าย · High flow = ICD-9 9390</p>
+    </Card>
+  );
+}
+
 /* ---------- พิมพ์ ---------- */
 
 /** หัวรายงาน (เฉพาะตอนพิมพ์) แทนหัวข้อและตัวเลือกของหน้า */
@@ -694,6 +775,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
         <KpiRow view={view} scope={scope} />
         <Monthly view={view} scope={scope} data={data} />
         <Wards view={view} scope={scope} onToggleHref={toggleHref} />
+        <SemiIcu view={view} scope={scope} data={data} />
         <AdjrwMatrix
           rows={matrix}
           months={data.months}

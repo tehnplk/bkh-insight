@@ -15,6 +15,10 @@ export type OverviewRow = {
   adjrw_n: number;
   los_sum: number;
   deaths: number;
+  /** AN ที่เคยอยู่เตียง Semi ICU ; ในนั้นที่ใช้ High flow ; High flow ที่ไม่ได้อยู่ Semi ICU */
+  semi_n: number;
+  hf_semi_n: number;
+  hf_other_n: number;
 };
 
 /** response ของ GET /api/ipd/overview?fy=<ปีงบ พ.ศ.> หรือ ?start=&end= (ช่วงวันที่จำหน่าย ISO) */
@@ -49,6 +53,9 @@ export type Stat = {
   losN: number;
   /** วันนอนเฉลี่ยไม่รวม Home ward (มีทั้ง Home ward และ ward อื่น) */
   homeExcluded: boolean;
+  semi: number;
+  hfSemi: number;
+  hfOther: number;
 };
 
 /** เดือนที่จัดกลุ่ม DRG ไม่ถึงสัดส่วนนี้ = ยังไม่ครบ (เดือนก่อนๆ ≥ 99%) */
@@ -96,9 +103,12 @@ export function partialDays(month: string, start: string, end: string): string |
 }
 
 export function stat(rows: OverviewRow[]): Stat {
-  const s = { n: 0, adjrw: 0, adjrwN: 0, deaths: 0, los: 0, losN: 0, homeLos: 0, homeN: 0 };
+  const s = { n: 0, adjrw: 0, adjrwN: 0, deaths: 0, los: 0, losN: 0, homeLos: 0, homeN: 0, semi: 0, hfSemi: 0, hfOther: 0 };
   for (const r of rows) {
     s.n += r.n;
+    s.semi += r.semi_n;
+    s.hfSemi += r.hf_semi_n;
+    s.hfOther += r.hf_other_n;
     s.adjrw += r.adjrw_sum;
     s.adjrwN += r.adjrw_n;
     s.deaths += r.deaths;
@@ -119,6 +129,9 @@ export function stat(rows: OverviewRow[]): Stat {
     los: onlyHome ? s.homeLos : s.los,
     losN: onlyHome ? s.homeN : s.losN,
     homeExcluded: !onlyHome && s.homeN > 0,
+    semi: s.semi,
+    hfSemi: s.hfSemi,
+    hfOther: s.hfOther,
   };
 }
 
