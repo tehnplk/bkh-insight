@@ -513,6 +513,12 @@ function SemiIcu({ view, scope, data }: { view: OverviewView; scope: Scope; data
       <td className={cell}>{formatCount(s.hfOther)}</td>
     </>
   );
+  const categories = view.months.map((m) => ({ label: monthShort(m.month), title: `${monthLong(m.month)}${partialNote(data, m.month)}` }));
+  const trend: TrendSeries[] = [
+    { key: "semi", label: "Semi ICU", color: "--chart-1", pick: (s: Stat) => s.semi },
+    { key: "hfSemi", label: "High flow ใน Semi ICU", color: "--chart-2", pick: (s: Stat) => s.hfSemi },
+    { key: "hfOther", label: "High flow นอก Semi ICU", color: "--chart-3", pick: (s: Stat) => s.hfOther },
+  ].map(({ pick, ...r }) => ({ ...r, values: view.months.map((m) => (m.cur ? pick(m.cur) : null)) }));
   return (
     <Card id="ipd-semi-icu" title="Semi ICU และ High flow">
       <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -530,6 +536,9 @@ function SemiIcu({ view, scope, data }: { view: OverviewView; scope: Scope; data
           </div>
         ))}
       </dl>
+      <div className="mt-5">
+        <MultiTrendChart categories={categories} series={trend} tickFormat={formatCount} valueFormat={formatCount} unit="ราย" ariaLabel={`Semi ICU และ High flow รายเดือน ${scope.name}`} />
+      </div>
       <div className="mt-5 overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <caption className="sr-only">Semi ICU และ High flow รายเดือน {scope.name}</caption>
