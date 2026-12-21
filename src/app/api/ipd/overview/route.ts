@@ -10,18 +10,24 @@ import { RANGE_MAX_DAYS, adjrwMatrix, fiscalMonths, parseList, rangeMonths, same
 
 // ipt (InnoDB) ตามวันจำหน่าย ไม่แตะ opitemrece ; ทั้งปีงบไม่ถึง 1 วินาที
 // Home ward ตรวจจากชื่อแบบเดียวกับ isHomeCare ของ /api/home/overview
+// Semi ICU = ห้อง 002 "SEMI ICU หญิง" (ward 02) / 003 "SEMI ICU ชาย" (ward 01) เตียง SEMIF*/SEMIM* (เพิ่มห้อง Semi ใหม่ต้องแก้ SQL นี้) ; ICD-9 9390 ชื่อ "CPAP" ใน HOSxP แต่โรงพยาบาลใช้ลง High flow
 const SQL = `SELECT DATE_FORMAT(i.dchdate, '%Y-%m') AS month, i.ward AS ward, COALESCE(w.name, i.ward) AS ward_name,
   ${fundSql("t")} AS fund,
   (w.name REGEXP 'home[[:space:]]*ward') AS is_home_ward,
   COUNT(*) AS n, SUM(i.adjrw) AS adjrw_sum, SUM(i.adjrw > 0) AS adjrw_n,
-  SUM(DATEDIFF(i.dchdate, i.regdate)) AS los_sum, SUM(i.dchstts = '09') AS deaths
-FROM ipt i
+  SUM(DATEDIFF(i.dchdate, i.regdate)) AS los_sum, SUM(i.dchstts = '09') AS deaths,
+  SUM(i.semi) AS semi_n, SUM(i.semi AND i.hf) AS hf_semi_n, SUM(NOT i.semi AND i.hf) AS hf_other_n
+FROM (
+  SELECT p.dchdate, p.regdate, p.ward, p.pttype, p.adjrw, p.dchstts,
+    EXISTS (SELECT 1 FROM iptbedmove m WHERE m.an = p.an AND (m.nroomno IN ('002','003') OR m.obedno LIKE 'SEMI%')) AS semi,
+    EXISTS (SELECT 1 FROM iptoprt o WHERE o.an = p.an AND o.icd9 = '9390') AS hf
+  FROM ipt p WHERE p.dchdate BETWEEN ? AND ?
+) i
 LEFT JOIN ward w ON w.ward = i.ward
 LEFT JOIN pttype t ON t.pttype = i.pttype
-WHERE i.dchdate BETWEEN ? AND ?
 GROUP BY DATE_FORMAT(i.dchdate, '%Y-%m'), i.ward, w.name, ${fundSql("t")}, (w.name REGEXP 'home[[:space:]]*ward')`;
 
-type Raw = Record<"month" | "ward" | "ward_name" | "fund", string | null> & Record<"is_home_ward" | "n" | "adjrw_sum" | "adjrw_n" | "los_sum" | "deaths", number | string | null>;
+type Raw = Record<"month" | "ward" | "ward_name" | "fund", string | null> & Record<"is_home_ward" | "n" | "adjrw_sum" | "adjrw_n" | "los_sum" | "deaths" | "semi_n" | "hf_semi_n" | "hf_other_n", number | string | null>;
 type Life = "minutes" | "hours" | "weeks";
 
 // ปีงบปัจจุบันยังจำหน่ายเพิ่มและจัดกลุ่ม DRG ย้อนหลัง (minutes) ปีงบก่อนยังจัดกลุ่มเดือนท้ายได้ (hours) ก่อนนั้นแทบไม่เปลี่ยน (weeks)
@@ -44,6 +50,9 @@ async function loadRange(start: string, end: string, life: Life): Promise<{ rows
       adjrw_n: int(r.adjrw_n),
       los_sum: int(r.los_sum),
       deaths: int(r.deaths),
+      semi_n: int(r.semi_n),
+      hf_semi_n: int(r.hf_semi_n),
+      hf_other_n: int(r.hf_other_n),
     })),
     fetched_at: new Date().toISOString(),
   };

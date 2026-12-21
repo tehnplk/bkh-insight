@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { GENERAL_LABEL, TOTAL_LABEL, adjrwMatrix, avgLos, buildAnalysis, buildView, change, cmi, fiscalMonths, keepKnown, parseList, partialDays, rangeMonths, sameDayLastYear, select, stat, toggleWard, wardList } from "./overview.ts";
 
-const row = (o) => ({ month: "2025-10", ward: "01", ward_name: "สามัญชาย", fund: "UCS", home: false, n: 10, adjrw_sum: 10, adjrw_n: 10, los_sum: 30, deaths: 0, ...o });
+const row = (o) => ({ month: "2025-10", ward: "01", ward_name: "สามัญชาย", fund: "UCS", home: false, n: 10, adjrw_sum: 10, adjrw_n: 10, los_sum: 30, deaths: 0, semi_n: 0, hf_semi_n: 0, hf_other_n: 0, ...o });
 
 function data(rows, prev = [], o = {}) {
   return { fy: 2569, range: null, months: fiscalMonths(2569), through: "2025-11-15", rows, prev, prev_same: null, funds: [], fetched_at: "", ...o };
@@ -70,6 +70,21 @@ test("Home ward is left out of average LOS unless only Home ward is selected", (
   assert.equal(home.homeExcluded, false);
   // Home ward ไม่ได้สีของ categorical ; สีผูกกับรหัส ward
   assert.deepEqual(wardList([...rows, row({ ward: "02", ward_name: "x" })]).map((w) => [w.code, w.color]), [["01", "--chart-1"], ["02", "--chart-2"], ["17", "--chart-other"]]);
+});
+
+test("Semi ICU / High flow counts sum like the other figures and follow fund/ward filters", () => {
+  const rows = [
+    row({ ward: "01", fund: "UCS", semi_n: 5, hf_semi_n: 2, hf_other_n: 1 }),
+    row({ ward: "02", ward_name: "สามัญหญิง", fund: "OFC", semi_n: 3, hf_semi_n: 1, hf_other_n: 0 }),
+    row({ ward: "02", ward_name: "สามัญหญิง", month: "2025-11", fund: "UCS", semi_n: 1, hf_semi_n: 1, hf_other_n: 2 }),
+  ];
+  const all = buildView(data(rows), [], []);
+  assert.deepEqual([all.kpi.cur.semi, all.kpi.cur.hfSemi, all.kpi.cur.hfOther], [9, 4, 3]);
+  assert.deepEqual(all.months.slice(0, 2).map((m) => [m.cur.semi, m.cur.hfSemi, m.cur.hfOther]), [[8, 3, 1], [1, 1, 2]]);
+  const ucs = buildView(data(rows), ["UCS"], []).kpi.cur;
+  assert.deepEqual([ucs.semi, ucs.hfSemi, ucs.hfOther], [6, 3, 3]);
+  const w02 = buildView(data(rows), [], ["02"]).kpi.cur;
+  assert.deepEqual([w02.semi, w02.hfSemi, w02.hfOther], [4, 2, 2]);
 });
 
 test("fund filter", () => {
@@ -172,7 +187,7 @@ const REAL = `
     const [month, first] = line.split(/\|(.*)/s);
     return first.split(" ; ").map((w) => {
       const [ward, home, n, adjrw_sum, adjrw_n, los_sum, deaths] = w.split("|");
-      return { month, ward, ward_name: ward, fund: "UCS", home: home === "1", n: +n, adjrw_sum: +adjrw_sum, adjrw_n: +adjrw_n, los_sum: +los_sum, deaths: +deaths };
+      return { month, ward, ward_name: ward, fund: "UCS", home: home === "1", n: +n, adjrw_sum: +adjrw_sum, adjrw_n: +adjrw_n, los_sum: +los_sum, deaths: +deaths, semi_n: 0, hf_semi_n: 0, hf_other_n: 0 };
     });
   });
 
