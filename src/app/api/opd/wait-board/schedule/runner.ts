@@ -1,5 +1,6 @@
 import "server-only";
 import { insightExecute, insightQuery } from "@/lib/db";
+import { everyMinute } from "../../_lib/timer";
 import { isMissingTable, outcomeError, runSend } from "../job";
 import { sendUrl } from "../send";
 import { dueRuns, type Schedule } from "./schedule";
@@ -36,26 +37,4 @@ export async function tick(now = Date.now()) {
   }
 }
 
-const g = globalThis as typeof globalThis & { __opdWaitTimer?: NodeJS.Timeout };
-
-export function startRunner() {
-  if (g.__opdWaitTimer) return;
-  let running = false;
-  let logged = "";
-  g.__opdWaitTimer = setInterval(async () => {
-    if (running) return;
-    running = true;
-    try {
-      await tick();
-      logged = "";
-    } catch (e) {
-      // ฐานล่มนานๆ ไม่ log ข้อความเดิมทุกนาที
-      const text = String(e);
-      if (text !== logged) console.error("opd/wait-board schedule", e);
-      logged = text;
-    } finally {
-      running = false;
-    }
-  }, 60_000);
-  g.__opdWaitTimer.unref();
-}
+export const startRunner = () => everyMinute("__opdWaitTimer", "opd/wait-board schedule", tick);

@@ -67,55 +67,65 @@ export type SendJob = {
   scope: SendScope;
   /** เฉพาะ scope single */
   vn?: string;
-  /** ของชุดที่จะส่ง ตามที่ผู้ใช้เห็น */
-  fingerprint: string;
-  /** id การส่งล่าสุดของวันที่ผู้ใช้เห็น (null = ยังไม่เคยส่ง) */
-  seen: string | null;
+  /** ของชุดที่จะส่ง ตามที่ผู้ใช้เห็น (ไม่มี = รอบอัตโนมัติ ไม่เทียบ) */
+  fingerprint?: string;
+  /** id การส่งล่าสุดของวันที่ผู้ใช้เห็น (null = ยังไม่เคยส่ง, ไม่มี = รอบอัตโนมัติ ไม่เทียบ) */
+  seen?: string | null;
+  /** ต้องจบก่อนเวลานี้ (epoch ms) นอกจากเวลาต่องาน */
+  until?: number;
+  /** VN ที่ไม่ส่งในครั้งนี้ (ส่วนกลางเพิ่งไม่รับ) */
+  skip?: string[];
+  /** ถามก่อนส่งทุกชุด false = หยุด */
+  keepGoing?: () => Promise<boolean>;
   by: string;
   userId?: string | null;
 };
 export type SendResult =
   /** logged = false : ส่งแล้วแต่บันทึกผลไม่ได้ (แถวใน log ค้างเป็น pending) */
-  | { sent: true; outcome: Outcome; visits_n: number; logged: boolean }
-  | { sent: false; status: number; error: string };
+  | { sent: true; outcome: Outcome; visits_n: number; day_n: number; logged: boolean }
+  | { sent: false; status: number; error: string; why?: "busy" }
+  /** ไม่มี visit ที่ต้องส่ง ; day_n = visit ทั้งวัน */
+  | { sent: false; status: number; error: string; why: "none"; day_n: number };
 
 /** โหลดใหม่จาก HOSxP → เทียบกับที่เห็น → บันทึก pending → ส่ง → บันทึกผล ; ไม่ throw และไม่ลองซ้ำ */
 export async function runSend(cfg: SendConfig, job: SendJob): Promise<SendResult> {
   const refuse = (status: number, error: string): SendResult => ({ sent: false, status, error });
   // อยู่นอก lock: connection ของ lock หลุดหลังเริ่มส่ง ยังต้องบอกเท่าที่รู้
-  const run: { visits_n: number; sum: Progress; outcome?: Outcome } = { visits_n: 0, sum: { chunks_done: 0, accepted_n: 0, rejected_n: 0 } };
-  const deadline = Date.now() + JOB_MS;
+  const run: { visits_n: number; day_n: number; sum: Progress; outcome?: Outcome } = { visits_n: 0, day_n: 0, sum: { chunks_done: 0, accepted_n: 0, rejected_n: 0 } };
+  const none = (status: number, error: string, day_n: number): SendResult => ({ sent: false, status, error, why: "none", day_n });
+  const deadline = Math.min(Date.now() + JOB_MS, job.until ?? Infinity);
   try {
-    return await insightExclusive("opd_wait_moph_send", JOB_MS, async (db): Promise<SendResult> => {
+    return await insightExclusive("opd_wait_moph_send", deadline - Date.now(), async (db): Promise<SendResult> => {
       const { data } = await loadPayload(job.date);
-      if (!data.length) return refuse(400, NO_ROWS);
+      if (!data.length) return none(400, NO_ROWS, 0);
       const { hospcode } = data[0];
       if (!validHospcode(hospcode)) return refuse(500, NO_HOSPCODE);
       const [last] = await db.query<{ id: string }>(LAST_SQL, [job.date]);
-      if ((last?.id ?? null) !== job.seen) return refuse(409, "มีการส่งข้อมูลของวันนี้หลังจากที่เปิดหน้า ยังไม่ได้ส่ง ตรวจประวัติแล้วยืนยันอีกครั้ง");
-      const visits = job.scope === "rest" ? restOf(data, await loadConfirmed(db.query, job.date)) : job.scope === "single" ? data.filter((v) => v.vn === job.vn) : data;
-      if (!visits.length) return job.scope === "rest" ? refuse(409, "ทุก visit ของวันนี้ส่วนกลางยืนยันรับแล้วด้วยข้อมูลปัจจุบัน ไม่มีที่ต้องส่ง") : refuse(400, `ไม่พบ VN ${job.vn} ในวันรับบริการที่เลือก`);
-      if (fingerprintOf(visits) !== job.fingerprint) return refuse(409, "ข้อมูลใน HOSxP หรือผลการส่งเปลี่ยนจากที่แสดง ยังไม่ได้ส่ง ตรวจข้อมูลใหม่แล้วยืนยันอีกครั้ง");
+      if (job.seen !== undefined && (last?.id ?? null) !== job.seen) return refuse(409, "มีการส่งข้อมูลของวันนี้หลังจากที่เปิดหน้า ยังไม่ได้ส่ง ตรวจประวัติแล้วยืนยันอีกครั้ง");
+      const visits = job.scope === "rest" ? restOf(data, await loadConfirmed(db.query, job.date)).filter((v) => !job.skip?.includes(v.vn)) : job.scope === "single" ? data.filter((v) => v.vn === job.vn) : data;
+      if (!visits.length) return job.scope === "rest" ? none(409, "ทุก visit ของวันนี้ส่วนกลางยืนยันรับแล้วด้วยข้อมูลปัจจุบัน ไม่มีที่ต้องส่ง", data.length) : refuse(400, `ไม่พบ VN ${job.vn} ในวันรับบริการที่เลือก`);
+      if (job.fingerprint !== undefined && fingerprintOf(visits) !== job.fingerprint) return refuse(409, "ข้อมูลใน HOSxP หรือผลการส่งเปลี่ยนจากที่แสดง ยังไม่ได้ส่ง ตรวจข้อมูลใหม่แล้วยืนยันอีกครั้ง");
       const chunks = chunkVisits(visits);
       // บันทึกก่อนส่ง: process ตายระหว่างส่งก็ยังเหลือแถว pending
       const [log] = await db.query<{ id: string }>(INSERT_SQL, [
         job.date, job.scope, job.vn ?? null, visits.length, chunks.length, job.by, job.userId ?? null, JSON.stringify(visits),
       ]);
       run.visits_n = visits.length;
+      run.day_n = data.length;
       run.outcome = await sendChunks(cfg, hospcode, chunks, deadline, async (sum, failed) => {
         run.sum = sum;
         await db.query(PROGRESS_SQL, [log.id, sum.chunks_done, sum.accepted_n, sum.rejected_n]);
         if (failed.length) await db.query(FAILED_SQL, [log.id, failed.map((f) => f.vn), failed.map((f) => f.status), failed.map((f) => f.message)]);
-      });
+      }, job.keepGoing);
       await db.query(FINISH_SQL, [log.id, run.outcome.status, run.outcome.http_status, run.outcome.message]);
-      return { sent: true, outcome: run.outcome, visits_n: run.visits_n, logged: true };
+      return { sent: true, outcome: run.outcome, visits_n: run.visits_n, day_n: run.day_n, logged: true };
     });
   } catch (e) {
-    if (e instanceof InsightBusyError) return refuse(409, "มีการส่งข้อมูลทำอยู่ รอให้เสร็จแล้วดูประวัติการส่งก่อนลองใหม่");
+    if (e instanceof InsightBusyError) return { sent: false, status: 409, error: "มีการส่งข้อมูลทำอยู่ รอให้เสร็จแล้วดูประวัติการส่งก่อนลองใหม่", why: "busy" };
     console.error("opd/wait-moph send", e);
     if (run.visits_n) {
-      const outcome = run.outcome ?? { ...run.sum, status: "unknown" as const, http_status: null, message: "บันทึกผลลงฐานข้อมูลไม่ได้ระหว่างส่ง จึงหยุดส่งชุดถัดไป" };
-      return { sent: true, outcome, visits_n: run.visits_n, logged: false };
+      const outcome = run.outcome ?? { ...run.sum, status: "unknown" as const, http_status: null, message: "บันทึกผลลงฐานข้อมูลไม่ได้ระหว่างส่ง จึงหยุดส่งชุดถัดไป", stop: "error" as const, rejected: [] };
+      return { sent: true, outcome, visits_n: run.visits_n, day_n: run.day_n, logged: false };
     }
     if (isMissingTable(e)) return refuse(503, MIGRATION);
     if (job.scope === "rest" && (e as { code?: string }).code === "23514") return refuse(503, REST_MIGRATION); // CHECK ของ scope ยังเป็นแบบเดิม

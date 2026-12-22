@@ -39,11 +39,14 @@ const STUBS = {
     export class InsightBusyError extends Error {}
     export const escapeLike = null, insightTransaction = null, insightExecute = null;
     export const hisQuery = async (sql, params) => globalThis.t.his(sql, params);
-    export const insightQuery = async (sql, params) => (sql.includes("sha256") ? globalThis.t.confirmed(params) : sql.includes("json_array_elements") ? globalThis.t.stored(sql, params) : globalThis.t.history(params, sql));
+    export const insightQuery = async (sql, params) => (sql.includes("opd_wait_moph_schedule") || sql.includes("GROUP BY visit_date") ? globalThis.t.query(sql, params) : sql.includes("sha256") ? globalThis.t.confirmed(params) : sql.includes("json_array_elements") ? globalThis.t.stored(sql, params) : globalThis.t.history(params, sql));
+    const held = new Set();
     export const insightExclusive = async (key, ms, fn) => {
-      if (globalThis.t.locked) throw new InsightBusyError(key);
-      globalThis.t.locked = true;
-      try { return await fn({ query: async (sql, params) => globalThis.t.query(sql, params) }); } finally { globalThis.t.locked = false; }
+      if (!(ms > 0)) throw new Error("ms " + ms);
+      // t.locked = มีคนส่งเองอยู่
+      if (held.has(key) || (globalThis.t.locked && key === "opd_wait_moph_send")) throw new InsightBusyError(key);
+      held.add(key);
+      try { return await fn({ query: async (sql, params) => globalThis.t.query(sql, params) }); } finally { held.delete(key); }
     };`),
 };
 const src = new URL("../../../../", import.meta.url);
@@ -68,6 +71,8 @@ const { GET, POST } = await import("./route.ts");
 const { GET: PAYLOAD } = await import("./payload/route.ts");
 const { chunkVisits, clean, fingerprintOf, parseReply, sendConfig } = await import("./send.ts");
 const { confirmedOf } = await import("./job.ts");
+const { tick } = await import("./schedule/runner.ts");
+const schedule = await import("./schedule/route.ts");
 const { maybeReceived } = await import("./moph.ts");
 const { VISIT_SQL } = await import("./moph.ts");
 const { dayBefore } = await import("../wait-board/wait-board.ts");
@@ -101,7 +106,7 @@ beforeEach(() => {
     // เหมือน SQL จริง: มีแค่ช่องที่ SELECT
     history: () => t.logs.toReversed().map(({ payload, ...l }) => ({ ...l, has_payload: payload !== null, running: l.status === "pending" })),
     // ผลเดียวกับ SENT_SQL
-    confirmed: () => t.logs.filter((l) => l.payload).map((l) => {
+    confirmed: (p) => t.logs.filter((l) => l.payload && (!p || l.date === p[0])).map((l) => {
       const list = JSON.parse(l.payload);
       return { status: l.status, accepted_n: l.accepted_n, failed: l.failed.map((f) => f.vn), vns: list.map((v) => v.vn), fps: list.map((v) => fingerprintOf([v])) };
     }),
@@ -111,9 +116,27 @@ beforeEach(() => {
       const list = log.payload && JSON.parse(log.payload);
       return [{ stored: !!list, ...(vn ? { visit: list?.find((v) => v.vn === vn) ?? null } : { vns: list?.map((v) => v.vn) ?? null }) }];
     },
+    schedule: null, // null = ยังไม่รัน migration
+    // ผลเดียวกับ SENT_DATES_SQL
+    sentDates: ([from, to, auto]) => [...new Set(t.logs.map((l) => l.date))].filter((d) => d >= from && d <= to).map((visit_date) => {
+      const l = t.logs.findLast((x) => x.date === visit_date && x.scope !== "single");
+      return { visit_date, complete: !!l && l.status === "sent" && l.accepted_n === l.visits_n && l.by !== auto };
+    }),
     query(sql, p) {
+      if (sql.includes("opd_wait_moph_schedule")) {
+        if (!t.schedule) missingTable();
+        if (sql.startsWith("SELECT")) return [structuredClone(t.schedule)];
+        if (sql.includes("last_run = $1")) Object.assign(t.schedule, { last_run: JSON.parse(p[0]), complete_dates: JSON.parse(p[1]) });
+        else {
+          if (t.schedule.updated_at !== p[4]) return [];
+          Object.assign(t.schedule, { enabled: p[0], send_time: p[1], paused_until: p[2], updated_by: p[3], updated_ms: Date.now() });
+          if (p[0]) t.schedule.first_enabled_on ??= new Date(Date.now() + 25_200_000).toISOString().slice(0, 10);
+        }
+        return [{ id: 1 }];
+      }
+      if (sql.includes("GROUP BY visit_date")) return t.sentDates(p);
       if (sql.includes("sha256")) return t.confirmed(p);
-      if (sql.startsWith("SELECT id")) return t.logs.length ? [{ id: t.logs.at(-1).id }] : [];
+      if (sql.startsWith("SELECT id")) return t.logs.filter((l) => l.date === p[0]).slice(-1).map(({ id }) => ({ id }));
       if (sql.startsWith("INSERT INTO opd_wait_moph_send_row")) {
         const rows = p[1].map((vn, i) => ({ vn, status: p[2][i], message: p[3][i] }));
         t.failed.push(...rows);
@@ -689,4 +712,299 @@ test("history=1: ความคืบหน้าอย่างเดียว
   assert.equal((await get(DAY, "&history=1")).status, 503);
   t.session = null;
   assert.equal((await get(DAY, "&history=1")).status, 401);
+});
+
+/* ---------- ส่งอัตโนมัติ ---------- */
+
+const D = "2026-12-22";
+const th = (s) => Date.parse(`${s.replace(" ", "T")}:00+07:00`);
+const UPDATED = "2026-12-20 10:00:00.123456+07";
+/** เวลาจำลอง แถวตั้งค่าที่เปิดไว้ และข้อมูล HOSxP แยกตามวัน */
+const auto = (days, o = {}, now = `${D} 23:50`) => {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ["Date"], now: th(now) });
+  t.days = days;
+  t.read = [];
+  t.his = (sql, [date]) => {
+    if (sql !== VISIT_SQL) return [];
+    t.read.push(date);
+    return visits(t.days[date] ?? 0, { visit_date: date });
+  };
+  t.schedule = { enabled: true, send_time: "23:50", paused_until: null, first_enabled_on: D, updated_by: "ก", updated_at: UPDATED, updated_ms: th("2026-12-20 10:00"), last_run: null, complete_dates: [], ...o };
+};
+const minutes = (n) => mock.timers.tick(n * 60_000);
+const runs = () => t.schedule.last_run;
+const left = () => Object.fromEntries(runs().dates.map((d) => [d.date, d.left]));
+const gateway = (status) => new Response("<html><head><title>504 Gateway\n Time-out</title></head><body><h1>x</h1></body></html>", { status });
+const autoTest = (name, fn) => test(`อัตโนมัติ: ${name}`, async () => {
+  try {
+    await fn();
+    noSecrets(t.schedule);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+autoTest("ส่งข้อมูลของวันนี้ทีละ 50 visit จบแล้วไม่ทำซ้ำ ; วันว่างไม่ยิงและไม่มีประวัติ", async () => {
+  auto({ [D]: 120, "2026-12-21": 0 }, { first_enabled_on: "2026-12-21" });
+  await tick();
+  assert.deepEqual(t.sent.map((d) => d.length), [50, 50, 20]);
+  assert.deepEqual(t.logs.map((l) => [l.date, l.scope, l.by, l.user, l.status]), [[D, "rest", "ระบบส่งอัตโนมัติ", null, "sent"]]);
+  assert.deepEqual([runs().done, runs().error, runs().attempts, left()], [true, null, 0, { [D]: 0, "2026-12-21": 0 }]);
+  assert.deepEqual(t.schedule.complete_dates, ["2026-12-21"]); // วันของรอบเองยังไม่จบวัน จึงยังไม่นับครบ
+  minutes(1);
+  await tick();
+  assert.equal(t.logs.length, 1);
+  // คืนถัดไป: เหลือ 0 ของเมื่อวาน = ไม่ยิง แต่จดว่าครบ
+  minutes(1439);
+  t.days["2026-12-23"] = 1;
+  await tick();
+  assert.deepEqual(t.logs.map((l) => l.date), [D, "2026-12-23"]);
+  assert.deepEqual(t.schedule.complete_dates, [D, "2026-12-21"]);
+});
+
+autoTest("ไม่ทำอะไรเมื่อปิด พัก env ไม่ครบ ยังไม่รัน migration หรือยังไม่ถึงเวลา", async () => {
+  for (const o of [{ enabled: false }, { paused_until: D }]) {
+    auto({ [D]: 1 }, o);
+    await tick();
+  }
+  auto({ [D]: 1 }, {}, `${D} 23:49`);
+  await tick();
+  auto({ [D]: 1 });
+  process.env.MOPH_WAIT_SEND_ENABLED = "false";
+  await tick();
+  process.env.MOPH_WAIT_SEND_ENABLED = "true";
+  t.schedule = null;
+  await tick();
+  assert.deepEqual([t.events, t.logs, t.read], [[], [], []]);
+});
+
+autoTest("ขัดข้อง: รอ 2 นาทีแล้วส่งเฉพาะที่เหลือของวันเดิม ; หน้า HTML เก็บแค่ชื่อ", async () => {
+  auto({ [D]: 100 });
+  t.onSend = (data, n) => (n === 2 ? gateway(504) : accept(data));
+  await tick();
+  assert.deepEqual([runs().done, runs().attempts, left()], [false, 1, { [D]: 50 }]);
+  assert.match(t.logs[0].message, /HTTP 504 \(หน้า HTML: 504 Gateway Time-out\)/);
+  assert.ok(!t.logs[0].message.includes("<"));
+  minutes(1);
+  await tick();
+  assert.equal(t.sent.length, 2);
+  minutes(1);
+  await tick();
+  assert.deepEqual(t.sent[2].map((v) => v.vn), t.sent[1].map((v) => v.vn));
+  assert.deepEqual([runs().done, runs().error, left()], [true, null, { [D]: 0 }]);
+});
+
+autoTest("ขัดข้องต่อเนื่อง: หยุดที่ 5 ครั้งรวมทุกวัน", async () => {
+  auto({ [D]: 1, "2026-12-21": 1 }, { first_enabled_on: "2026-12-21" });
+  t.onLogin = () => gateway(502);
+  for (let i = 0; i < 20; i++) {
+    await tick();
+    minutes(1);
+  }
+  assert.equal(t.events.filter((e) => e === "LOGIN").length, 5);
+  assert.deepEqual([runs().done, runs().attempts], [true, 5]);
+  assert.match(runs().error, /5 ครั้ง/);
+  assert.match(runs().dates[0].error, /HTTP 502 \(หน้า HTML/);
+});
+
+autoTest("key ใช้ไม่ได้ (401/403) = หยุดทั้งรอบ ไม่ลองใหม่", async () => {
+  for (const status of [401, 403]) {
+    auto({ [D]: 1, "2026-12-21": 1 }, { first_enabled_on: "2026-12-21" });
+    t.events.length = 0;
+    t.onLogin = () => Response.json({ message: "bad key" }, { status });
+    await tick();
+    minutes(5);
+    await tick();
+    assert.deepEqual(t.events.filter((e) => e !== "INSERT"), ["LOGIN"]);
+    assert.match(runs().error, /MOPH_WAIT_API_KEY/);
+  }
+});
+
+autoTest("VN ที่ไม่รับ: ไม่ส่งซ้ำในรอบเดียวกัน ไม่กันวันอื่น ; รอบถัดไปลองใหม่", async () => {
+  auto({ [D]: 60, "2026-12-21": 2 }, { first_enabled_on: "2026-12-21" });
+  const bad = vnOf(0);
+  t.onSend = (data, n) => {
+    if (n === 2) return gateway(502);
+    const rows = data.map((v, i) => ({ status: v.vn === bad ? 400 : 200, message: "x", rowno: i + 1, vn: v.vn }));
+    return Response.json({ status: 200, result: { rows } });
+  };
+  await tick();
+  minutes(2);
+  await tick();
+  assert.deepEqual(t.sent.slice(2).map((d) => d.length), [10, 2]); // ที่เหลือของ D ไม่มี VN ที่ไม่รับ แล้วต่อวันก่อนหน้า
+  assert.equal(t.sent[2].some((v) => v.vn === bad), false);
+  assert.deepEqual([runs().done, runs().attempts, left()], [true, 1, { [D]: 1, "2026-12-21": 1 }]);
+  assert.match(runs().dates[0].error, /ไม่รับ 1 visit/);
+  assert.deepEqual(t.schedule.complete_dates, []);
+  minutes(1438);
+  t.sent.length = 0;
+  t.onSend = (data) => accept(data);
+  await tick();
+  assert.deepEqual(t.sent.map((d) => d.map((v) => v.vn)), [[bad], [bad]]);
+  assert.deepEqual(t.schedule.complete_dates, [D, "2026-12-21"]);
+});
+
+autoTest("ไม่รับทั้งชุด: ไม่วนส่งวันเดิม ไปวันถัดไป", async () => {
+  auto({ [D]: 100, "2026-12-21": 1 }, { first_enabled_on: "2026-12-21" });
+  t.onSend = (data, n) => accept(data, n === 1 ? 400 : 200);
+  await tick();
+  assert.deepEqual(t.sent.map((d) => d.length), [50, 1]);
+  assert.deepEqual([runs().done, left()], [true, { [D]: 100, "2026-12-21": 0 }]);
+});
+
+autoTest("หมดช่วงเวลา: ข้ามเที่ยงคืนยังเป็นรอบเดิม ไม่เริ่มชุดที่ไม่ทันก่อน 00:13", async () => {
+  auto({ [D]: 1000 });
+  const at = [];
+  t.onSend = (data) => {
+    at.push(Date.now());
+    minutes(2);
+    return accept(data);
+  };
+  await tick();
+  assert.ok(at.at(-1) > th("2026-12-23 00:00"));
+  assert.ok(at.at(-1) + 190_000 <= th("2026-12-23 00:13"));
+  assert.deepEqual([runs().date, runs().done, runs().attempts], [D, true, 0]);
+  assert.match(runs().error, /หมดช่วงเวลา/);
+  assert.equal(left()[D], 1000 - at.length * 50);
+  await tick();
+  assert.equal(t.sent.length, at.length);
+});
+
+autoTest("restart ระหว่างรอบ: ทำต่อเฉพาะที่เหลือ ไม่นับครั้งใหม่ ; พ้นช่วงแล้วไม่ทำ", async () => {
+  auto({ [D]: 100 });
+  const query = t.query;
+  t.onSend = (data, n) => {
+    if (n === 2) t.query = () => { throw new Error("killed"); }; // โปรเซสตาย: เขียนอะไรต่อไม่ได้
+    return accept(data);
+  };
+  await assert.rejects(tick());
+  t.query = query;
+  assert.equal(runs().done, false);
+  t.onSend = (data) => accept(data);
+  t.logs[0].status = "unknown"; // ชุดแรกบันทึกแล้ว ชุดสองไม่รู้ผล
+  minutes(1);
+  await tick();
+  assert.deepEqual(t.sent.slice(2).map((d) => d.length), [50]);
+  assert.deepEqual([runs().done, left()], [true, { [D]: 0 }]);
+  auto({ [D]: 1 }, { last_run: { ...runs(), done: false } }, "2026-12-23 00:13");
+  t.events.length = 0;
+  await tick();
+  assert.deepEqual(t.events, []);
+});
+
+autoTest("มีคนส่งเองอยู่ = รอนาทีถัดไป ไม่นับครั้ง ; สองโปรเซสพร้อมกันส่งครั้งเดียว", async () => {
+  auto({ [D]: 1 });
+  t.locked = true;
+  await tick();
+  assert.deepEqual([t.events, runs().attempts, runs().done], [[], 0, false]);
+  t.locked = false;
+  minutes(1);
+  await Promise.all([tick(), tick()]);
+  assert.equal(t.sent.length, 1);
+  assert.equal(runs().done, true);
+});
+
+autoTest("ปิดหรือพักระหว่างส่ง: จบชุดที่กำลังส่งแล้วหยุด ไม่ไปวันอื่น ; เปิดใหม่ในช่วงเวลาเดิมทำต่อ", async () => {
+  for (const o of [{ enabled: false }, { paused_until: D }]) {
+    auto({ [D]: 100, "2026-12-21": 1 }, { first_enabled_on: "2026-12-21" });
+    t.logs.length = t.sent.length = 0;
+    t.onSend = (data, n) => {
+      if (n === 1) Object.assign(t.schedule, o);
+      return accept(data);
+    };
+    await tick();
+    assert.deepEqual(t.sent.map((d) => d.length), [50]);
+    assert.deepEqual([t.logs[0].status, t.logs[0].accepted_n, runs().done, runs().attempts], ["partial", 50, false, 0]);
+    assert.match(t.logs[0].message, /ปิดหรือพัก.*เหลือ 50 visit/);
+    minutes(1);
+    await tick();
+    assert.equal(t.sent.length, 1);
+    Object.assign(t.schedule, { enabled: true, paused_until: null });
+    await tick();
+    assert.deepEqual([t.sent.map((d) => d.length), runs().done], [[50, 50, 1], true]);
+  }
+});
+
+autoTest("หลังพักหรือขัดข้องหลายวัน: ตามเก็บถึง 14 วัน เก่าก่อน ; วันที่ครบแล้วไม่อ่าน HOSxP ; ไม่ก่อนวันที่เปิดครั้งแรก เว้นแต่เคยส่ง", async () => {
+  const all = Object.fromEntries(Array.from({ length: 22 }, (_, i) => [`2026-12-${String(i + 1).padStart(2, "0")}`, 1]));
+  auto(all, { first_enabled_on: "2026-12-13", complete_dates: ["2026-12-01", "2026-12-14", "2026-12-15", "2026-12-16"] });
+  const log = (date, o) => t.logs.push({ id: String(t.logs.length + 1), date, scope: "single", by: "ก", visits_n: 1, accepted_n: 1, rejected_n: 0, status: "sent", payload: null, failed: [], ...o });
+  log("2026-12-07"); // เกิน 14 วัน
+  log("2026-12-09");
+  log("2026-12-10", { scope: "all" }); // คนส่งครบแล้ว
+  await tick();
+  const order = [D, "2026-12-21", "2026-12-20", "2026-12-19", "2026-12-09", "2026-12-13", "2026-12-17", "2026-12-18"];
+  assert.deepEqual(t.read, order);
+  assert.deepEqual(t.logs.slice(3).map((l) => l.date), order);
+  assert.equal(runs().done, true);
+  // คืนถัดไปเหลือแค่วันล่าสุด
+  t.read.length = 0;
+  minutes(1440);
+  await tick();
+  assert.deepEqual(t.read, ["2026-12-23", D, "2026-12-21", "2026-12-20"]);
+});
+
+autoTest("บันทึกผลไม่ได้หลังส่ง = ไม่ถือว่าครบ ลองใหม่จากประวัติ", async () => {
+  auto({ [D]: 1 });
+  const query = t.query;
+  t.query = (sql, p) => {
+    if (sql.includes("finished_at")) throw new Error("lost");
+    return query(sql, p);
+  };
+  await tick();
+  t.query = query;
+  assert.deepEqual([runs().done, runs().attempts, left()], [false, 1, { [D]: null }]);
+});
+
+const put = async (body) => {
+  const res = await schedule.PUT(new Request("http://x/api", { method: "PUT", body: JSON.stringify(body) }));
+  return { status: res.status, body: await res.json() };
+};
+
+autoTest("PUT ตั้งค่า: 401/403/400/409/503 ไม่เขียน ; เปิดครั้งแรกจดวันไว้ ปิดแล้วเปิดใหม่ไม่เปลี่ยน", async () => {
+  auto({}, { enabled: false, first_enabled_on: null });
+  const BODY = { enabled: true, send_time: "15:00", paused_until: "2026-12-25", his_connect_off: true, updated_at: UPDATED };
+  const before = structuredClone(t.schedule);
+  t.session = null;
+  assert.equal((await put(BODY)).status, 401);
+  t.session = { user: { name: "ก", role: "user", userId: "7" } };
+  assert.equal((await put(BODY)).status, 403);
+  t.session = { user: { name: "ข", role: "admin", userId: "8" } };
+  for (const b of [null, { ...BODY, send_time: "05:00" }, { ...BODY, paused_until: "2026-12-21" }, { ...BODY, his_connect_off: false }, { ...BODY, updated_at: undefined }, { ...BODY, updated_at: "x" }]) {
+    assert.equal((await put(b)).status, 400, JSON.stringify(b));
+  }
+  assert.equal((await put({ ...BODY, updated_at: "2026-12-20 09:00:00+07" })).status, 409);
+  assert.deepEqual(t.schedule, before);
+  assert.equal((await put(BODY)).status, 200);
+  assert.deepEqual([t.schedule.enabled, t.schedule.send_time, t.schedule.paused_until, t.schedule.first_enabled_on, t.schedule.updated_by], [true, "15:00", "2026-12-25", D, "ข"]);
+  minutes(1440);
+  assert.equal((await put({ ...BODY, enabled: false, paused_until: null })).status, 200);
+  assert.equal((await put(BODY)).status, 200);
+  assert.equal(t.schedule.first_enabled_on, D);
+  t.schedule = null;
+  const r = await put(BODY);
+  assert.equal(r.status, 503);
+  assert.match(r.body.error, /202612221800/);
+});
+
+autoTest("GET ตั้งค่า: ทุกคนที่ login เห็นสถานะ ; ยังไม่รัน migration บอกชื่อไฟล์ ส่วนอื่นใช้ได้ ; อ่านประวัติไม่ได้ไม่บอกว่าครบ", async () => {
+  const read = async () => { const res = await schedule.GET(); return { status: res.status, body: await res.json() }; };
+  auto({}, { paused_until: "2026-12-24", first_enabled_on: "2026-12-20" }, `${D} 10:00`);
+  t.session = null;
+  assert.equal((await read()).status, 401);
+  t.session = { user: { name: "ก", role: "user", userId: "7" } };
+  delete process.env.MOPH_WAIT_API_KEY;
+  let g = await read();
+  noSecrets(g);
+  assert.deepEqual([g.body.next, g.body.schedule.paused_until, g.body.can_edit, g.body.incomplete], ["2026-12-25 23:50", "2026-12-24", false, ["2026-12-20", "2026-12-21"]]);
+  assert.match(g.body.target_error, /MOPH_WAIT_API_KEY/);
+  t.sentDates = missingTable;
+  assert.equal((await read()).body.incomplete, null);
+  t.schedule = null;
+  g = await read();
+  assert.deepEqual([g.status, g.body.schedule, g.body.next, g.body.last], [200, null, null, null]);
+  assert.match(g.body.error, /202612221800_opd_wait_moph_schedule\.sql/);
+  t.his = () => t.rows;
+  assert.equal((await get()).status, 200);
 });

@@ -12,6 +12,7 @@ import { dayBefore, isIsoDate } from "@/app/api/opd/wait-board/wait-board";
 import { SqlButton } from "@/components/sql-button/sql-button";
 import { DIAG_SQL, MAX_BYTES, STAGE_SQL, VISIT_SQL, type MophSend, type SendScope, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
 import { primary } from "../wait-board/shared";
+import { ScheduleBar } from "./schedule-bar";
 import { SendForm, SendHistory, sendMoph, type Result } from "./send";
 
 const STAGES = ["SCR", "PE", "LAB", "XRAY", "DRUG", "CASH"];
@@ -158,6 +159,7 @@ export function WaitMoph({ title }: { title: ReactNode }) {
         </div>
       </div>
       {reason && <p id="wait-moph-reason" className="mt-1 text-right text-sm text-muted">{reason}</p>}
+      <ScheduleBar />
 
       <div className="mt-6 space-y-8" aria-busy={loading}>
         {result && <AuthNotice tone={result.tone}><span className="min-w-0 wrap-anywhere">{result.text}</span></AuthNotice>}

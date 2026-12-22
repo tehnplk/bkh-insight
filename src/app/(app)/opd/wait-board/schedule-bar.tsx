@@ -9,7 +9,7 @@ import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { Skeleton, btn, focusRing, useJson } from "@/app/(app)/fund/_components/ui";
 import { MAX_ROUNDS, TARGET_LABEL, WINDOW_MIN, neverFullDay, roundsError, type Round, type Schedule, type ScheduleResponse, type Target } from "@/app/api/opd/wait-board/schedule/schedule";
-import { primary, thaiTime } from "./shared";
+import { primary, saveSettings, thaiTime, type Saved } from "./shared";
 
 // รอบส่งอัตโนมัติ: แถบสถานะบนหน้า และ modal ตั้งค่า (แก้ได้เฉพาะ admin)
 
@@ -18,18 +18,6 @@ const selectCls = `h-9 rounded-md border border-line bg-surface pl-2 text-sm fon
 const two = (n: number) => String(n).padStart(2, "0");
 const HOURS = Array.from({ length: 24 }, (_, i) => two(i));
 const MINUTES = Array.from({ length: 60 }, (_, i) => two(i));
-
-type Saved = { ok: true } | { ok: false; error: string; reload: boolean };
-async function save(body: Pick<Schedule, "enabled" | "rounds" | "skip" | "skip_weekend" | "updated_at">): Promise<Saved> {
-  try {
-    const res = await fetch(API, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (res.ok) return { ok: true };
-    const error = (await res.json().catch(() => null))?.error ?? `บันทึกไม่สำเร็จ (HTTP ${res.status})`;
-    return { ok: false, error: res.status === 409 ? `${error} ค่าด้านล่างเป็นค่าล่าสุด ตรวจแล้วแก้ใหม่` : error, reload: res.status === 409 };
-  } catch {
-    return { ok: false, error: "ไม่ได้รับคำตอบจากระบบ ไม่ทราบว่าบันทึกแล้วหรือไม่ ค่าด้านล่างเป็นค่าล่าสุดจากระบบ", reload: true };
-  }
-}
 
 /** รอบใหม่: ชั่วโมงแรกตั้งแต่ 06:00 ที่ยังไม่มีรอบ */
 const newRound = (rounds: Round[]): Round => ({
@@ -49,7 +37,8 @@ function Form({ data, schedule, onDone }: { data: ScheduleResponse; schedule: Sc
 
   async function onSave() {
     setSaving(true);
-    onDone(await save({ enabled, rounds, skip, skip_weekend: skipWeekend, updated_at: schedule.updated_at }));
+    const body: Pick<Schedule, "enabled" | "rounds" | "skip" | "skip_weekend" | "updated_at"> = { enabled, rounds, skip, skip_weekend: skipWeekend, updated_at: schedule.updated_at };
+    onDone(await saveSettings(API, body));
     setSaving(false);
   }
 

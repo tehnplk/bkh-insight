@@ -9,7 +9,7 @@ import { loadConfirmed, loadPayload, MIGRATION, NO_HOSPCODE, NO_ROWS, restOf, ru
 import { countStages, type MophSend, type SendReply, type WaitMophResponse } from "./moph";
 import { fingerprintOf, sendConfig } from "./send";
 
-// เวลารอคอยราย visit ของส่วนกลาง: ดู (ทุกคนที่ login) และส่งเอง (admin, ทั้งวัน 1 visit หรือเฉพาะที่เหลือ ของวันที่จบแล้ว) ; ไม่มีส่งอัตโนมัติ
+// เวลารอคอยราย visit ของส่วนกลาง: ดู (ทุกคนที่ login) และส่งเอง (admin, ทั้งวัน 1 visit หรือเฉพาะที่เหลือ ของวันที่จบแล้ว) ; ส่งอัตโนมัติทุกคืนอยู่ใน schedule/
 
 const HISTORY_SQL = `SELECT l.id, l.scope, l.vn, l.visits_n, l.chunks_n, l.chunks_done, l.accepted_n, l.rejected_n, l.status, l.http_status, l.message, l.sent_by, l.sent_at, l.payload IS NOT NULL AS has_payload,
   l.status = 'pending' AND l.sent_at > now() - interval '11 minutes' AS running,

@@ -460,12 +460,15 @@ test("register: เฉพาะ nodejs + production นอก next build ; เ�
     await register();
     const timer = globalThis.__opdWaitTimer;
     assert.equal(timer.hasRef(), false);
+    assert.equal(globalThis.__opdWaitMophTimer.hasRef(), false);
     await register();
     startRunner();
     assert.equal(globalThis.__opdWaitTimer, timer);
   } finally {
-    clearInterval(globalThis.__opdWaitTimer);
-    delete globalThis.__opdWaitTimer;
+    for (const k of ["__opdWaitTimer", "__opdWaitMophTimer"]) {
+      clearInterval(globalThis[k]);
+      delete globalThis[k];
+    }
     for (const k of ["NEXT_RUNTIME", "NODE_ENV", "NEXT_PHASE"]) if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k];
   }
 });
