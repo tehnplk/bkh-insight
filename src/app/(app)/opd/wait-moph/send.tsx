@@ -197,13 +197,13 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
                   <td className={`${td} ${num}`}>{formatCount(h.visits_n - h.accepted_n - h.rejected_n)}</td>
                   <td className={`${td} font-medium whitespace-nowrap ${STATUS[h.status].tone}`}>{STATUS[h.status].label}</td>
                   <td className={`${td} max-w-[48ch] min-w-60 text-xs text-muted`}>
-                    {h.message && <p className="break-words">{h.message}</p>}
+                    {h.message && <p className="wrap-anywhere">{h.message}</p>}
                     {h.failed.length > 0 && (
                       <details>
                         <summary className={`cursor-pointer rounded text-foreground ${focusRing}`}>VN ที่ไม่ยืนยันว่ารับ {formatCount(h.failed.length)} ราย</summary>
                         <ul className="mt-1 max-h-60 space-y-1 overflow-y-auto">
                           {h.failed.map((f) => (
-                            <li key={f.vn} className="break-words">
+                            <li key={f.vn} className="wrap-anywhere">
                               <span className="text-foreground tabular-nums">{f.vn}</span>
                               {f.status && ` · ${f.status}`}
                               {f.message && ` · ${f.message}`}

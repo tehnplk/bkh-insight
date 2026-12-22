@@ -77,11 +77,25 @@ function apiText(text: string, secrets: string[]) {
   const body = parseJson(text);
   return clean((isObj(body) && messageOf(body)) || text, secrets);
 }
+/** คำตอบดิบไว้ตรวจรูปแบบ (ยังไม่ผ่าน clean) ; ยาวเกินที่เก็บ = ชื่อช่องนำหน้า เพราะท้าย JSON จะถูกตัด */
+const raw = (o: Obj) => {
+  const s = JSON.stringify(o);
+  return s.length > TEXT_MAX ? `ช่อง ${Object.keys(o).join(", ")} ; ${s}` : s;
+};
+/** คำตอบทั้งก้อน ยกเว้นแถวราย VN ที่เหลือแค่จำนวน */
+function replyText(text: string, secrets: string[]) {
+  const body = parseJson(text);
+  if (!isObj(body) || Array.isArray(body)) return clean(text, secrets);
+  const { result, ...top } = body;
+  if (!isObj(result) || Array.isArray(result)) return clean(raw(body), secrets);
+  const inner = Object.entries(result).map(([k, v]) => [`result.${k}`, k === "rows" && Array.isArray(v) ? `${v.length} แถว` : v]);
+  return clean(raw({ ...top, ...Object.fromEntries(inner) }), secrets);
+}
 /** เอกสารไม่ระบุค่า status รายแถว จึงนับว่ารับเฉพาะค่าที่รู้แน่ */
 const isOk = (s: unknown) => ["200", "201", "true", "success", "ok"].includes(show(s).trim().toLowerCase());
 
 export type ChunkResult = { accepted: number; rejected: number; failed: FailedRow[]; complete: boolean };
-/** ผลราย VN ของหนึ่งชุด ; complete = มีผลตรงจำนวนและครบทุก VN ที่ส่ง */
+/** ผลราย VN ของหนึ่งชุด ; complete = มีผลตรงจำนวนและทุก VN ที่ส่งมี status (ไม่มี status = ไม่ทราบผล ไม่นับว่าไม่รับ) */
 export function parseReply(text: string, vns: string[], secrets: string[] = []): ChunkResult {
   const body = parseJson(text);
   const result = isObj(body) && isObj(body.result) ? body.result.rows : null;
@@ -92,15 +106,20 @@ export function parseReply(text: string, vns: string[], secrets: string[] = []):
     if (!byVn.has(vn) || !isOk(r.status)) byVn.set(vn, r); // VN ซ้ำ: ผลที่ไม่ผ่านชนะ
   }
   const out: ChunkResult = { accepted: 0, rejected: 0, failed: [], complete: rows.length === vns.length };
-  for (const vn of vns) {
+  for (const [i, vn] of vns.entries()) {
     const r = byVn.get(vn);
     if (!r) {
       out.complete = false;
-      if (rows.length) out.failed.push({ vn, status: null, message: "คำตอบไม่มีผลของ VN นี้" });
+      // แถวลำดับเดียวกันที่ VN ไม่ตรง: เก็บไว้ดูว่าส่วนกลางตอบ VN รูปแบบใด
+      const stray = rows[i] && !vns.includes(show(rows[i].vn).trim()) ? ` ; แถวที่ ${i + 1}: ${raw(rows[i])}` : "";
+      if (rows.length) out.failed.push({ vn, status: null, message: clean(`คำตอบไม่มีผลของ VN นี้${stray}`, secrets) });
     } else if (isOk(r.status)) out.accepted++;
-    else {
+    else if (!show(r.status).trim()) {
+      out.complete = false;
+      out.failed.push({ vn, status: "ไม่ระบุสถานะ", message: clean(raw(r), secrets) });
+    } else {
       out.rejected++;
-      out.failed.push({ vn, status: clean(show(r.status), secrets).slice(0, 50) || "ไม่ระบุ", message: clean(messageOf(r), secrets) || null });
+      out.failed.push({ vn, status: clean(show(r.status), secrets).slice(0, 50), message: clean(messageOf(r) || raw(r), secrets) });
     }
   }
   return out;
@@ -164,7 +183,7 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
       stop = `ไม่ได้รับคำตอบ: ${clean(res.text, secrets)}`;
     } else if (!res.ok) {
       unsure = res.http >= 500; // gateway หมดเวลาหรือล้มหลังรับข้อมูลไปแล้วก็ได้
-      stop = `HTTP ${res.http} ${apiText(res.text, secrets)}`.trim();
+      stop = `HTTP ${res.http} ${replyText(res.text, secrets)}`.trim();
     } else {
       const r = parseReply(res.text, chunks[i].map((v) => v.vn), secrets);
       sum.chunks_done++;
@@ -173,10 +192,9 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
       await onChunk({ ...sum }, r.failed);
       if (!r.complete) {
         unsure = true;
-        stop = "ตอบรับแล้วแต่ไม่ได้ผลราย VN ครบ";
-        // ไม่มีผลราย VN เลย: เก็บข้อความที่ตอบไว้ดูว่ารูปแบบเป็นอย่างไร
-        if (!r.accepted && !r.failed.length) stop = `${stop} ${apiText(res.text, secrets)}`.trim();
+        stop = "ส่วนกลางตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ";
       } else if (!r.accepted) stop = "ไม่มีรายใดที่ส่วนกลางยืนยันว่ารับ";
+      if (stop) stop += ` คำตอบ: ${replyText(res.text, secrets) || "ว่าง"}`;
     }
   }
   const count = (list: MophVisit[][]) => list.reduce((n, c) => n + c.length, 0);
