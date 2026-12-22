@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import net from "node:net";
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import ts from "typescript";
 
@@ -39,7 +39,7 @@ const STUBS = {
     export class InsightBusyError extends Error {}
     export const escapeLike = null, insightTransaction = null, insightExecute = null;
     export const hisQuery = async (sql, params) => globalThis.t.his(sql, params);
-    export const insightQuery = async (sql, params) => (sql.includes("json_array_elements") ? globalThis.t.stored(sql, params) : globalThis.t.history(params, sql));
+    export const insightQuery = async (sql, params) => (sql.includes("sha256") ? globalThis.t.confirmed(params) : sql.includes("json_array_elements") ? globalThis.t.stored(sql, params) : globalThis.t.history(params, sql));
     export const insightExclusive = async (key, ms, fn) => {
       if (globalThis.t.locked) throw new InsightBusyError(key);
       globalThis.t.locked = true;
@@ -66,7 +66,8 @@ registerHooks({
 });
 const { GET, POST } = await import("./route.ts");
 const { GET: PAYLOAD } = await import("./payload/route.ts");
-const { chunkVisits, clean, parseReply, sendConfig } = await import("./send.ts");
+const { chunkVisits, clean, fingerprintOf, parseReply, sendConfig } = await import("./send.ts");
+const { confirmedOf } = await import("./job.ts");
 const { maybeReceived } = await import("./moph.ts");
 const { VISIT_SQL } = await import("./moph.ts");
 const { dayBefore } = await import("../wait-board/wait-board.ts");
@@ -98,7 +99,12 @@ beforeEach(() => {
     rows: visits(3),
     his: (sql, [date]) => { assert.match(date, /^\d{4}-\d{2}-\d{2}$/); return sql === VISIT_SQL ? t.rows : []; },
     // เหมือน SQL จริง: มีแค่ช่องที่ SELECT
-    history: () => t.logs.toReversed().map(({ payload, ...l }) => ({ ...l, has_payload: payload !== null, failed: [] })),
+    history: () => t.logs.toReversed().map(({ payload, ...l }) => ({ ...l, has_payload: payload !== null, running: l.status === "pending" })),
+    // ผลเดียวกับ SENT_SQL
+    confirmed: () => t.logs.filter((l) => l.payload).map((l) => {
+      const list = JSON.parse(l.payload);
+      return { status: l.status, accepted_n: l.accepted_n, failed: l.failed.map((f) => f.vn), vns: list.map((v) => v.vn), fps: list.map((v) => fingerprintOf([v])) };
+    }),
     stored(sql, [id, vn]) {
       const log = t.logs.find((l) => l.id === id);
       if (!log) return [];
@@ -106,14 +112,17 @@ beforeEach(() => {
       return [{ stored: !!list, ...(vn ? { visit: list?.find((v) => v.vn === vn) ?? null } : { vns: list?.map((v) => v.vn) ?? null }) }];
     },
     query(sql, p) {
+      if (sql.includes("sha256")) return t.confirmed(p);
       if (sql.startsWith("SELECT id")) return t.logs.length ? [{ id: t.logs.at(-1).id }] : [];
       if (sql.startsWith("INSERT INTO opd_wait_moph_send_row")) {
-        t.failed.push(...p[1].map((vn, i) => ({ vn, status: p[2][i], message: p[3][i] })));
+        const rows = p[1].map((vn, i) => ({ vn, status: p[2][i], message: p[3][i] }));
+        t.failed.push(...rows);
+        t.logs.find((l) => l.id === p[0]).failed.push(...rows);
         return [];
       }
       if (sql.startsWith("INSERT")) {
         t.events.push("INSERT");
-        t.logs.push({ id: String(t.logs.length + 1), date: p[0], scope: p[1], vn: p[2], visits_n: p[3], chunks_n: p[4], by: p[5], user: p[6], payload: p[7], status: "pending", chunks_done: 0, accepted_n: 0, rejected_n: 0 });
+        t.logs.push({ id: String(t.logs.length + 1), date: p[0], scope: p[1], vn: p[2], visits_n: p[3], chunks_n: p[4], by: p[5], user: p[6], payload: p[7], failed: [], status: "pending", chunks_done: 0, accepted_n: 0, rejected_n: 0 });
         return [{ id: t.logs.at(-1).id }];
       }
       const log = t.logs.find((l) => l.id === p[0]);
@@ -144,10 +153,10 @@ const post = async (body) => {
   return out;
 };
 /** ดูหน้าแล้วส่งตามที่เห็น */
-const viewAndPost = async (vn) => {
+const viewAndPost = async (vn, scope = vn ? "single" : "all") => {
   const { body } = await get();
-  const fingerprint = vn ? body.visit_fingerprints[body.data.findIndex((v) => v.vn === vn)] : body.fingerprint;
-  return post({ date: DAY, vn, fingerprint, seen: body.history?.[0]?.id ?? null });
+  const fingerprint = vn ? body.visit_fingerprints[body.data.findIndex((v) => v.vn === vn)] : scope === "rest" ? body.send.rest.fingerprint : body.fingerprint;
+  return post({ date: DAY, scope, vn, fingerprint, seen: body.history?.[0]?.id ?? null });
 };
 
 /* ---------- ตั้งค่า ---------- */
@@ -174,9 +183,9 @@ test("sendConfig: ปลายทางมีแค่ host จริงแบ�
 
 /* ---------- แบ่งชุดและอ่านคำตอบ ---------- */
 
-test("chunkVisits: ไม่เกิน 200 และต่ำกว่าเพดานขนาด ครบทุก visit ลำดับเดิม", () => {
-  const list = visits(401);
-  assert.deepEqual(chunkVisits(list).map((c) => c.length), [200, 200, 1]);
+test("chunkVisits: ไม่เกิน 50 และต่ำกว่าเพดานขนาด ครบทุก visit ลำดับเดิม", () => {
+  const list = visits(101);
+  assert.deepEqual(chunkVisits(list).map((c) => c.length), [50, 50, 1]);
   const max = 2000;
   const small = chunkVisits(list, max);
   assert.ok(small.length > 3);
@@ -252,33 +261,33 @@ test("clean: ตัด key ปิดเลขบัตรทั้งแบบ�
 test("ไม่ login = 401 ; ไม่ใช่ admin ดูได้แต่ส่งไม่ได้ (403)", async () => {
   t.session = null;
   assert.equal((await get()).status, 401);
-  assert.equal((await post({ date: DAY, fingerprint: FP })).status, 401);
+  assert.equal((await post({ date: DAY, scope: "all", fingerprint: FP })).status, 401);
   t.session = { user: { name: "ก", role: "user", userId: "7" } };
   const g = await get();
   assert.equal(g.status, 200);
   assert.equal(g.body.send, null);
-  assert.equal((await post({ date: DAY, fingerprint: g.body.fingerprint })).status, 403);
+  assert.equal((await post({ date: DAY, scope: "all", fingerprint: g.body.fingerprint })).status, 403);
   assert.deepEqual(t.events, []);
 });
 
 test("ส่งทั้งวัน: token ครั้งเดียว ทีละชุด บันทึก pending ก่อน แล้วบันทึกผล", async () => {
-  t.rows = visits(401);
+  t.rows = visits(101);
   t.onLogin = (b) => {
     assert.deepEqual(b, { api_key: KEY, secret_key: SECRET, apiKey: KEY, secretKey: SECRET, hospcode: "11251" });
     assert.equal(t.logs[0].status, "pending");
-    assert.equal(JSON.parse(t.logs[0].payload).length, 401); // เก็บก่อนส่ง
+    assert.equal(JSON.parse(t.logs[0].payload).length, 101); // เก็บก่อนส่ง
     return Response.json({ token: TOKEN });
   };
   const g = await get();
-  assert.deepEqual(g.body.send, { reason: null, target: "127.0.0.1:9" });
+  assert.deepEqual(g.body.send, { reason: null, target: "127.0.0.1:9", rest: null });
   const r = await viewAndPost();
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { status: "sent", message: null, accepted_n: 401, rejected_n: 0, visits_n: 401, logged: true });
+  assert.deepEqual(r.body, { status: "sent", message: null, accepted_n: 101, rejected_n: 0, visits_n: 101, logged: true });
   assert.deepEqual(t.events, ["INSERT", "LOGIN", "SEND", "SEND", "SEND"]);
-  assert.deepEqual(t.sent.map((d) => d.length), [200, 200, 1]);
+  assert.deepEqual(t.sent.map((d) => d.length), [50, 50, 1]);
   assert.deepEqual(t.sent.flat(), g.body.data); // ส่งตรงกับที่แสดง
   const [l] = t.logs;
-  assert.deepEqual([l.date, l.scope, l.vn, l.visits_n, l.chunks_n, l.chunks_done, l.accepted_n, l.status, l.http_status, l.by, l.user], [DAY, "all", null, 401, 3, 3, 401, "sent", 200, "ผู้ดูแล", null]);
+  assert.deepEqual([l.date, l.scope, l.vn, l.visits_n, l.chunks_n, l.chunks_done, l.accepted_n, l.status, l.http_status, l.by, l.user], [DAY, "all", null, 101, 3, 3, 101, "sent", 200, "ผู้ดูแล", null]);
   assert.deepEqual(t.failed, []);
 });
 
@@ -286,14 +295,14 @@ test("ทดลองส่ง 1 visit: ส่งเฉพาะ VN นั้น
   const { body } = await get();
   const fingerprint = body.visit_fingerprints[1];
   t.rows = [{ ...t.rows[0], clinic_code: "002" }, ...t.rows.slice(1)]; // visit อื่นเปลี่ยน ไม่กระทบ
-  const r = await post({ date: DAY, vn: vnOf(1), fingerprint });
+  const r = await post({ date: DAY, scope: "single", vn: vnOf(1), fingerprint });
   assert.equal(r.body.status, "sent");
   assert.deepEqual(t.sent.map((d) => d.map((v) => v.vn)), [[vnOf(1)]]);
   assert.deepEqual([t.logs[0].scope, t.logs[0].vn, t.logs[0].visits_n], ["single", vnOf(1), 1]);
   // fingerprint ของทั้งวันใช้กับ visit เดียวไม่ได้ และกลับกัน
-  assert.equal((await post({ date: DAY, vn: vnOf(1), fingerprint: body.fingerprint, seen: "1" })).status, 409);
-  assert.equal((await post({ date: DAY, fingerprint, seen: "1" })).status, 409);
-  assert.equal((await post({ date: DAY, vn: "999", fingerprint, seen: "1" })).status, 400);
+  assert.equal((await post({ date: DAY, scope: "single", vn: vnOf(1), fingerprint: body.fingerprint, seen: "1" })).status, 409);
+  assert.equal((await post({ date: DAY, scope: "all", fingerprint, seen: "1" })).status, 409);
+  assert.equal((await post({ date: DAY, scope: "single", vn: "999", fingerprint, seen: "1" })).status, 400);
   assert.equal(t.sent.length, 1);
 });
 
@@ -344,10 +353,14 @@ test("ข้อมูลที่ส่ง: 401, ค่าผิดรูป 400
 });
 
 test("ค่าผิดรูป วันนี้ หรือวันอนาคต = 400 ไม่ส่ง ไม่บันทึก ; วันนี้ดูได้", async () => {
-  for (const b of [
+  for (const x of [
     { date: TODAY, fingerprint: FP }, { date: "9999-01-01", fingerprint: FP }, { date: "2026-02-30", fingerprint: FP }, { date: DAY }, { date: DAY, fingerprint: "x" },
     { date: DAY, fingerprint: FP, vn: "" }, { date: DAY, fingerprint: FP, vn: 1 }, { date: DAY, fingerprint: FP, vn: null }, { date: DAY, fingerprint: FP, vn: "1 OR 1" }, { date: DAY, fingerprint: FP, seen: 1 }, "{", "null",
-  ]) assert.equal((await post(b)).status, 400, JSON.stringify(b));
+    { date: DAY, fingerprint: FP, scope: "single" }, { date: DAY, fingerprint: FP, scope: undefined }, { date: DAY, fingerprint: FP, scope: "some" }, { date: DAY, fingerprint: FP, scope: "rest", vn: "1" },
+  ]) {
+    const b = typeof x === "string" ? x : { scope: "vn" in x ? "single" : "all", ...x };
+    assert.equal((await post(b)).status, 400, JSON.stringify(b));
+  }
   assert.match((await get(TODAY)).body.send.reason, /วันที่ผ่านมา/);
   assert.deepEqual(t.events, []);
 });
@@ -355,14 +368,14 @@ test("ค่าผิดรูป วันนี้ หรือวันอน
 test("409: HOSxP เปลี่ยน, มีการส่งใหม่กว่าที่เห็น, กดซ้อน", async () => {
   const { body } = await get();
   t.rows = visits(3, { clinic_code: "002" });
-  assert.equal((await post({ date: DAY, fingerprint: body.fingerprint })).status, 409);
+  assert.equal((await post({ date: DAY, scope: "all", fingerprint: body.fingerprint })).status, 409);
   t.rows = visits(3);
-  const both = await Promise.all([1, 2].map(() => post({ date: DAY, fingerprint: body.fingerprint, seen: null })));
+  const both = await Promise.all([1, 2].map(() => post({ date: DAY, scope: "all", fingerprint: body.fingerprint, seen: null })));
   assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
-  const stale = await post({ date: DAY, fingerprint: body.fingerprint, seen: null });
+  const stale = await post({ date: DAY, scope: "all", fingerprint: body.fingerprint, seen: null });
   assert.equal(stale.status, 409);
   assert.match(stale.body.error, /ประวัติ/);
-  assert.equal((await post({ date: DAY, fingerprint: body.fingerprint, seen: "1" })).status, 200); // เห็นการส่งครั้งก่อนแล้ว
+  assert.equal((await post({ date: DAY, scope: "all", fingerprint: body.fingerprint, seen: "1" })).status, 200); // เห็นการส่งครั้งก่อนแล้ว
   assert.equal(t.sent.length, 2);
 });
 
@@ -372,7 +385,7 @@ test("ปิดการส่ง: env ไม่ครบ = 503 บอกชื�
   assert.equal(g.body.visits, 3);
   assert.match(g.body.send.reason, /MOPH_WAIT_SEND_ENABLED/);
   assert.equal(g.body.send.target, null);
-  const r = await post({ date: DAY, fingerprint: g.body.fingerprint });
+  const r = await post({ date: DAY, scope: "all", fingerprint: g.body.fingerprint });
   assert.equal(r.status, 503);
   assert.match(r.body.error, /MOPH_WAIT_SEND_ENABLED/);
   assert.deepEqual(t.events, []);
@@ -386,7 +399,7 @@ test("ยังไม่รัน migration: ดูและดาวน์โ�
   assert.equal(g.body.history, null);
   assert.match(g.body.send.reason, /migration/);
   assert.deepEqual((await get(DAY, "&download=1")).body, { data: g.body.data });
-  const r = await post({ date: DAY, fingerprint: g.body.fingerprint });
+  const r = await post({ date: DAY, scope: "all", fingerprint: g.body.fingerprint });
   assert.equal(r.status, 503);
   assert.match(r.body.error, /migration/);
   assert.deepEqual(t.events, []);
@@ -412,9 +425,9 @@ test("login ไม่ผ่านหรือไม่ได้คำตอบ =
 });
 
 test("ชุดที่สองไม่ได้คำตอบหรือ 5xx = unknown ไม่ลองซ้ำ ไม่ส่งชุดถัดไป", async () => {
-  t.rows = visits(401);
+  t.rows = visits(101);
   for (const [fail, http, msg] of [
-    [() => { throw new DOMException("x", "TimeoutError"); }, null, /60 วินาที/],
+    [() => { throw new DOMException("x", "TimeoutError"); }, null, /180 วินาที/],
     [() => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }); }, null, /ECONNRESET/],
     [() => new Response(`gateway ${TOKEN}`, { status: 504 }), 504, /HTTP 504 gateway \*\*\*/],
   ]) {
@@ -422,7 +435,7 @@ test("ชุดที่สองไม่ได้คำตอบหรือ 5
     t.onSend = (data, n) => (n === 2 ? fail() : accept(data));
     const r = await viewAndPost();
     assert.equal(r.status, 200);
-    assert.deepEqual([r.body.status, r.body.accepted_n], ["unknown", 200]);
+    assert.deepEqual([r.body.status, r.body.accepted_n], ["unknown", 50]);
     assert.match(r.body.message, msg);
     assert.match(r.body.message, /ชุดที่ 2 จาก 3.*เหลือ 1 visit/);
     assert.equal(/ไม่สำเร็จ|ล้มเหลว/.test(r.body.message), false);
@@ -432,28 +445,28 @@ test("ชุดที่สองไม่ได้คำตอบหรือ 5
 });
 
 test("4xx/3xx: ชุดแรก = rejected, หลังมีชุดที่รับแล้ว = partial ; หยุดทันที", async () => {
-  t.rows = visits(201);
+  t.rows = visits(51);
   t.onSend = () => new Response("bad", { status: 302 });
   assert.equal((await viewAndPost()).body.status, "rejected");
   assert.equal(t.sent.length, 1);
   t.logs.length = t.sent.length = 0;
   t.onSend = (data, n) => (n === 2 ? Response.json({ messag: "too large" }, { status: 413 }) : accept(data));
   const r = await viewAndPost();
-  assert.deepEqual([r.body.status, r.body.accepted_n], ["partial", 200]);
+  assert.deepEqual([r.body.status, r.body.accepted_n], ["partial", 50]);
   assert.match(r.body.message, /HTTP 413 .*too large/);
 });
 
 test("ผลราย VN: รายที่ไม่รับบันทึกแยก และส่งชุดถัดไปต่อ", async () => {
-  t.rows = visits(201);
+  t.rows = visits(51);
   t.onSend = (data, n) => Response.json({ result: { rows: data.map((v, i) => ({ vn: v.vn, status: n === 1 && i === 0 ? 422 : 200, message: `m ${TOKEN}` })) } });
   const r = await viewAndPost();
-  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.rejected_n, r.body.message], ["partial", 200, 1, null]);
+  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.rejected_n, r.body.message], ["partial", 50, 1, null]);
   assert.deepEqual(t.failed, [{ vn: vnOf(0), status: "422", message: "m ***" }]);
   assert.equal(t.sent.length, 2);
 });
 
 test("HTTP 200 แต่ไม่ได้ผลราย VN ครบ หรือไม่มีรายใดยืนยัน: ไม่บอกว่าสำเร็จ หยุดส่ง และส่งซ้ำต้องยืนยัน", async () => {
-  t.rows = visits(201);
+  t.rows = visits(51);
   t.onSend = () => Response.json({ status: 200, message: "saved" });
   const r = await viewAndPost();
   assert.deepEqual([r.body.status, r.body.accepted_n], ["unknown", 0]);
@@ -467,32 +480,32 @@ test("HTTP 200 แต่ไม่ได้ผลราย VN ครบ หรื
 });
 
 test("คำตอบจริงของส่วนกลาง: ส่ง 1 visit และหลายชุดจบเป็น sent ไม่มี VN ค้าง", async () => {
-  t.rows = visits(401);
+  t.rows = visits(101);
   t.onSend = (data) => Response.json(real(data));
   assert.deepEqual((await viewAndPost(vnOf(3))).body, { status: "sent", message: null, accepted_n: 1, rejected_n: 0, visits_n: 1, logged: true });
   t.sent.length = 0;
-  assert.deepEqual((await viewAndPost()).body, { status: "sent", message: null, accepted_n: 401, rejected_n: 0, visits_n: 401, logged: true });
-  assert.deepEqual(t.sent.map((d) => d.length), [200, 200, 1]);
+  assert.deepEqual((await viewAndPost()).body, { status: "sent", message: null, accepted_n: 101, rejected_n: 0, visits_n: 101, logged: true });
+  assert.deepEqual(t.sent.map((d) => d.length), [50, 50, 1]);
   assert.deepEqual([t.logs[1].status, t.logs[1].chunks_done, t.failed], ["sent", 3, []]);
 });
 
 test("แถวไม่มี status: unknown ไม่ใช่ไม่รับ หยุดชุดถัดไป เก็บแถวดิบและส่วนหัวของคำตอบ", async () => {
-  t.rows = visits(201);
+  t.rows = visits(51);
   t.onSend = (data) => Response.json({ status: 200, message: `done ${TOKEN} 1234567890123`, result: { total: 200, rows: data.map((v, i) => ({ vn: v.vn, ...(i ? { status: 200 } : { visit_id: `11251-${v.vn}` }) })) } });
   const r = await viewAndPost();
-  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.rejected_n], ["unknown", 199, 0]);
-  assert.equal(r.body.message, `ชุดที่ 1 จาก 2: ส่วนกลางตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ คำตอบ: {"status":200,"message":"done *** ${"*".repeat(13)}","result.total":200,"result.rows":"200 แถว"} ; หยุดส่ง เหลือ 1 visit ที่ยังไม่ได้ส่ง`);
+  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.rejected_n], ["unknown", 49, 0]);
+  assert.equal(r.body.message, `ชุดที่ 1 จาก 2: ส่วนกลางตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ คำตอบ: {"status":200,"message":"done *** ${"*".repeat(13)}","result.total":200,"result.rows":"50 แถว"} ; หยุดส่ง เหลือ 1 visit ที่ยังไม่ได้ส่ง`);
   assert.equal(t.sent.length, 1);
   assert.deepEqual(t.failed, [{ vn: vnOf(0), status: "ไม่ระบุสถานะ", message: `{"vn":"${vnOf(0)}","visit_id":"11251-${vnOf(0)}"}` }]);
   assert.deepEqual([t.logs[0].status, t.logs[0].rejected_n, maybeReceived(t.logs[0])], ["unknown", 0, true]);
 });
 
 test("บันทึกความคืบหน้าไม่ได้ระหว่างส่ง: หยุดส่ง ไม่ทราบผล ; บันทึกผลสุดท้ายไม่ได้: ยังบอกผลจริง", async () => {
-  t.rows = visits(201);
+  t.rows = visits(51);
   const query = t.query;
   t.query = (sql, p) => { if (sql.includes("SET chunks_done")) throw new Error("lost"); return query(sql, p); };
   const r = await viewAndPost();
-  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.logged], ["unknown", 200, false]);
+  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.logged], ["unknown", 50, false]);
   assert.equal(t.sent.length, 1);
   t.logs.length = t.sent.length = 0;
   t.query = (sql, p) => { if (sql.includes("SET status")) throw new Error("lost"); return query(sql, p); };
@@ -509,4 +522,171 @@ test("รหัสหน่วยบริการไม่ใช่ 5 หล�
   assert.match((await get()).body.send.reason, /ไม่มีผู้ป่วยนอก/);
   assert.equal((await viewAndPost()).status, 400);
   assert.deepEqual(t.events, []);
+});
+
+/* ---------- ส่วนกลางช้า: หยุดก่อนครบเวลา และส่งเฉพาะที่เหลือ ---------- */
+
+/** จำนวนที่เหลือตามที่หน้าเห็น */
+const rest = async () => (await get()).body.send.rest;
+
+test("เวลาไม่พออีกหนึ่งชุด: หยุดก่อนโดยรู้ผลครบ แล้วส่งเฉพาะที่เหลือจนครบ", async (ctx) => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  ctx.after(() => mock.timers.reset());
+  t.rows = visits(251); // 6 ชุด
+  t.onSend = (data) => { mock.timers.tick(150_000); return Response.json(real(data)); };
+  const r = await viewAndPost();
+  // เริ่มชุดได้เมื่อผ่านไปไม่เกิน 600 − 180 − 10 = 410 วินาที: 0, 150, 300 ; 450 ไม่พอ
+  assert.deepEqual([r.status, r.body.status, r.body.accepted_n, r.body.rejected_n, r.body.logged], [200, "partial", 150, 0, true]);
+  assert.match(r.body.message, /ส่งแล้ว 3 จาก 6 ชุด .*เหลือ 101 visit.*"ส่งเฉพาะที่เหลือ"/);
+  assert.equal(t.sent.length, 3);
+  assert.deepEqual([t.logs[0].status, t.logs[0].chunks_done], ["partial", 3]);
+  assert.equal((await rest()).visits, 101);
+
+  const r2 = await viewAndPost(undefined, "rest");
+  assert.deepEqual([r2.body.status, r2.body.accepted_n, r2.body.visits_n], ["sent", 101, 101]);
+  assert.deepEqual([t.logs[1].scope, t.logs[1].vn], ["rest", null]);
+  assert.deepEqual(t.sent.flat().map((v) => v.vn), t.rows.map((v) => v.vn)); // ไม่ซ้ำ ไม่ขาด
+  assert.equal((await rest()).visits, 0);
+  const none = await viewAndPost(undefined, "rest");
+  assert.equal(none.status, 409);
+  assert.match(none.body.error, /ยืนยันรับแล้วด้วยข้อมูลปัจจุบัน/);
+  assert.equal(t.logs.length, 2);
+});
+
+test("ใช้เวลาหมดก่อนชุดแรก: ไม่ส่ง ไม่บอกว่ารับ", async (ctx) => {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  ctx.after(() => mock.timers.reset());
+  t.onLogin = () => { mock.timers.tick(411_000); return Response.json({ token: TOKEN }); };
+  const r = await viewAndPost();
+  assert.deepEqual([r.body.status, r.body.accepted_n, t.sent.length], ["rejected", 0, 0]);
+  assert.match(r.body.message, /ส่งแล้ว 0 จาก 1 ชุด/);
+  assert.equal(maybeReceived(t.logs[0]), false);
+  assert.equal(await rest(), null);
+});
+
+test("ที่เหลือหลังแต่ละผล: ยืนยันเฉพาะ VN ที่รู้ว่ารับ", async () => {
+  const lost = () => { throw new DOMException("x", "TimeoutError"); };
+  const second = (reply) => (data, n) => (n === 2 ? reply(data) : Response.json(real(data)));
+  const after = async (n, onSend) => {
+    t.logs.length = t.sent.length = 0;
+    t.rows = visits(n);
+    t.onSend = onSend;
+    const { body } = await viewAndPost();
+    const { body: page } = await get();
+    const left = page.send.rest && page.data.filter((v) => !confirmedOf(t.confirmed()).has(v.vn)).map((v) => v.vn);
+    assert.equal(page.send.rest?.visits, left?.length);
+    return [body.status, left];
+  };
+  const all = visits(150).map((v) => v.vn);
+  const tail = all.slice(50); // ชุดที่สองเป็นต้นไป
+  assert.deepEqual(await after(150, (d) => Response.json(real(d))), ["sent", []]);
+  // ไม่รับบางรายในชุดแรก: ลำดับหลังรายที่ไม่รับต้องไม่เลื่อน
+  assert.deepEqual(await after(150, (d, n) => Response.json({ result: { rows: d.map((v, i) => ({ vn: v.vn, status: n === 1 && i < 2 ? 422 : 200 })) } })), ["partial", all.slice(0, 2)]);
+  // ผลไม่ครบแต่มีแถว: รายที่มีผลในชุดนั้นยังยืนยัน
+  assert.deepEqual(await after(150, second((d) => Response.json({ status: 200, result: { rows: real(d).result.rows.slice(1) } }))), ["unknown", [all[50], ...all.slice(100)]]);
+  // ไม่มีแถวผลเลย, ไม่มีคำตอบ, 5xx, 4xx: ทั้งชุดและที่เหลือ
+  assert.deepEqual(await after(150, second(() => Response.json({ status: 200, result: { rows: [] } }))), ["unknown", tail]);
+  assert.deepEqual(await after(150, second(() => new Response("{}"))), ["unknown", tail]);
+  assert.deepEqual(await after(150, second(lost)), ["unknown", tail]);
+  assert.deepEqual(await after(150, second(() => new Response("x", { status: 504 }))), ["unknown", tail]);
+  assert.deepEqual(await after(150, second(() => new Response("x", { status: 413 }))), ["partial", tail]);
+  // ทุกแถวไม่รับ
+  assert.deepEqual(await after(150, second((d) => accept(d, 422))), ["partial", tail]);
+  // ชุดแรกไม่ได้คำตอบ หรือเข้าสู่ระบบไม่ได้ = ไม่มีที่ยืนยัน
+  assert.deepEqual(await after(150, lost), ["unknown", null]);
+  t.onLogin = () => new Response("no", { status: 401 });
+  assert.deepEqual(await after(150, (d) => accept(d)), ["rejected", null]);
+});
+
+test("บันทึกหลุดกลางทาง (ค้าง pending): ทั้งครั้งไม่นับว่ายืนยัน แม้ accepted_n บันทึกแล้ว", async () => {
+  t.rows = visits(60);
+  const query = t.query;
+  t.query = (sql, p) => { if (sql.includes("SET status")) throw new Error("lost"); return query(sql, p); };
+  await viewAndPost();
+  assert.deepEqual([t.logs[0].status, t.logs[0].accepted_n], ["pending", 60]);
+  assert.equal(await rest(), null);
+});
+
+test("confirmedOf: ครั้งหลังชนะ ; ไม่รู้ผลลบการยืนยันเดิม ; ไม่ได้ส่งถึงคงของเดิม", () => {
+  const log = (status, accepted_n, vns, fp, failed = []) => ({ status, accepted_n, failed, vns, fps: vns.map(() => fp) });
+  const of = (...logs) => Object.fromEntries(confirmedOf(logs));
+  const first = log("sent", 3, ["1", "2", "3"], "a");
+  assert.deepEqual(of(first, log("sent", 1, ["2"], "b")), { 1: "a", 2: "b", 3: "a" }); // ข้อมูลใหม่กว่ายืนยันแล้ว
+  assert.deepEqual(of(first, log("rejected", 0, ["2"], "b", ["2"])), { 1: "a", 3: "a" }); // ไม่รับ
+  assert.deepEqual(of(first, log("unknown", 1, ["1", "2", "3"], "b")), { 1: "b" }); // 2 และ 3 อาจถึงแล้วด้วยข้อมูล b
+  assert.deepEqual(of(first, log("pending", 1, ["1", "2"], "b")), { 3: "a" });
+  assert.deepEqual(of(first, log("rejected", 0, ["1", "2", "3"], "b")), { 1: "a", 2: "a", 3: "a" }); // login ไม่ผ่านหรือ 4xx
+  assert.deepEqual(of(first, log("partial", 1, ["1", "2", "3"], "b")), { 1: "b", 2: "a", 3: "a" }); // หยุดก่อนครบเวลา
+  assert.deepEqual(of(log("unknown", 0, ["1"], "a"), log("sent", 1, ["1"], "a")), { 1: "a" });
+});
+
+test("ข้อมูลใน HOSxP เปลี่ยนหลังยืนยัน: อยู่ในที่เหลือ ; ส่งแล้วหายไป", async () => {
+  await viewAndPost();
+  assert.equal((await rest()).visits, 0);
+  t.rows = t.rows.map((v, i) => (i === 1 ? { ...v, clinic_code: "002" } : v));
+  assert.equal((await rest()).visits, 1);
+  assert.equal((await viewAndPost(undefined, "rest")).body.status, "sent");
+  assert.deepEqual(t.sent.at(-1).map((v) => [v.vn, v.clinic_code]), [[vnOf(1), "002"]]);
+  assert.equal((await rest()).visits, 0);
+});
+
+test("ที่เหลือ: คำนวณใหม่ใน lock ไม่ตรงกับที่เห็น = 409 ; ประวัติใหม่กว่า = 409", async () => {
+  await viewAndPost(vnOf(0));
+  const { body } = await get();
+  const { rest: seen } = body.send;
+  assert.equal(seen.visits, 2);
+  const b = { date: DAY, scope: "rest", fingerprint: seen.fingerprint, seen: "1" };
+  assert.equal((await post({ ...b, fingerprint: body.fingerprint })).status, 409);
+  const rows = t.rows;
+  t.rows = [{ ...rows[0], clinic_code: "002" }, ...rows.slice(1)]; // รายที่ยืนยันแล้วกลับมาอยู่ในที่เหลือ
+  assert.equal((await post(b)).status, 409);
+  t.rows = rows;
+  assert.match((await post({ ...b, seen: null })).body.error, /ประวัติ/);
+  assert.equal(t.sent.length, 1);
+  assert.equal((await post(b)).body.accepted_n, 2);
+});
+
+test("ส่งก่อนมีคอลัมน์ payload = ไม่นับว่ายืนยัน ; ผู้ใช้ทั่วไปไม่คำนวณที่เหลือ", async () => {
+  await viewAndPost();
+  t.logs[0].payload = null;
+  assert.equal(await rest(), null);
+  t.session = { user: { name: "ก", role: "user" } };
+  t.confirmed = () => assert.fail("ต้องไม่อ่าน");
+  const { body } = await get();
+  assert.equal(body.send, null);
+  assert.equal(body.history.length, 1);
+});
+
+test("ยังไม่รัน migration ของ rest: ดู ประวัติ ทั้งวัน และ 1 visit ใช้ได้ ; rest = 503 ก่อนส่ง", async () => {
+  const query = t.query;
+  t.query = (sql, p) => {
+    if (sql.startsWith("INSERT INTO opd_wait_moph_send (") && p[1] === "rest") throw Object.assign(new Error("check"), { code: "23514" });
+    return query(sql, p);
+  };
+  assert.equal((await viewAndPost(vnOf(0))).status, 200);
+  t.events.length = 0;
+  const r = await viewAndPost(undefined, "rest");
+  assert.equal(r.status, 503);
+  assert.match(r.body.error, /202612221500_opd_wait_moph_rest\.sql/);
+  assert.deepEqual(t.events, []);
+  assert.equal((await viewAndPost()).status, 200);
+});
+
+test("history=1: ความคืบหน้าอย่างเดียว ไม่อ่าน HOSxP และไม่คำนวณที่เหลือ", async () => {
+  let during;
+  const his = t.his;
+  t.onSend = async (data) => {
+    t.his = t.confirmed = () => assert.fail("ต้องไม่อ่าน");
+    during = await get(DAY, "&history=1");
+    return accept(data);
+  };
+  const r = await viewAndPost();
+  t.his = his;
+  assert.equal(r.body.status, "sent");
+  assert.deepEqual(Object.keys(during.body), ["history"]);
+  assert.deepEqual([during.body.history[0].running, during.body.history[0].chunks_done, "payload" in during.body.history[0]], [true, 0, false]);
+  t.history = missingTable;
+  assert.equal((await get(DAY, "&history=1")).status, 503);
+  t.session = null;
+  assert.equal((await get(DAY, "&history=1")).status, 401);
 });
