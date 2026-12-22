@@ -1,13 +1,14 @@
-import { hisQuery, insightExclusive, InsightBusyError } from "@/lib/db";
+import { hisQuery, insightExclusive, InsightBusyError, type InsightTx } from "@/lib/db";
 import { isMissingTable } from "../wait-board/job";
-import { DIAG_SQL, STAGE_SQL, VISIT_SQL, buildPayload, type DiagRow, type StageRow, type VisitRow } from "./moph";
+import { DIAG_SQL, STAGE_SQL, VISIT_SQL, buildPayload, type DiagRow, type MophVisit, type SendScope, type SendStatus, type StageRow, type VisitRow } from "./moph";
 import { chunkVisits, fingerprintOf, sendChunks, type Outcome, type Progress, type SendConfig } from "./send";
 
 // โหลด payload ของวัน (ใช้ทั้งดูและส่ง) และส่งเข้าส่วนกลางทีละงาน ; ผลไม่ย้อนเข้า HOSxP จึงบันทึกทุกครั้งใน opd_wait_moph_send
 
-/** พออ่าน HOSxP + login + ราว 8 ชุด (1,600 visit) ที่รอเต็มเวลา ; เกินแล้วบันทึกไม่ได้ จึงไม่ส่งชุดถัดไป */
+/** proxy รอได้นานกว่านี้เล็กน้อย ; sendChunks หยุดก่อนครบเวลา เพราะเกินแล้วบันทึกไม่ได้ ส่วนที่เหลือส่งต่อด้วย scope rest */
 const JOB_MS = 600_000;
 export const MIGRATION = "ยังไม่ได้รัน migration บันทึกการส่ง (202612221000_opd_wait_moph_send.sql, 202612221100_opd_wait_moph_payload.sql)";
+const REST_MIGRATION = "ยังไม่ได้ส่ง: ยังไม่ได้รัน migration 202612221500_opd_wait_moph_rest.sql จึงส่งเฉพาะที่เหลือไม่ได้ (ส่งทั้งวันหรือ 1 visit ได้)";
 export const NO_HOSPCODE = "ไม่พบรหัสหน่วยบริการ 5 หลักใน HOSxP (opdconfig)";
 export const NO_ROWS = "ไม่มีผู้ป่วยนอกของวันนี้ให้ส่ง";
 export const validHospcode = (s: string) => /^\d{5}$/.test(s);
@@ -21,6 +22,38 @@ export async function loadPayload(date: string) {
   return { data: buildPayload(visits, stages, diags), diagnoses: diags.length };
 }
 
+/** ทุกครั้งที่ส่งของวัน (เฉพาะที่เก็บข้อมูลที่ส่ง) ตามลำดับ ; fps = fingerprintOf([visit]) ของข้อมูลที่ส่ง */
+const SENT_SQL = `SELECT l.status, l.accepted_n, ARRAY(SELECT r.vn FROM opd_wait_moph_send_row r WHERE r.send_id = l.id) AS failed, p.vns, p.fps
+FROM opd_wait_moph_send l
+CROSS JOIN LATERAL (
+  SELECT array_agg(e.v ->> 'vn' ORDER BY e.i) AS vns, array_agg(encode(sha256(convert_to('[' || e.v::text || ']', 'UTF8')), 'hex') ORDER BY e.i) AS fps
+  FROM json_array_elements(l.payload) WITH ORDINALITY AS e (v, i)
+) p
+WHERE l.visit_date = $1 AND l.payload IS NOT NULL ORDER BY l.id`;
+type SentLog = { status: SendStatus; accepted_n: number; failed: string[]; vns: string[]; fps: string[] };
+
+/**
+ * VN → fingerprint ของข้อมูลล่าสุดที่ส่วนกลางยืนยันว่ารับ ; ครั้งหลังชนะครั้งก่อน
+ * ส่งตามลำดับ payload และหยุดที่ชุดแรกที่ไม่ครบ: ทุก VN ของชุดที่มีผลอยู่ใน accepted_n หรือ failed ชุดที่ไม่มีแถวผลเลยไม่นับทั้งคู่
+ * จึงรู้ผลเฉพาะ accepted_n + failed รายแรก ; ถัดจากนั้น unknown อาจส่งถึงแล้ว = ไม่ยืนยัน ส่วนสถานะอื่นส่วนกลางไม่ได้รับ = คงผลครั้งก่อน
+ * pending: failed อาจบันทึกไม่ครบ = ไม่ยืนยันทั้งครั้ง
+ */
+export function confirmedOf(logs: SentLog[]) {
+  const out = new Map<string, string>();
+  for (const l of logs) {
+    const failed = new Set(l.failed);
+    const known = l.status === "pending" ? 0 : l.accepted_n + failed.size;
+    const unsure = l.status === "pending" || l.status === "unknown";
+    for (const [i, vn] of l.vns.entries()) {
+      if (i < known && !failed.has(vn)) out.set(vn, l.fps[i]);
+      else if (i < known || unsure) out.delete(vn);
+    }
+  }
+  return out;
+}
+export const loadConfirmed = async (query: InsightTx, date: string) => confirmedOf(await query<SentLog>(SENT_SQL, [date]));
+export const restOf = (visits: MophVisit[], confirmed: Map<string, string>) => visits.filter((v) => confirmed.get(v.vn) !== fingerprintOf([v]));
+
 const LAST_SQL = "SELECT id FROM opd_wait_moph_send WHERE visit_date = $1 ORDER BY id DESC LIMIT 1";
 const INSERT_SQL = `INSERT INTO opd_wait_moph_send (visit_date, scope, vn, visits_n, chunks_n, sent_by, sent_user_id, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
@@ -31,7 +64,8 @@ const FINISH_SQL = "UPDATE opd_wait_moph_send SET status = $2, http_status = $3,
 
 export type SendJob = {
   date: string;
-  /** ส่งเฉพาะ visit นี้ ; ไม่มี = ทั้งวัน */
+  scope: SendScope;
+  /** เฉพาะ scope single */
   vn?: string;
   /** ของชุดที่จะส่ง ตามที่ผู้ใช้เห็น */
   fingerprint: string;
@@ -50,24 +84,25 @@ export async function runSend(cfg: SendConfig, job: SendJob): Promise<SendResult
   const refuse = (status: number, error: string): SendResult => ({ sent: false, status, error });
   // อยู่นอก lock: connection ของ lock หลุดหลังเริ่มส่ง ยังต้องบอกเท่าที่รู้
   const run: { visits_n: number; sum: Progress; outcome?: Outcome } = { visits_n: 0, sum: { chunks_done: 0, accepted_n: 0, rejected_n: 0 } };
+  const deadline = Date.now() + JOB_MS;
   try {
     return await insightExclusive("opd_wait_moph_send", JOB_MS, async (db): Promise<SendResult> => {
       const { data } = await loadPayload(job.date);
       if (!data.length) return refuse(400, NO_ROWS);
       const { hospcode } = data[0];
       if (!validHospcode(hospcode)) return refuse(500, NO_HOSPCODE);
-      const visits = job.vn ? data.filter((v) => v.vn === job.vn) : data;
-      if (!visits.length) return refuse(400, `ไม่พบ VN ${job.vn} ในวันรับบริการที่เลือก`);
-      if (fingerprintOf(visits) !== job.fingerprint) return refuse(409, "ข้อมูลใน HOSxP เปลี่ยนจากที่แสดง ยังไม่ได้ส่ง ตรวจข้อมูลใหม่แล้วยืนยันอีกครั้ง");
       const [last] = await db.query<{ id: string }>(LAST_SQL, [job.date]);
       if ((last?.id ?? null) !== job.seen) return refuse(409, "มีการส่งข้อมูลของวันนี้หลังจากที่เปิดหน้า ยังไม่ได้ส่ง ตรวจประวัติแล้วยืนยันอีกครั้ง");
+      const visits = job.scope === "rest" ? restOf(data, await loadConfirmed(db.query, job.date)) : job.scope === "single" ? data.filter((v) => v.vn === job.vn) : data;
+      if (!visits.length) return job.scope === "rest" ? refuse(409, "ทุก visit ของวันนี้ส่วนกลางยืนยันรับแล้วด้วยข้อมูลปัจจุบัน ไม่มีที่ต้องส่ง") : refuse(400, `ไม่พบ VN ${job.vn} ในวันรับบริการที่เลือก`);
+      if (fingerprintOf(visits) !== job.fingerprint) return refuse(409, "ข้อมูลใน HOSxP หรือผลการส่งเปลี่ยนจากที่แสดง ยังไม่ได้ส่ง ตรวจข้อมูลใหม่แล้วยืนยันอีกครั้ง");
       const chunks = chunkVisits(visits);
       // บันทึกก่อนส่ง: process ตายระหว่างส่งก็ยังเหลือแถว pending
       const [log] = await db.query<{ id: string }>(INSERT_SQL, [
-        job.date, job.vn ? "single" : "all", job.vn ?? null, visits.length, chunks.length, job.by, job.userId ?? null, JSON.stringify(visits),
+        job.date, job.scope, job.vn ?? null, visits.length, chunks.length, job.by, job.userId ?? null, JSON.stringify(visits),
       ]);
       run.visits_n = visits.length;
-      run.outcome = await sendChunks(cfg, hospcode, chunks, async (sum, failed) => {
+      run.outcome = await sendChunks(cfg, hospcode, chunks, deadline, async (sum, failed) => {
         run.sum = sum;
         await db.query(PROGRESS_SQL, [log.id, sum.chunks_done, sum.accepted_n, sum.rejected_n]);
         if (failed.length) await db.query(FAILED_SQL, [log.id, failed.map((f) => f.vn), failed.map((f) => f.status), failed.map((f) => f.message)]);
@@ -83,6 +118,7 @@ export async function runSend(cfg: SendConfig, job: SendJob): Promise<SendResult
       return { sent: true, outcome, visits_n: run.visits_n, logged: false };
     }
     if (isMissingTable(e)) return refuse(503, MIGRATION);
+    if (job.scope === "rest" && (e as { code?: string }).code === "23514") return refuse(503, REST_MIGRATION); // CHECK ของ scope ยังเป็นแบบเดิม
     return refuse(500, `ยังไม่ได้ส่ง: ${(e as Error).message}`);
   }
 }

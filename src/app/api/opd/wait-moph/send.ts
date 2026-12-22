@@ -7,8 +7,10 @@ import { MAX_BYTES, type FailedRow, type MophVisit, type SendStatus } from "./mo
 const HOST = "nrefer.moph.go.th";
 const DEFAULT_URL = `https://${HOST}/api/his`;
 const LOGIN_MS = 30_000;
-const SEND_MS = 60_000;
-const MAX_VISITS = 200;
+/** 200 visit ใช้ 18–57 วินาทีหรือไม่ตอบเลย จึงส่งชุดเล็กและรอนาน */
+const SEND_MS = 180_000;
+const SAVE_MS = 10_000;
+const MAX_VISITS = 50;
 const TEXT_MAX = 500;
 
 export type SendConfig = { base: string; host: string; apiKey: string; secretKey: string; error: null };
@@ -33,7 +35,7 @@ export function sendConfig(env: Record<string, string | undefined> = process.env
 
 export const fingerprintOf = (visits: MophVisit[]) => createHash("sha256").update(JSON.stringify(visits)).digest("hex");
 
-/** แบ่งชุดตามลำดับเดิม ชุดละไม่เกิน 200 visit และ JSON ก่อนบีบอัดต่ำกว่า 5 MiB */
+/** แบ่งชุดตามลำดับเดิม ชุดละไม่เกิน 50 visit และ JSON ก่อนบีบอัดต่ำกว่า 5 MiB */
 export function chunkVisits(visits: MophVisit[], maxBytes = MAX_BYTES): MophVisit[][] {
   const out: MophVisit[][] = [];
   const wrap = Buffer.byteLength('{"data":[]}');
@@ -159,9 +161,10 @@ export type Outcome = Progress & { status: Exclude<SendStatus, "pending">; http_
 
 /**
  * ขอ token ครั้งเดียว แล้วส่งทีละชุดตามลำดับ ไม่ลองซ้ำ ; หยุดที่ชุดแรกที่ไม่รับ ไม่ได้คำตอบ หรือไม่ได้ผลราย VN ครบ
+ * ก่อนส่งแต่ละชุด ถ้าเวลาถึง deadline ไม่พอรอเต็มเวลาและบันทึกผล = หยุดก่อน (ไม่ใช่ความผิดพลาด ผลที่ส่งแล้วรู้ครบ)
  * onChunk เรียกทุกชุดที่ได้ HTTP 2xx ก่อนส่งชุดถัดไป (บันทึกไม่ได้ = throw จึงไม่ส่งต่อ)
  */
-export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: MophVisit[][], onChunk: (sum: Progress, failed: FailedRow[]) => Promise<void>): Promise<Outcome> {
+export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: MophVisit[][], deadline: number, onChunk: (sum: Progress, failed: FailedRow[]) => Promise<void>): Promise<Outcome> {
   const sum: Progress = { chunks_done: 0, accepted_n: 0, rejected_n: 0 };
   const secrets = [cfg.apiKey, cfg.secretKey];
   // เอกสารใช้ api_key/secret_key แต่ HIS Connect ส่ง apiKey/secretKey จึงส่งทั้งสองแบบ
@@ -179,8 +182,11 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
   let http: number | null = null;
   let unsure = false;
   let stop: string | null = null;
+  let late = false;
   let i = 0;
   for (; i < chunks.length && !stop; i++) {
+    late = Date.now() + SEND_MS + SAVE_MS > deadline;
+    if (late) break;
     const body = gzipSync(JSON.stringify({ data: chunks[i] }));
     const res = await post(`${cfg.base}/service-time/save-service-time`, { Authorization: `Bearer ${token}`, "Content-Encoding": "gzip" }, body, SEND_MS);
     http = res.http;
@@ -209,6 +215,8 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
     ...sum,
     status: unsure ? "unknown" : sum.accepted_n === count(chunks) ? "sent" : sum.accepted_n ? "partial" : "rejected",
     http_status: http,
-    message: stop && `${chunks.length > 1 ? `ชุดที่ ${i} จาก ${chunks.length}: ` : ""}${stop}${left ? ` ; หยุดส่ง เหลือ ${left} visit ที่ยังไม่ได้ส่ง` : ""}`,
+    message: late
+      ? `ส่งแล้ว ${i} จาก ${chunks.length} ชุด ใกล้ครบเวลาต่อครั้งจึงหยุดก่อน เหลือ ${left} visit ที่ยังไม่ได้ส่ง ส่งต่อได้ด้วย "ส่งเฉพาะที่เหลือ"`
+      : stop && `${chunks.length > 1 ? `ชุดที่ ${i} จาก ${chunks.length}: ` : ""}${stop}${left ? ` ; หยุดส่ง เหลือ ${left} visit ที่ยังไม่ได้ส่ง` : ""}`,
   };
 }

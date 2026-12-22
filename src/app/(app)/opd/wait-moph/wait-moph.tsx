@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
 import { AuthNotice } from "@/components/auth-card/auth-card";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
@@ -10,7 +10,7 @@ import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Notice, Panel, Skeleton, btn, num, useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
 import { dayBefore, isIsoDate } from "@/app/api/opd/wait-board/wait-board";
 import { SqlButton } from "@/components/sql-button/sql-button";
-import { DIAG_SQL, MAX_BYTES, STAGE_SQL, VISIT_SQL, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
+import { DIAG_SQL, MAX_BYTES, STAGE_SQL, VISIT_SQL, type MophSend, type SendScope, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
 import { primary } from "../wait-board/shared";
 import { SendForm, SendHistory, sendMoph, type Result } from "./send";
 
@@ -25,6 +25,7 @@ const SQL_NOTE = (
   </>
 );
 const PREVIEW_ROWS = 20;
+const POLL_MS = 10_000;
 const th = "px-3 py-2 text-left font-medium whitespace-nowrap";
 const td = "px-3 py-2 whitespace-nowrap tabular-nums";
 
@@ -106,12 +107,33 @@ export function WaitMoph({ title }: { title: ReactNode }) {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const reason = data?.send?.reason;
+  // ประวัติที่ใหม่กว่า data ระหว่างส่ง ; ใช้กับ data ก้อนที่ดึงตามเท่านั้น โหลดใหม่ = ใช้ของ data
+  const [live, setLive] = useState<{ of: WaitMophResponse; history: MophSend[] } | null>(null);
+  const history = data && live?.of === data ? live.history : data?.history;
+  // รวมการส่งที่ request ของหน้านี้หลุดไปแล้ว หรือที่ผู้ดูแลคนอื่นส่ง
+  const running = sending || !!history?.some((h) => h.running);
 
-  async function onSend(vn?: string) {
+  useEffect(() => {
+    if (!data || !running) return;
+    const ctrl = new AbortController();
+    const timer = setInterval(async () => {
+      const res = await fetch(`/api/opd/wait-moph?date=${data.date}&history=1`, { signal: ctrl.signal }).catch(() => null);
+      const body = res?.ok ? ((await res.json().catch(() => null)) as { history: MophSend[] } | null) : null;
+      if (ctrl.signal.aborted || !body) return;
+      if (!sending && !body.history.some((h) => h.running)) retry(); // ส่งจบแล้ว: โหลดที่เหลือใหม่
+      else setLive({ of: data, history: body.history });
+    }, POLL_MS);
+    return () => {
+      ctrl.abort();
+      clearInterval(timer);
+    };
+  }, [data, running, sending, retry]);
+
+  async function onSend(scope: SendScope, vn?: string) {
     if (!data) return;
     setSending(true);
     setResult(null);
-    setResult(await sendMoph(data, vn));
+    setResult(await sendMoph(data, scope, vn));
     setSending(false);
     setOpen(false);
     retry(); // ทุกผล: โหลดข้อมูลและประวัติใหม่
@@ -129,8 +151,8 @@ export function WaitMoph({ title }: { title: ReactNode }) {
             ดาวน์โหลด JSON
           </a>
           {data?.send && (
-            <button type="button" className={primary} disabled={!!reason || sending} aria-describedby={reason ? "wait-moph-reason" : undefined} onClick={() => setOpen(true)}>
-              {sending ? "กำลังส่ง…" : "ส่งเข้าส่วนกลาง"}
+            <button type="button" className={primary} disabled={!!reason || running} aria-describedby={reason ? "wait-moph-reason" : undefined} onClick={() => setOpen(true)}>
+              {running ? "กำลังส่ง…" : "ส่งเข้าส่วนกลาง"}
             </button>
           )}
         </div>
@@ -150,7 +172,7 @@ export function WaitMoph({ title }: { title: ReactNode }) {
         ) : (
           <>
             <Summary data={data} />
-            {data.history && <SendHistory date={data.date} history={data.history} />}
+            {history && <SendHistory date={data.date} history={history} />}
             <VisitTable data={data} />
             <Panel title={`JSON ของ ${formatCount(Math.min(3, data.visits))} visit แรก`}>
               <pre className="max-h-[32rem] overflow-auto rounded-lg border border-line bg-surface-sunken p-4 font-mono text-xs">

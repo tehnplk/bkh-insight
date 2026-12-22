@@ -203,11 +203,15 @@ export const MAX_BYTES = 5 * 1024 * 1024;
 export type SendStatus = "pending" | "sent" | "partial" | "rejected" | "unknown";
 /** VN ที่ส่วนกลางไม่ยืนยันว่ารับ ; status null = คำตอบไม่มีผลของ VN นี้ */
 export type FailedRow = { vn: string; status: string | null; message: string | null };
+/** rest = visit ที่ส่วนกลางยังไม่ยืนยันว่ารับ หรือข้อมูลเปลี่ยนจากที่ยืนยัน */
+export type SendScope = "all" | "single" | "rest";
 export type MophSend = {
-  id: string; scope: "all" | "single"; vn: string | null; visits_n: number; chunks_n: number; chunks_done: number; accepted_n: number; rejected_n: number;
+  id: string; scope: SendScope; vn: string | null; visits_n: number; chunks_n: number; chunks_done: number; accepted_n: number; rejected_n: number;
   status: SendStatus; http_status: number | null; message: string | null; sent_by: string; sent_at: string; failed: FailedRow[];
   /** false = ส่งก่อนที่ระบบจะเก็บข้อมูลที่ส่ง */
   has_payload: boolean;
+  /** pending ที่ยังไม่เกินเวลาต่อครั้ง ; นานกว่านั้น = process หยุดกลางทาง */
+  running: boolean;
 };
 /** ข้อมูลอาจถึงส่วนกลางแล้ว ส่งวันเดิมอีกต้องยืนยันซ้ำ */
 export const maybeReceived = (h: Pick<MophSend, "status" | "chunks_done">) => h.status !== "rejected" || h.chunks_done > 0;
@@ -220,8 +224,8 @@ export type WaitMophResponse = {
   fingerprint: string;
   /** ราย visit ลำดับเดียวกับ data */
   visit_fingerprints: string[];
-  /** null = ไม่ใช่ผู้ดูแลระบบ ; reason = เหตุที่ส่งไม่ได้ (null = ส่งได้), target = host ปลายทาง */
-  send: { reason: string | null; target: string | null } | null;
+  /** null = ไม่ใช่ผู้ดูแลระบบ ; reason = เหตุที่ส่งไม่ได้ (null = ส่งได้), target = host ปลายทาง, rest = ที่เหลือของวัน (null = ยังไม่มี visit ที่ยืนยันว่ารับ) */
+  send: { reason: string | null; target: string | null; rest: { visits: number; fingerprint: string } | null } | null;
   /** null = อ่านไม่ได้ (เหตุอยู่ใน send.reason) */
   history: MophSend[] | null;
 };

@@ -7,7 +7,7 @@ import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { Notice, Panel, Skeleton, btn, focusRing, num, useJson } from "@/app/(app)/fund/_components/ui";
-import { maybeReceived, type MophSend, type MophVisit, type SendReply, type SendStatus, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
+import { maybeReceived, type MophSend, type MophVisit, type SendReply, type SendScope, type SendStatus, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
 import { primary, thaiTime } from "../wait-board/shared";
 
 const STATUS: Record<SendStatus, { label: string; tone: string }> = {
@@ -17,31 +17,33 @@ const STATUS: Record<SendStatus, { label: string; tone: string }> = {
   unknown: { label: "ไม่ทราบผลทั้งหมด", tone: "text-warning" },
   pending: { label: "ยังไม่มีผล", tone: "text-warning" },
 };
-const scopeText = (h: MophSend) => (h.scope === "single" ? `VN ${h.vn}` : "ทั้งวัน");
+const SCOPE: Record<SendScope, string> = { all: "ทั้งวัน", single: "1 visit", rest: "เฉพาะที่เหลือ" };
+const scopeText = (h: MophSend) => (h.scope === "single" ? `VN ${h.vn}` : SCOPE[h.scope]);
+const statusOf = (h: MophSend) => (h.running ? { label: `กำลังส่ง ${formatCount(h.chunks_done)}/${formatCount(h.chunks_n)} ชุด`, tone: "text-foreground" } : STATUS[h.status]);
 
 export type Result = { tone: "success" | "danger" | "warning"; text: string };
 
-/** ส่งตามที่เห็นในหน้า ; vn ไม่มี = ทั้งวัน */
-export async function sendMoph(data: WaitMophResponse, vn?: string): Promise<Result> {
-  const day = `ข้อมูลวันที่ ${formatThaiDate(data.date)}${vn ? ` VN ${vn}` : ""}`;
-  const fingerprint = vn ? data.visit_fingerprints[data.data.findIndex((v) => v.vn === vn)] : data.fingerprint;
-  const lost: Result = { tone: "warning", text: `${day}: ไม่ได้รับคำตอบจากระบบ ไม่ทราบว่าส่งแล้วหรือไม่ ตรวจประวัติการส่งก่อนส่งซ้ำ` };
+/** ส่งตามที่เห็นในหน้า ; vn เฉพาะ scope single */
+export async function sendMoph(data: WaitMophResponse, scope: SendScope, vn?: string): Promise<Result> {
+  const day = `ข้อมูลวันที่ ${formatThaiDate(data.date)}${scope === "single" ? ` VN ${vn}` : scope === "rest" ? " เฉพาะที่เหลือ" : ""}`;
+  const fingerprint = scope === "single" ? data.visit_fingerprints[data.data.findIndex((v) => v.vn === vn)] : scope === "rest" ? data.send?.rest?.fingerprint : data.fingerprint;
+  const lost: Result = { tone: "warning", text: `${day}: ไม่ได้รับคำตอบจากระบบ ไม่ทราบว่าส่งแล้วหรือไม่ ดูความคืบหน้าและผลในประวัติการส่งก่อนส่งซ้ำ` };
   try {
     const res = await fetch("/api/opd/wait-moph", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ date: data.date, vn, fingerprint, seen: data.history?.[0]?.id ?? null }),
+      body: JSON.stringify({ date: data.date, scope, vn, fingerprint, seen: data.history?.[0]?.id ?? null }),
     });
     const body = (await res.json().catch(() => null)) as (Partial<SendReply> & { error?: string }) | null;
     if (body?.error) return { tone: "danger", text: `${day}: ${body.error}` };
     if (!res.ok || !body?.status) return lost;
-    const { status, message, accepted_n = 0, visits_n = 0, logged } = body;
+    const { status, message, accepted_n = 0, rejected_n = 0, visits_n = 0, logged } = body;
     const why = message ? ` (${message})` : "";
     const note = logged ? "" : " ; บันทึกผลลงประวัติไม่สำเร็จ จดผลนี้ไว้ก่อนออกจากหน้า";
     const count = `ส่วนกลางยืนยันรับ ${formatCount(accepted_n)} จาก ${formatCount(visits_n)} visit`;
     if (status === "sent") return { tone: "success", text: `${day}: ${count}${note}` };
-    if (status === "partial") return { tone: "warning", text: `${day}: ${count}${why} ดู VN ที่ไม่รับในประวัติการส่ง${note}` };
-    if (status === "unknown") return { tone: "warning", text: `${day}: ไม่ทราบผลทั้งหมด ${count}${why} รายที่เหลือส่วนกลางอาจรับแล้ว ตรวจกับส่วนกลางก่อนส่งซ้ำ${note}` };
+    if (status === "partial") return { tone: "warning", text: `${day}: ${count}${why}${rejected_n ? " ดู VN ที่ไม่รับในประวัติการส่ง" : ""}${note}` };
+    if (status === "unknown") return { tone: "warning", text: `${day}: ไม่ทราบผลทั้งหมด ${count}${why} รายที่เหลือส่วนกลางอาจรับแล้ว ${accepted_n || scope === "rest" ? 'ส่งต่อได้ด้วย "ส่งเฉพาะที่เหลือ"' : "ตรวจกับส่วนกลางก่อนส่งซ้ำ"}${note}` };
     return { tone: "danger", text: `${day}: ${count}${why}${note}` };
   } catch {
     return lost;
@@ -79,9 +81,10 @@ function VnInput({ value, vns, onChange, describedBy }: { value: string; vns: st
   );
 }
 
-export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophResponse; sending: boolean; onSend: (vn?: string) => void; onClose: () => void }) {
+export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophResponse; sending: boolean; onSend: (scope: SendScope, vn?: string) => void; onClose: () => void }) {
   const id = useId();
-  const [single, setSingle] = useState(true);
+  const rest = data.send?.rest;
+  const [scope, setScope] = useState<SendScope>(rest?.visits ? "rest" : "single");
   const [text, setText] = useState("");
   const [off, setOff] = useState(false);
   const [again, setAgain] = useState(false);
@@ -89,21 +92,33 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
   const visit = data.data.find((v) => v.vn === vn);
   const history = data.history ?? [];
   const resend = history.some(maybeReceived);
-  const n = single ? 1 : data.visits;
+  const single = scope === "single";
+  const n = single ? 1 : scope === "rest" ? (rest?.visits ?? 0) : data.visits;
   const ready = off && (again || !resend) && (!single || !!visit);
+  const pick = (s: SendScope) => {
+    setScope(s);
+    setAgain(false); // ข้อความยืนยันต่างกันตามขอบเขต
+  };
 
   return (
     <form
       className="space-y-4 text-sm"
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready && !sending) onSend(single ? vn : undefined);
+        if (ready && !sending) onSend(scope, single ? vn : undefined);
       }}
     >
       <fieldset disabled={sending} className="space-y-2">
         <legend className="sr-only">ขอบเขตที่ส่ง</legend>
+        {rest?.visits === 0 && <p className="text-success">ทุก visit ของวันนี้ส่วนกลางยืนยันรับแล้วด้วยข้อมูลปัจจุบัน</p>}
+        {!!rest?.visits && (
+          <label className="flex items-start gap-2">
+            <input type="radio" name={`${id}-scope`} checked={scope === "rest"} onChange={() => pick("rest")} className={check} />
+            ส่งเฉพาะที่เหลือ {formatCount(rest.visits)} visit (ยังไม่ยืนยันว่ารับ หรือข้อมูลเปลี่ยนหลังส่ง)
+          </label>
+        )}
         <label className="flex items-start gap-2">
-          <input type="radio" name={`${id}-scope`} checked={single} onChange={() => setSingle(true)} className={check} />
+          <input type="radio" name={`${id}-scope`} checked={single} onChange={() => pick("single")} className={check} />
           ทดลองส่ง 1 visit
         </label>
         {single && (
@@ -117,7 +132,7 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
           </div>
         )}
         <label className="flex items-start gap-2">
-          <input type="radio" name={`${id}-scope`} checked={!single} onChange={() => setSingle(false)} className={check} />
+          <input type="radio" name={`${id}-scope`} checked={scope === "all"} onChange={() => pick("all")} className={check} />
           ส่งทั้งวัน {formatCount(data.visits)} visit
         </label>
       </fieldset>
@@ -137,7 +152,7 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
             <ul className="max-h-40 space-y-1 overflow-y-auto">
               {history.map((h) => (
                 <li key={h.id} className="tabular-nums">
-                  {thaiTime(h.sent_at)} · {scopeText(h)} · รับ {formatCount(h.accepted_n)}/{formatCount(h.visits_n)} · <span className={STATUS[h.status].tone}>{STATUS[h.status].label}</span>
+                  {thaiTime(h.sent_at)} · {scopeText(h)} · รับ {formatCount(h.accepted_n)}/{formatCount(h.visits_n)} · <span className={statusOf(h).tone}>{statusOf(h).label}</span>
                 </li>
               ))}
             </ul>
@@ -158,7 +173,7 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
         {resend && (
           <label className="flex items-start gap-2">
             <input type="checkbox" checked={again} onChange={(e) => setAgain(e.target.checked)} className={check} />
-            วันที่นี้เคยส่งแล้ว ยืนยันส่งซ้ำ (VN เดิมจะอัปเดตรายการ visit เดิมที่ส่วนกลาง)
+            {scope === "rest" ? "บาง visit ที่เหลืออาจถึงส่วนกลางแล้ว ยืนยันส่ง" : "วันที่นี้เคยส่งแล้ว ยืนยันส่งซ้ำ"} (VN เดิมจะอัปเดตรายการ visit เดิมที่ส่วนกลาง)
           </label>
         )}
       </fieldset>
@@ -208,7 +223,7 @@ function VisitJson({ send, vn }: { send: MophSend; vn: string }) {
   );
 }
 
-/** การส่งทั้งวัน: เลือก VN ก่อน */
+/** การส่งหลาย visit: เลือก VN ก่อน */
 function DayJson({ send, initial }: { send: MophSend; initial: string }) {
   const id = useId();
   const [text, setText] = useState(initial);
@@ -267,7 +282,7 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
                   <td className={`${td} ${num}`}>{formatCount(h.accepted_n)}</td>
                   <td className={`${td} ${num}`}>{formatCount(h.rejected_n)}</td>
                   <td className={`${td} ${num}`}>{formatCount(h.visits_n - h.accepted_n - h.rejected_n)}</td>
-                  <td className={`${td} font-medium whitespace-nowrap ${STATUS[h.status].tone}`}>{STATUS[h.status].label}</td>
+                  <td className={`${td} font-medium whitespace-nowrap ${statusOf(h).tone}`}>{statusOf(h).label}</td>
                   <td className={`${td} max-w-[48ch] min-w-60 text-xs text-muted`}>
                     {h.message && <p className="wrap-anywhere">{h.message}</p>}
                     {h.failed.length > 0 && (
@@ -305,9 +320,9 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
           </table>
         </div>
       )}
-      <DetailModal open={!!view} onClose={() => setView(null)} title={view && `JSON ${view.send.scope === "all" ? "ทั้งวัน" : "1 visit"} ส่ง ${thaiTime(view.send.sent_at)}`} size="medium">
+      <DetailModal open={!!view} onClose={() => setView(null)} title={view && `JSON ${SCOPE[view.send.scope]} ส่ง ${thaiTime(view.send.sent_at)}`} size="medium">
         <div className="text-sm">
-          {view && (view.send.scope === "all" ? <DayJson send={view.send} initial={view.vn} /> : <VisitJson send={view.send} vn={view.vn} />)}
+          {view && (view.send.scope === "single" ? <VisitJson send={view.send} vn={view.vn} /> : <DayJson send={view.send} initial={view.vn} />)}
         </div>
       </DetailModal>
     </Panel>
