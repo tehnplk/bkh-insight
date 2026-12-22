@@ -95,15 +95,21 @@ function replyText(text: string, secrets: string[]) {
 const isOk = (s: unknown) => ["200", "201", "true", "success", "ok"].includes(show(s).trim().toLowerCase());
 
 export type ChunkResult = { accepted: number; rejected: number; failed: FailedRow[]; complete: boolean };
-/** ผลราย VN ของหนึ่งชุด ; complete = มีผลตรงจำนวนและทุก VN ที่ส่งมี status (ไม่มี status = ไม่ทราบผล ไม่นับว่าไม่รับ) */
-export function parseReply(text: string, vns: string[], secrets: string[] = []): ChunkResult {
+/**
+ * ผลราย VN ของหนึ่งชุด ; complete = มีผลตรงจำนวนและทุก VN ที่ส่งรู้ผล
+ * คำตอบจริง: { status: 200, result: { "0": n, rows: [{ rowno, visit_id, hospcode, vn }] } } ไม่มี status รายแถว ; rowno = เลขแถวของ visit ที่ส่วนกลาง (ส่ง VN เดิมซ้ำได้เลขเดิม)
+ */
+export function parseReply(text: string, vns: string[], hospcode: string, secrets: string[] = []): ChunkResult {
   const body = parseJson(text);
   const result = isObj(body) && isObj(body.result) ? body.result.rows : null;
   const rows = (Array.isArray(result) ? result : []).filter(isObj);
+  const hasStatus = (r: Obj) => !!show(r.status).trim();
+  // ไม่มี status รายแถว: รับแล้วเมื่อทั้งคำตอบผ่าน ได้เลขแถว และเป็นของหน่วยบริการที่ส่ง (VN ตรงเพราะหาแถวด้วย VN) ; ไม่ครบ = ไม่ทราบผล ไม่นับว่าไม่รับ
+  const accepted = (r: Obj) => (hasStatus(r) ? isOk(r.status) : isObj(body) && isOk(body.status) && /^[1-9]\d*$/.test(show(r.rowno)) && show(r.hospcode).trim() === hospcode);
   const byVn = new Map<string, Obj>();
   for (const r of rows) {
     const vn = show(r.vn).trim();
-    if (!byVn.has(vn) || !isOk(r.status)) byVn.set(vn, r); // VN ซ้ำ: ผลที่ไม่ผ่านชนะ
+    if (!byVn.has(vn) || !accepted(r)) byVn.set(vn, r); // VN ซ้ำ: ผลที่ไม่ผ่านชนะ
   }
   const out: ChunkResult = { accepted: 0, rejected: 0, failed: [], complete: rows.length === vns.length };
   for (const [i, vn] of vns.entries()) {
@@ -113,8 +119,8 @@ export function parseReply(text: string, vns: string[], secrets: string[] = []):
       // แถวลำดับเดียวกันที่ VN ไม่ตรง: เก็บไว้ดูว่าส่วนกลางตอบ VN รูปแบบใด
       const stray = rows[i] && !vns.includes(show(rows[i].vn).trim()) ? ` ; แถวที่ ${i + 1}: ${raw(rows[i])}` : "";
       if (rows.length) out.failed.push({ vn, status: null, message: clean(`คำตอบไม่มีผลของ VN นี้${stray}`, secrets) });
-    } else if (isOk(r.status)) out.accepted++;
-    else if (!show(r.status).trim()) {
+    } else if (accepted(r)) out.accepted++;
+    else if (!hasStatus(r)) {
       out.complete = false;
       out.failed.push({ vn, status: "ไม่ระบุสถานะ", message: clean(raw(r), secrets) });
     } else {
@@ -185,7 +191,7 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
       unsure = res.http >= 500; // gateway หมดเวลาหรือล้มหลังรับข้อมูลไปแล้วก็ได้
       stop = `HTTP ${res.http} ${replyText(res.text, secrets)}`.trim();
     } else {
-      const r = parseReply(res.text, chunks[i].map((v) => v.vn), secrets);
+      const r = parseReply(res.text, chunks[i].map((v) => v.vn), hospcode, secrets);
       sum.chunks_done++;
       sum.accepted_n += r.accepted;
       sum.rejected_n += r.rejected;
