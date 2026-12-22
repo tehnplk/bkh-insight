@@ -206,6 +206,8 @@ export type FailedRow = { vn: string; status: string | null; message: string | n
 export type MophSend = {
   id: string; scope: "all" | "single"; vn: string | null; visits_n: number; chunks_n: number; chunks_done: number; accepted_n: number; rejected_n: number;
   status: SendStatus; http_status: number | null; message: string | null; sent_by: string; sent_at: string; failed: FailedRow[];
+  /** false = ส่งก่อนที่ระบบจะเก็บข้อมูลที่ส่ง */
+  has_payload: boolean;
 };
 /** ข้อมูลอาจถึงส่วนกลางแล้ว ส่งวันเดิมอีกต้องยืนยันซ้ำ */
 export const maybeReceived = (h: Pick<MophSend, "status" | "chunks_done">) => h.status !== "rejected" || h.chunks_done > 0;
