@@ -39,7 +39,7 @@ export type Schedule = {
 /** วันที่เคยส่ง ; complete = คนส่งครั้งล่าสุดแล้วส่วนกลางรับครบ */
 export type SentDate = { visit_date: string; complete: boolean };
 
-const thaiDay = (ms: number) => new Date(ms + 420 * MIN).toISOString().slice(0, 10);
+export const thaiDay = (ms: number) => new Date(ms + 420 * MIN).toISOString().slice(0, 10);
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 const range = (from: string, n: number) => Array.from({ length: n }, (_, i) => addDays(from, i));
 export function windowOf(day: string, time: string) {

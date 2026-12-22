@@ -78,7 +78,7 @@ const show = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : JSON.
 /** เอกสารสะกดทั้ง message และ messag */
 const messageOf = (o: Obj) => show(o.message ?? o.messag ?? o.error);
 /** หน้า error ของ gateway: เหลือแค่ชื่อหน้า */
-const plain = (text: string) => {
+export const plain = (text: string) => {
   if (!/<(!doctype html|html|head|title)\b/i.test(text)) return text;
   const title = /<title[^>]*>([^<]*)/i.exec(text)?.[1].replace(/\s+/g, " ").trim();
   return title ? `(หน้า HTML: ${title})` : "(หน้า HTML)";
@@ -148,7 +148,7 @@ const why = (e: unknown, ms: number) => {
 };
 
 /** http null = ไม่ได้คำตอบ (text = เหตุ) */
-async function post(url: string, headers: Record<string, string>, body: BodyInit, ms: number): Promise<{ http: number | null; ok: boolean; text: string }> {
+export async function post(url: string, headers: Record<string, string>, body: BodyInit, ms: number): Promise<{ http: number | null; ok: boolean; text: string }> {
   try {
     const res = await fetch(url, {
       method: "POST",
