@@ -179,7 +179,7 @@ test("chunkVisits: ไม่เกิน 200 และต่ำกว่าเ�
 test("parseReply: นับว่ารับเฉพาะค่าที่รู้แน่ ; ขาด เกิน ซ้ำ หรือไม่มี rows = ไม่ครบ", () => {
   const reply = (rows) => parseReply(JSON.stringify({ status: 200, result: { rows } }), ["1", "2"]);
   for (const ok of [200, "200", true, "Success", "ok", 201]) assert.deepEqual(reply([{ vn: 1, status: ok }, { vn: "2", status: ok }]), { accepted: 2, rejected: 0, failed: [], complete: true }, String(ok));
-  for (const bad of [500, "error", false, "", null, undefined, 1, "duplicate"]) assert.equal(reply([{ vn: "1", status: 200 }, { vn: "2", status: bad }]).rejected, 1, String(bad));
+  for (const bad of [500, "error", false, 1, "duplicate"]) assert.equal(reply([{ vn: "1", status: 200 }, { vn: "2", status: bad }]).rejected, 1, String(bad));
   assert.deepEqual(reply([{ vn: "1", status: 200 }, { vn: "2", status: 400, messag: "cid 1234567890123 ผิด\0" }]).failed, [{ vn: "2", status: "400", message: `cid ${"*".repeat(13)} ผิด` }]);
   const short = reply([{ vn: "1", status: 200 }]);
   assert.deepEqual([short.accepted, short.rejected, short.complete, short.failed.length, short.failed[0].status], [1, 0, false, 1, null]);
@@ -188,6 +188,23 @@ test("parseReply: นับว่ารับเฉพาะค่าที่�
   for (const text of ["", "<html>", "null", "[]", "{}", '{"result":null}', '{"result":{"rows":"x"}}', '{"result":{"rows":[null,1]}}']) {
     assert.deepEqual(parseReply(text, ["1", "2"]), { accepted: 0, rejected: 0, failed: [], complete: false }, text);
   }
+});
+
+test("parseReply: แถวไม่มี status หรือว่าง = ไม่ทราบผล ไม่นับว่าไม่รับ และเก็บแถวดิบ", () => {
+  const reply = (row, vns = ["1"]) => parseReply(JSON.stringify({ status: 200, result: { rows: [row] } }), vns, [KEY]);
+  for (const s of [{}, { status: "" }, { status: "  " }, { status: null }]) {
+    const row = { vn: "1", statusCode: 200, message: "saved", ...s };
+    assert.deepEqual(reply(row), { accepted: 0, rejected: 0, complete: false, failed: [{ vn: "1", status: "ไม่ระบุสถานะ", message: JSON.stringify(row) }] });
+  }
+  // มี status แต่ไม่มีข้อความ: ยังเป็นไม่รับ และเก็บแถวดิบที่ตัด key และปิดเลข 13 หลักแล้ว
+  assert.deepEqual(reply({ vn: "1", status: 500, cid: 1234567890123, k: KEY }), {
+    accepted: 0, rejected: 1, complete: true, failed: [{ vn: "1", status: "500", message: `{"vn":"1","status":500,"cid":${"*".repeat(13)},"k":"***"}` }],
+  });
+  // แถวยาวเกินที่เก็บ: ยังเห็นชื่อช่องครบ
+  const long = reply({ vn: "1", detail: "ก".repeat(900), save_status: "x" }).failed[0].message;
+  assert.ok(long.startsWith("ช่อง vn, detail, save_status ; {") && long.length === 500);
+  // VN ในคำตอบคนละรูปแบบ: เก็บแถวนั้นไว้
+  assert.deepEqual(reply({ vn: "0001", status: 200 }).failed, [{ vn: "1", status: null, message: 'คำตอบไม่มีผลของ VN นี้ ; แถวที่ 1: {"vn":"0001","status":200}' }]);
 });
 
 test("clean: ตัด key ปิดเลขบัตรทั้งแบบมีขีด ไม่แตะ VN และตัดความยาว", () => {
@@ -341,7 +358,7 @@ test("4xx/3xx: ชุดแรก = rejected, หลังมีชุดที�
   t.onSend = (data, n) => (n === 2 ? Response.json({ messag: "too large" }, { status: 413 }) : accept(data));
   const r = await viewAndPost();
   assert.deepEqual([r.body.status, r.body.accepted_n], ["partial", 200]);
-  assert.match(r.body.message, /HTTP 413 too large/);
+  assert.match(r.body.message, /HTTP 413 .*too large/);
 });
 
 test("ผลราย VN: รายที่ไม่รับบันทึกแยก และส่งชุดถัดไปต่อ", async () => {
@@ -358,13 +375,24 @@ test("HTTP 200 แต่ไม่ได้ผลราย VN ครบ หรื
   t.onSend = () => Response.json({ status: 200, message: "saved" });
   const r = await viewAndPost();
   assert.deepEqual([r.body.status, r.body.accepted_n], ["unknown", 0]);
-  assert.match(r.body.message, /ตอบรับแล้วแต่ไม่ได้ผลราย VN ครบ saved/);
+  assert.match(r.body.message, /ตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ คำตอบ: \{"status":200,"message":"saved"\}/);
   assert.equal(t.sent.length, 1);
   t.logs.length = t.sent.length = 0;
   t.onSend = (data) => accept(data, "inserted"); // ค่าที่ยังไม่รู้จัก
   assert.equal((await viewAndPost()).body.status, "rejected");
   assert.equal(t.sent.length, 1);
   assert.equal(maybeReceived(t.logs[0]), true);
+});
+
+test("แถวไม่มี status: unknown ไม่ใช่ไม่รับ หยุดชุดถัดไป เก็บแถวดิบและส่วนหัวของคำตอบ", async () => {
+  t.rows = visits(201);
+  t.onSend = (data) => Response.json({ status: 200, message: `done ${TOKEN} 1234567890123`, result: { total: 200, rows: data.map((v, i) => ({ vn: v.vn, ...(i ? { status: 200 } : { visit_id: `11251-${v.vn}` }) })) } });
+  const r = await viewAndPost();
+  assert.deepEqual([r.body.status, r.body.accepted_n, r.body.rejected_n], ["unknown", 199, 0]);
+  assert.equal(r.body.message, `ชุดที่ 1 จาก 2: ส่วนกลางตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ คำตอบ: {"status":200,"message":"done *** ${"*".repeat(13)}","result.total":200,"result.rows":"200 แถว"} ; หยุดส่ง เหลือ 1 visit ที่ยังไม่ได้ส่ง`);
+  assert.equal(t.sent.length, 1);
+  assert.deepEqual(t.failed, [{ vn: vnOf(0), status: "ไม่ระบุสถานะ", message: `{"vn":"${vnOf(0)}","visit_id":"11251-${vnOf(0)}"}` }]);
+  assert.deepEqual([t.logs[0].status, t.logs[0].rejected_n, maybeReceived(t.logs[0])], ["unknown", 0, true]);
 });
 
 test("บันทึกความคืบหน้าไม่ได้ระหว่างส่ง: หยุดส่ง ไม่ทราบผล ; บันทึกผลสุดท้ายไม่ได้: ยังบอกผลจริง", async () => {

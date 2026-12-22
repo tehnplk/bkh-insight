@@ -138,7 +138,7 @@ export function WaitMoph({ title }: { title: ReactNode }) {
       {reason && <p id="wait-moph-reason" className="mt-1 text-right text-sm text-muted">{reason}</p>}
 
       <div className="mt-6 space-y-8" aria-busy={loading}>
-        {result && <AuthNotice tone={result.tone}>{result.text}</AuthNotice>}
+        {result && <AuthNotice tone={result.tone}><span className="min-w-0 wrap-anywhere">{result.text}</span></AuthNotice>}
         {error ? (
           <div role="alert">
             <Notice title="โหลดข้อมูลไม่สำเร็จ" detail={error} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />
