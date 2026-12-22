@@ -1,4 +1,4 @@
-// ระยะเวลารอคอยผู้ป่วยนอกราย visit ที่จะส่งเข้าส่วนกลาง (MOPH service-time API) ; ตอนนี้สร้างและดูอย่างเดียว ยังไม่มีการส่ง
+// ระยะเวลารอคอยผู้ป่วยนอกราย visit ที่จะส่งเข้าส่วนกลาง (MOPH service-time API) ; การส่งอยู่ใน send.ts และ job.ts
 // ปลายทาง POST https://nrefer.moph.go.th/api/his/service-time/save-service-time body { data: [visit] } ไม่เกิน 5 MiB ต่อคำขอ
 // pure ไม่มี import หน้าและ test import ได้
 // ช่วงวันเดียวกัน (ovst_service_time / rx / เวลา ER): เริ่ม >= vstdate และ < GREATEST(vstdate + 1 วัน, vstdate + vsttime + 6 ชม.) เพราะ HOSxP มีแถวที่บันทึกก่อนวันรับบริการ 22–25 วัน (ลงทะเบียนล่วงหน้า) และ FINANCE/RX วันถัดไป ; + 6 ชม. ให้ visit ดึกยังได้ขั้นตอนหลังเที่ยงคืน
@@ -199,6 +199,27 @@ export function countStages(data: MophVisit[]) {
 /** ขนาดต่อคำขอที่ส่วนกลางรับได้ */
 export const MAX_BYTES = 5 * 1024 * 1024;
 
+/** pending = บันทึกก่อนส่งแล้วแต่ยังไม่มีผล (กำลังส่ง หรือ process หยุดกลางทาง) */
+export type SendStatus = "pending" | "sent" | "partial" | "rejected" | "unknown";
+/** VN ที่ส่วนกลางไม่ยืนยันว่ารับ ; status null = คำตอบไม่มีผลของ VN นี้ */
+export type FailedRow = { vn: string; status: string | null; message: string | null };
+export type MophSend = {
+  id: string; scope: "all" | "single"; vn: string | null; visits_n: number; chunks_n: number; chunks_done: number; accepted_n: number; rejected_n: number;
+  status: SendStatus; http_status: number | null; message: string | null; sent_by: string; sent_at: string; failed: FailedRow[];
+};
+/** ข้อมูลอาจถึงส่วนกลางแล้ว ส่งวันเดิมอีกต้องยืนยันซ้ำ */
+export const maybeReceived = (h: Pick<MophSend, "status" | "chunks_done">) => h.status !== "rejected" || h.chunks_done > 0;
+
+export type SendReply = { status: Exclude<SendStatus, "pending">; message: string | null; accepted_n: number; rejected_n: number; visits_n: number; logged: boolean };
+
 export type WaitMophResponse = {
   date: string; hospcode: string | null; visits: number; stages: Record<string, number>; diagnoses: number; bytes: number; data: MophVisit[];
+  /** ของทั้งวัน */
+  fingerprint: string;
+  /** ราย visit ลำดับเดียวกับ data */
+  visit_fingerprints: string[];
+  /** null = ไม่ใช่ผู้ดูแลระบบ ; reason = เหตุที่ส่งไม่ได้ (null = ส่งได้), target = host ปลายทาง */
+  send: { reason: string | null; target: string | null } | null;
+  /** null = อ่านไม่ได้ (เหตุอยู่ใน send.reason) */
+  history: MophSend[] | null;
 };

@@ -1,7 +1,9 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Download } from "lucide-react";
+import { AuthNotice } from "@/components/auth-card/auth-card";
+import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { ThaiDatePicker } from "@/components/thai-date-picker/thai-date-picker";
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
@@ -9,6 +11,8 @@ import { Notice, Panel, Skeleton, btn, num, useJson, useUrlParams } from "@/app/
 import { dayBefore, isIsoDate } from "@/app/api/opd/wait-board/wait-board";
 import { SqlButton } from "@/components/sql-button/sql-button";
 import { DIAG_SQL, MAX_BYTES, STAGE_SQL, VISIT_SQL, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
+import { primary } from "../wait-board/shared";
+import { SendForm, SendHistory, sendMoph, type Result } from "./send";
 
 const STAGES = ["SCR", "PE", "LAB", "XRAY", "DRUG", "CASH"];
 const ALL_SQL = `-- 1. visit (ข้อมูลระดับ visit)\n${VISIT_SQL};\n\n-- 2. ขั้นตอน (opd_visit_timestamp)\n${STAGE_SQL};\n\n-- 3. รหัสโรค (diagnosis_opd)\n${DIAG_SQL};`;
@@ -98,22 +102,43 @@ export function WaitMoph({ title }: { title: ReactNode }) {
   const today = todayIso();
   const date = isIsoDate(p.date) && p.date <= today ? p.date : dayBefore(today);
   const { loading, data, error, retry } = useJson<WaitMophResponse>(`/api/opd/wait-moph?date=${date}`);
+  const [open, setOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState<Result | null>(null);
+  const reason = data?.send?.reason;
+
+  async function onSend(vn?: string) {
+    if (!data) return;
+    setSending(true);
+    setResult(null);
+    setResult(await sendMoph(data, vn));
+    setSending(false);
+    setOpen(false);
+    retry(); // ทุกผล: โหลดข้อมูลและประวัติใหม่
+  }
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         {title}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-          <ThaiDatePicker label="วันรับบริการ" value={date} max={today} onChange={(d) => p.set({ date: d })} />
+          <ThaiDatePicker label="วันรับบริการ" value={date} max={today} onChange={(d) => { setResult(null); p.set({ date: d }); }} />
           <SqlButton sql={ALL_SQL} note={SQL_NOTE} />
           <a href={`/api/opd/wait-moph?date=${date}&download=1`} download className={`${btn} gap-1.5`}>
             <Download className="size-4" aria-hidden="true" />
             ดาวน์โหลด JSON
           </a>
+          {data?.send && (
+            <button type="button" className={primary} disabled={!!reason || sending} aria-describedby={reason ? "wait-moph-reason" : undefined} onClick={() => setOpen(true)}>
+              {sending ? "กำลังส่ง…" : "ส่งเข้าส่วนกลาง"}
+            </button>
+          )}
         </div>
       </div>
+      {reason && <p id="wait-moph-reason" className="mt-1 text-right text-sm text-muted">{reason}</p>}
 
       <div className="mt-6 space-y-8" aria-busy={loading}>
+        {result && <AuthNotice tone={result.tone}>{result.text}</AuthNotice>}
         {error ? (
           <div role="alert">
             <Notice title="โหลดข้อมูลไม่สำเร็จ" detail={error} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />
@@ -125,6 +150,7 @@ export function WaitMoph({ title }: { title: ReactNode }) {
         ) : (
           <>
             <Summary data={data} />
+            {data.history && <SendHistory date={data.date} history={data.history} />}
             <VisitTable data={data} />
             <Panel title={`JSON ของ ${formatCount(Math.min(3, data.visits))} visit แรก`}>
               <pre className="max-h-[32rem] overflow-auto rounded-lg border border-line bg-surface-sunken p-4 font-mono text-xs">
@@ -134,6 +160,10 @@ export function WaitMoph({ title }: { title: ReactNode }) {
           </>
         )}
       </div>
+
+      <DetailModal open={open && !!data} onClose={() => setOpen(false)} title="ส่งเวลารอคอยเข้าส่วนกลาง">
+        {open && data && <SendForm data={data} sending={sending} onSend={onSend} onClose={() => setOpen(false)} />}
+      </DetailModal>
     </>
   );
 }
