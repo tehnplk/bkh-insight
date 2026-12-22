@@ -11,6 +11,8 @@ const LOGIN_MS = 30_000;
 const SEND_MS = 180_000;
 const SAVE_MS = 10_000;
 const MAX_VISITS = 50;
+/** เวลาที่ต้องเหลือจึงคุ้มเริ่มส่ง: login + หนึ่งชุดเต็มเวลา + บันทึกผล */
+export const START_MS = LOGIN_MS + SEND_MS + SAVE_MS;
 const TEXT_MAX = 500;
 
 export type SendConfig = { base: string; host: string; apiKey: string; secretKey: string; error: null };
@@ -70,14 +72,21 @@ const parseJson = (text: string): unknown => {
   }
 };
 type Obj = Record<string, unknown>;
+const NO_STATUS = "ไม่ระบุสถานะ";
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null;
 const show = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v));
 /** เอกสารสะกดทั้ง message และ messag */
 const messageOf = (o: Obj) => show(o.message ?? o.messag ?? o.error);
+/** หน้า error ของ gateway: เหลือแค่ชื่อหน้า */
+const plain = (text: string) => {
+  if (!/<(!doctype html|html|head|title)\b/i.test(text)) return text;
+  const title = /<title[^>]*>([^<]*)/i.exec(text)?.[1].replace(/\s+/g, " ").trim();
+  return title ? `(หน้า HTML: ${title})` : "(หน้า HTML)";
+};
 /** ข้อความของ API: ช่อง message ถ้าเป็น JSON ไม่งั้นทั้งข้อความ */
 function apiText(text: string, secrets: string[]) {
   const body = parseJson(text);
-  return clean((isObj(body) && messageOf(body)) || text, secrets);
+  return clean((isObj(body) && messageOf(body)) || plain(text), secrets);
 }
 /** คำตอบดิบไว้ตรวจรูปแบบ (ยังไม่ผ่าน clean) ; ยาวเกินที่เก็บ = ชื่อช่องนำหน้า เพราะท้าย JSON จะถูกตัด */
 const raw = (o: Obj) => {
@@ -87,7 +96,7 @@ const raw = (o: Obj) => {
 /** คำตอบทั้งก้อน ยกเว้นแถวราย VN ที่เหลือแค่จำนวน */
 function replyText(text: string, secrets: string[]) {
   const body = parseJson(text);
-  if (!isObj(body) || Array.isArray(body)) return clean(text, secrets);
+  if (!isObj(body) || Array.isArray(body)) return clean(plain(text), secrets);
   const { result, ...top } = body;
   if (!isObj(result) || Array.isArray(result)) return clean(raw(body), secrets);
   const inner = Object.entries(result).map(([k, v]) => [`result.${k}`, k === "rows" && Array.isArray(v) ? `${v.length} แถว` : v]);
@@ -124,7 +133,7 @@ export function parseReply(text: string, vns: string[], hospcode: string, secret
     } else if (accepted(r)) out.accepted++;
     else if (!hasStatus(r)) {
       out.complete = false;
-      out.failed.push({ vn, status: "ไม่ระบุสถานะ", message: clean(raw(r), secrets) });
+      out.failed.push({ vn, status: NO_STATUS, message: clean(raw(r), secrets) });
     } else {
       out.rejected++;
       out.failed.push({ vn, status: clean(show(r.status), secrets).slice(0, 50), message: clean(messageOf(r) || raw(r), secrets) });
@@ -157,16 +166,22 @@ async function post(url: string, headers: Record<string, string>, body: BodyInit
 }
 
 export type Progress = { chunks_done: number; accepted_n: number; rejected_n: number };
-export type Outcome = Progress & { status: Exclude<SendStatus, "pending">; http_status: number | null; message: string | null };
+export type Outcome = Progress & { status: Exclude<SendStatus, "pending">; http_status: number | null; message: string | null;
+  /** เหตุที่หยุดก่อนครบ: late = ใกล้หมดเวลา, halted = keepGoing ให้หยุด, auth = key ใช้ไม่ได้, refused = ไม่รับทั้งชุด, error = ขัดข้องหรือไม่รู้ผล ; null = ส่งครบทุกชุด */
+  stop: "late" | "halted" | "auth" | "refused" | "error" | null;
+  /** VN ที่ส่วนกลางระบุว่าไม่รับ */
+  rejected: string[];
+};
 
 /**
  * ขอ token ครั้งเดียว แล้วส่งทีละชุดตามลำดับ ไม่ลองซ้ำ ; หยุดที่ชุดแรกที่ไม่รับ ไม่ได้คำตอบ หรือไม่ได้ผลราย VN ครบ
  * ก่อนส่งแต่ละชุด ถ้าเวลาถึง deadline ไม่พอรอเต็มเวลาและบันทึกผล = หยุดก่อน (ไม่ใช่ความผิดพลาด ผลที่ส่งแล้วรู้ครบ)
  * onChunk เรียกทุกชุดที่ได้ HTTP 2xx ก่อนส่งชุดถัดไป (บันทึกไม่ได้ = throw จึงไม่ส่งต่อ)
  */
-export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: MophVisit[][], deadline: number, onChunk: (sum: Progress, failed: FailedRow[]) => Promise<void>): Promise<Outcome> {
+export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: MophVisit[][], deadline: number, onChunk: (sum: Progress, failed: FailedRow[]) => Promise<void>, keepGoing?: () => Promise<boolean>): Promise<Outcome> {
   const sum: Progress = { chunks_done: 0, accepted_n: 0, rejected_n: 0 };
   const secrets = [cfg.apiKey, cfg.secretKey];
+  const rejected: string[] = [];
   // เอกสารใช้ api_key/secret_key แต่ HIS Connect ส่ง apiKey/secretKey จึงส่งทั้งสองแบบ
   const keys = { api_key: cfg.apiKey, secret_key: cfg.secretKey, apiKey: cfg.apiKey, secretKey: cfg.secretKey, hospcode };
   const login = await post(`${cfg.base}/login/api-key`, {}, JSON.stringify(keys), LOGIN_MS);
@@ -175,7 +190,7 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
   if (!token) {
     // 2xx ที่ไม่มี token: ไม่แสดงเนื้อหา เพราะอาจมี token ในชื่อช่องอื่น
     const cause = login.http === null ? clean(login.text, secrets) : login.ok ? "คำตอบไม่มี token" : `HTTP ${login.http} ${apiText(login.text, secrets)}`.trim();
-    return { ...sum, status: "rejected", http_status: login.http, message: `เข้าสู่ระบบส่วนกลางไม่สำเร็จ (${cause}) ยังไม่ได้ส่งข้อมูล` };
+    return { ...sum, status: "rejected", http_status: login.http, message: `เข้าสู่ระบบส่วนกลางไม่สำเร็จ (${cause}) ยังไม่ได้ส่งข้อมูล`, stop: login.http === 401 || login.http === 403 ? "auth" : "error", rejected };
   }
   secrets.push(token);
 
@@ -183,10 +198,14 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
   let unsure = false;
   let stop: string | null = null;
   let late = false;
+  let halted = false;
+  let refused = false;
   let i = 0;
   for (; i < chunks.length && !stop; i++) {
     late = Date.now() + SEND_MS + SAVE_MS > deadline;
     if (late) break;
+    halted = !!keepGoing && !(await keepGoing());
+    if (halted) break;
     const body = gzipSync(JSON.stringify({ data: chunks[i] }));
     const res = await post(`${cfg.base}/service-time/save-service-time`, { Authorization: `Bearer ${token}`, "Content-Encoding": "gzip" }, body, SEND_MS);
     http = res.http;
@@ -201,22 +220,29 @@ export async function sendChunks(cfg: SendConfig, hospcode: string, chunks: Moph
       sum.chunks_done++;
       sum.accepted_n += r.accepted;
       sum.rejected_n += r.rejected;
+      rejected.push(...r.failed.filter((f) => f.status !== null && f.status !== NO_STATUS).map((f) => f.vn));
       await onChunk({ ...sum }, r.failed);
       if (!r.complete) {
         unsure = true;
         stop = "ส่วนกลางตอบกลับแล้วแต่ไม่ได้ระบุสถานะราย VN ครบ";
-      } else if (!r.accepted) stop = "ไม่มีรายใดที่ส่วนกลางยืนยันว่ารับ";
+      } else if (!r.accepted) {
+        refused = true;
+        stop = "ไม่มีรายใดที่ส่วนกลางยืนยันว่ารับ";
+      }
       if (stop) stop += ` คำตอบ: ${replyText(res.text, secrets) || "ว่าง"}`;
     }
   }
   const count = (list: MophVisit[][]) => list.reduce((n, c) => n + c.length, 0);
   const left = count(chunks.slice(i));
+  const early = late ? "ใกล้ครบเวลาต่อครั้งจึงหยุดก่อน" : halted ? "การส่งอัตโนมัติถูกปิดหรือพักจึงหยุดก่อน" : null;
   return {
     ...sum,
     status: unsure ? "unknown" : sum.accepted_n === count(chunks) ? "sent" : sum.accepted_n ? "partial" : "rejected",
     http_status: http,
-    message: late
-      ? `ส่งแล้ว ${i} จาก ${chunks.length} ชุด ใกล้ครบเวลาต่อครั้งจึงหยุดก่อน เหลือ ${left} visit ที่ยังไม่ได้ส่ง ส่งต่อได้ด้วย "ส่งเฉพาะที่เหลือ"`
+    message: early
+      ? `ส่งแล้ว ${i} จาก ${chunks.length} ชุด ${early} เหลือ ${left} visit ที่ยังไม่ได้ส่ง ส่งต่อได้ด้วย "ส่งเฉพาะที่เหลือ"`
       : stop && `${chunks.length > 1 ? `ชุดที่ ${i} จาก ${chunks.length}: ` : ""}${stop}${left ? ` ; หยุดส่ง เหลือ ${left} visit ที่ยังไม่ได้ส่ง` : ""}`,
+    stop: late ? "late" : halted ? "halted" : refused ? "refused" : stop ? "error" : null,
+    rejected,
   };
 }
