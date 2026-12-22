@@ -158,7 +158,7 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
         {resend && (
           <label className="flex items-start gap-2">
             <input type="checkbox" checked={again} onChange={(e) => setAgain(e.target.checked)} className={check} />
-            วันที่นี้เคยส่งแล้ว ยืนยันส่งซ้ำ แม้ยังไม่ทราบว่าส่วนกลางจะทับข้อมูลเดิมหรือเก็บซ้ำ
+            วันที่นี้เคยส่งแล้ว ยืนยันส่งซ้ำ (VN เดิมจะอัปเดตรายการ visit เดิมที่ส่วนกลาง)
           </label>
         )}
       </fieldset>
