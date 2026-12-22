@@ -39,7 +39,7 @@ const STUBS = {
     export class InsightBusyError extends Error {}
     export const escapeLike = null, insightTransaction = null, insightExecute = null;
     export const hisQuery = async (sql, params) => globalThis.t.his(sql, params);
-    export const insightQuery = async (sql, params) => globalThis.t.history(params);
+    export const insightQuery = async (sql, params) => (sql.includes("json_array_elements") ? globalThis.t.stored(sql, params) : globalThis.t.history(params, sql));
     export const insightExclusive = async (key, ms, fn) => {
       if (globalThis.t.locked) throw new InsightBusyError(key);
       globalThis.t.locked = true;
@@ -65,6 +65,7 @@ registerHooks({
   },
 });
 const { GET, POST } = await import("./route.ts");
+const { GET: PAYLOAD } = await import("./payload/route.ts");
 const { chunkVisits, clean, parseReply, sendConfig } = await import("./send.ts");
 const { maybeReceived } = await import("./moph.ts");
 const { VISIT_SQL } = await import("./moph.ts");
@@ -94,7 +95,14 @@ beforeEach(() => {
     events: [], sent: [], logs: [], failed: [],
     rows: visits(3),
     his: (sql, [date]) => { assert.match(date, /^\d{4}-\d{2}-\d{2}$/); return sql === VISIT_SQL ? t.rows : []; },
-    history: () => t.logs.toReversed().map((l) => ({ ...l, failed: [] })),
+    // เหมือน SQL จริง: มีแค่ช่องที่ SELECT
+    history: () => t.logs.toReversed().map(({ payload, ...l }) => ({ ...l, has_payload: payload !== null, failed: [] })),
+    stored(sql, [id, vn]) {
+      const log = t.logs.find((l) => l.id === id);
+      if (!log) return [];
+      const list = log.payload && JSON.parse(log.payload);
+      return [{ stored: !!list, ...(vn ? { visit: list?.find((v) => v.vn === vn) ?? null } : { vns: list?.map((v) => v.vn) ?? null }) }];
+    },
     query(sql, p) {
       if (sql.startsWith("SELECT id")) return t.logs.length ? [{ id: t.logs.at(-1).id }] : [];
       if (sql.startsWith("INSERT INTO opd_wait_moph_send_row")) {
@@ -103,7 +111,7 @@ beforeEach(() => {
       }
       if (sql.startsWith("INSERT")) {
         t.events.push("INSERT");
-        t.logs.push({ id: String(t.logs.length + 1), date: p[0], scope: p[1], vn: p[2], visits_n: p[3], chunks_n: p[4], by: p[5], user: p[6], status: "pending", chunks_done: 0, accepted_n: 0, rejected_n: 0 });
+        t.logs.push({ id: String(t.logs.length + 1), date: p[0], scope: p[1], vn: p[2], visits_n: p[3], chunks_n: p[4], by: p[5], user: p[6], payload: p[7], status: "pending", chunks_done: 0, accepted_n: 0, rejected_n: 0 });
         return [{ id: t.logs.at(-1).id }];
       }
       const log = t.logs.find((l) => l.id === p[0]);
@@ -231,6 +239,7 @@ test("ส่งทั้งวัน: token ครั้งเดียว ท�
   t.onLogin = (b) => {
     assert.deepEqual(b, { api_key: KEY, secret_key: SECRET, apiKey: KEY, secretKey: SECRET, hospcode: "11251" });
     assert.equal(t.logs[0].status, "pending");
+    assert.equal(JSON.parse(t.logs[0].payload).length, 401); // เก็บก่อนส่ง
     return Response.json({ token: TOKEN });
   };
   const g = await get();
@@ -259,6 +268,52 @@ test("ทดลองส่ง 1 visit: ส่งเฉพาะ VN นั้น
   assert.equal((await post({ date: DAY, fingerprint, seen: "1" })).status, 409);
   assert.equal((await post({ date: DAY, vn: "999", fingerprint, seen: "1" })).status, 400);
   assert.equal(t.sent.length, 1);
+});
+
+const payload = async (q) => {
+  const res = await PAYLOAD({ nextUrl: new URL(`http://x/api?${q}`) });
+  const out = { status: res.status, body: await res.json() };
+  noSecrets(out);
+  return out;
+};
+
+test("ข้อมูลที่ส่ง: เก็บตรงกับที่ส่งทุกช่องและลำดับ ดูราย visit ได้ และไม่อยู่ในประวัติของหน้า", async () => {
+  await viewAndPost();
+  assert.equal(t.logs[0].payload, JSON.stringify(t.sent.flat()));
+  const { body } = await get();
+  assert.equal(body.history[0].has_payload, true);
+  assert.ok(!("payload" in body.history[0]));
+  t.session = { user: { name: "ก", role: "user", userId: "7" } }; // เห็นได้เท่ากับตัวอย่างของหน้า
+  assert.deepEqual(await payload("id=1"), { status: 200, body: { vns: [0, 1, 2].map(vnOf) } });
+  const one = await payload(`id=1&vn=${vnOf(1)}`);
+  assert.equal(JSON.stringify(one.body.visit), JSON.stringify(t.sent[0][1]));
+  // SQL ของประวัติเลือกแค่ว่ามีหรือไม่ ไม่ดึงตัวข้อมูล
+  let sql;
+  const history = t.history;
+  t.history = (p, s) => { sql = s; return history(p); };
+  await get();
+  assert.deepEqual(sql.match(/payload[^,]*/g), ["payload IS NOT NULL AS has_payload"]);
+});
+
+test("ข้อมูลที่ส่ง: 401, ค่าผิดรูป 400, ไม่พบ 404, ไม่ได้เก็บไว้, ยังไม่รัน migration 503", async () => {
+  await viewAndPost();
+  const read = t.stored;
+  t.stored = () => assert.fail("ต้องไม่อ่านฐาน");
+  for (const q of ["", "id=", "id=x", "id=-1", "id=1 OR 1", `id=${"9".repeat(19)}`, "id=1&vn=", "id=1&vn=1'"]) assert.equal((await payload(q)).status, 400, q);
+  t.session = null;
+  assert.equal((await payload("id=1")).status, 401);
+  t.session = { user: { name: "ก", role: "user" } };
+  t.stored = read;
+  assert.equal((await payload("id=9")).status, 404);
+  assert.equal((await payload("id=1&vn=999")).status, 404);
+  t.logs[0].payload = null;
+  for (const q of ["id=1", `id=1&vn=${vnOf(0)}`]) {
+    const r = await payload(q);
+    assert.equal(r.status, 404);
+    assert.match(r.body.error, /ไม่ได้เก็บข้อมูลที่ส่งของครั้งนี้/);
+  }
+  t.stored = () => { throw Object.assign(new Error("no column"), { code: "42703" }); };
+  assert.equal((await payload("id=1")).status, 503);
 });
 
 test("ค่าผิดรูป วันนี้ หรือวันอนาคต = 400 ไม่ส่ง ไม่บันทึก ; วันนี้ดูได้", async () => {

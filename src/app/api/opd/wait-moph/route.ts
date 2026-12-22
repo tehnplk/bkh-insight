@@ -11,7 +11,7 @@ import { fingerprintOf, sendConfig } from "./send";
 
 // เวลารอคอยราย visit ของส่วนกลาง: ดู (ทุกคนที่ login) และส่งเอง (admin, ทั้งวันหรือ 1 visit ของวันที่จบแล้ว) ; ไม่มีส่งอัตโนมัติ
 
-const HISTORY_SQL = `SELECT l.id, l.scope, l.vn, l.visits_n, l.chunks_n, l.chunks_done, l.accepted_n, l.rejected_n, l.status, l.http_status, l.message, l.sent_by, l.sent_at,
+const HISTORY_SQL = `SELECT l.id, l.scope, l.vn, l.visits_n, l.chunks_n, l.chunks_done, l.accepted_n, l.rejected_n, l.status, l.http_status, l.message, l.sent_by, l.sent_at, l.payload IS NOT NULL AS has_payload,
   COALESCE((SELECT json_agg(json_build_object('vn', r.vn, 'status', r.status, 'message', r.message) ORDER BY r.vn) FROM opd_wait_moph_send_row r WHERE r.send_id = l.id), '[]') AS failed
 FROM opd_wait_moph_send l WHERE l.visit_date = $1 ORDER BY l.id DESC LIMIT 20`;
 async function loadHistory(date: string): Promise<{ rows: MophSend[]; error: null } | { rows: null; error: string }> {

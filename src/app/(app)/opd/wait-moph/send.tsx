@@ -2,10 +2,12 @@
 
 import { useId, useState } from "react";
 import { AuthNotice } from "@/components/auth-card/auth-card";
+import { CopyButton, copyable } from "@/components/copy-button/copy-button";
+import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
-import { Panel, btn, focusRing, num } from "@/app/(app)/fund/_components/ui";
-import { maybeReceived, type MophSend, type SendReply, type SendStatus, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
+import { Notice, Panel, Skeleton, btn, focusRing, num, useJson } from "@/app/(app)/fund/_components/ui";
+import { maybeReceived, type MophSend, type MophVisit, type SendReply, type SendStatus, type WaitMophResponse } from "@/app/api/opd/wait-moph/moph";
 import { primary, thaiTime } from "../wait-board/shared";
 
 const STATUS: Record<SendStatus, { label: string; tone: string }> = {
@@ -48,6 +50,35 @@ export async function sendMoph(data: WaitMophResponse, vn?: string): Promise<Res
 
 const check = `mt-px size-4 shrink-0 accent-accent ${focusRing}`;
 
+/** ช่องพิมพ์หรือเลือก VN จาก vns ; describedBy = id ของข้อความผลใต้ช่อง */
+function VnInput({ value, vns, onChange, describedBy }: { value: string; vns: string[]; onChange: (vn: string) => void; describedBy: string }) {
+  const id = useId();
+  const bad = !!value.trim() && !vns.includes(value.trim());
+  return (
+    <>
+      <label className="flex flex-wrap items-center gap-2">
+        VN
+        <input
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          list={id}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-invalid={bad}
+          aria-describedby={describedBy}
+          className={`h-9 w-44 rounded-md border bg-surface px-3 tabular-nums ${bad ? "border-danger-line" : "border-line"} ${focusRing}`}
+        />
+      </label>
+      <datalist id={id}>
+        {vns.map((v) => (
+          <option key={v} value={v} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
 export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophResponse; sending: boolean; onSend: (vn?: string) => void; onClose: () => void }) {
   const id = useId();
   const [single, setSingle] = useState(true);
@@ -77,25 +108,7 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
         </label>
         {single && (
           <div className="ml-6">
-            <label className="flex flex-wrap items-center gap-2">
-              VN
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                list={`${id}-vns`}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                aria-invalid={!!vn && !visit}
-                aria-describedby={`${id}-visit`}
-                className={`h-9 w-44 rounded-md border bg-surface px-3 tabular-nums ${vn && !visit ? "border-danger-line" : "border-line"} ${focusRing}`}
-              />
-            </label>
-            <datalist id={`${id}-vns`}>
-              {data.data.map((v) => (
-                <option key={v.vn} value={v.vn} />
-              ))}
-            </datalist>
+            <VnInput value={text} vns={data.data.map((v) => v.vn)} onChange={setText} describedBy={`${id}-visit`} />
             <p id={`${id}-visit`} role="status" className={`mt-1 ${vn && !visit ? "text-danger" : "text-muted"}`}>
               {visit
                 ? `clinic_code ${visit.clinic_code ?? "–"} · ${formatCount(visit.opd_visit_timestamp.length)} ขั้นตอน · ${formatCount(visit.diagnosis_opd.length)} รหัสโรค`
@@ -160,10 +173,68 @@ export function SendForm({ data, sending, onSend, onClose }: { data: WaitMophRes
   );
 }
 
+const payloadUrl = (h: MophSend) => `/api/opd/wait-moph/payload?id=${h.id}`;
+const LoadError = ({ error, retry }: { error: string; retry: () => void }) => (
+  <div role="alert">
+    <Notice title="โหลด JSON ไม่สำเร็จ" detail={error} action={<button type="button" className={btn} onClick={retry}>ลองอีกครั้ง</button>} />
+  </div>
+);
+
+function VisitJson({ send, vn }: { send: MophSend; vn: string }) {
+  const { data, error, retry } = useJson<{ visit: MophVisit }>(`${payloadUrl(send)}&vn=${vn}`);
+  if (error) return <LoadError error={error} retry={retry} />;
+  if (!data) return <Skeleton rows={12} />;
+  const json = JSON.stringify(data.visit, null, 2);
+  const reply = send.failed.find((f) => f.vn === vn);
+  return (
+    <div className="space-y-4">
+      {!reply && send.chunks_done < send.chunks_n && <AuthNotice tone="warning">ครั้งนี้ส่วนกลางไม่ได้ตอบรับทุกชุด VN นี้อาจยังไม่ได้ส่ง</AuthNotice>}
+      <section>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium tabular-nums">VN {copyable(vn, " VN")}</h3>
+          <span className="flex items-center text-muted">JSON<CopyButton value={json} label=" JSON" /></span>
+        </div>
+        <pre tabIndex={0} role="region" aria-label={`JSON ของ VN ${vn}`} className={`max-h-[50dvh] overflow-auto rounded-lg border border-line bg-surface-sunken p-4 font-mono text-xs ${focusRing}`}>
+          {json}
+        </pre>
+      </section>
+      {reply && (
+        <section>
+          <h3 className="mb-1 font-medium">คำตอบของส่วนกลาง</h3>
+          <p className="wrap-anywhere">{[reply.status, reply.message].filter(Boolean).join(" · ") || "–"}</p>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** การส่งทั้งวัน: เลือก VN ก่อน */
+function DayJson({ send, initial }: { send: MophSend; initial: string }) {
+  const id = useId();
+  const [text, setText] = useState(initial);
+  const { data, error, retry } = useJson<{ vns: string[] }>(payloadUrl(send));
+  if (error) return <LoadError error={error} retry={retry} />;
+  if (!data) return <Skeleton rows={12} />;
+  const vn = text.trim();
+  const found = data.vns.includes(vn);
+  return (
+    <div className="space-y-4">
+      <div>
+        <VnInput value={text} vns={data.vns} onChange={setText} describedBy={id} />
+        <p id={id} role="status" className={`mt-1 ${vn && !found ? "text-danger" : "text-muted"}`}>
+          {vn && !found ? "ไม่พบ VN นี้ในการส่งครั้งนี้" : `${formatCount(data.vns.length)} visit ในการส่งครั้งนี้`}
+        </p>
+      </div>
+      {found && <VisitJson key={vn} send={send} vn={vn} />}
+    </div>
+  );
+}
+
 const th = "px-3 py-2 text-left font-medium whitespace-nowrap";
 const td = "px-3 py-2 align-top";
 
 export function SendHistory({ date, history }: { date: string; history: MophSend[] }) {
+  const [view, setView] = useState<{ send: MophSend; vn: string } | null>(null);
   return (
     <Panel title="ประวัติการส่ง">
       {!history.length ? (
@@ -183,6 +254,7 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
                 <th scope="col" className={`${th} text-right`}>ไม่มีผล</th>
                 <th scope="col" className={th}>ผล</th>
                 <th scope="col" className={th}>รายละเอียด</th>
+                <th scope="col" className={th}>ข้อมูลที่ส่ง</th>
               </tr>
             </thead>
             <tbody>
@@ -204,7 +276,13 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
                         <ul className="mt-1 max-h-60 space-y-1 overflow-y-auto">
                           {h.failed.map((f) => (
                             <li key={f.vn} className="wrap-anywhere">
-                              <span className="text-foreground tabular-nums">{f.vn}</span>
+                              {h.has_payload ? (
+                                <button type="button" aria-label={`ดู JSON ของ VN ${f.vn}`} onClick={() => setView({ send: h, vn: f.vn })} className={`rounded font-medium text-accent-text tabular-nums hover:underline ${focusRing}`}>
+                                  {f.vn}
+                                </button>
+                              ) : (
+                                <span className="text-foreground tabular-nums">{f.vn}</span>
+                              )}
                               {f.status && ` · ${f.status}`}
                               {f.message && ` · ${f.message}`}
                             </li>
@@ -214,12 +292,24 @@ export function SendHistory({ date, history }: { date: string; history: MophSend
                     )}
                     {!h.message && !h.failed.length && "–"}
                   </td>
+                  <td className={`${td} whitespace-nowrap`}>
+                    {h.has_payload ? (
+                      <button type="button" className={btn} aria-label={`ดู JSON ที่ส่งเวลา ${thaiTime(h.sent_at)}`} onClick={() => setView({ send: h, vn: h.vn ?? "" })}>ดู JSON</button>
+                    ) : (
+                      <span className="text-muted">ไม่ได้เก็บไว้</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      <DetailModal open={!!view} onClose={() => setView(null)} title={view && `JSON ${view.send.scope === "all" ? "ทั้งวัน" : "1 visit"} ส่ง ${thaiTime(view.send.sent_at)}`} size="medium">
+        <div className="text-sm">
+          {view && (view.send.scope === "all" ? <DayJson send={view.send} initial={view.vn} /> : <VisitJson send={view.send} vn={view.vn} />)}
+        </div>
+      </DetailModal>
     </Panel>
   );
 }

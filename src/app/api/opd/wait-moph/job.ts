@@ -7,7 +7,7 @@ import { chunkVisits, fingerprintOf, sendChunks, type Outcome, type Progress, ty
 
 /** พออ่าน HOSxP + login + ราว 8 ชุด (1,600 visit) ที่รอเต็มเวลา ; เกินแล้วบันทึกไม่ได้ จึงไม่ส่งชุดถัดไป */
 const JOB_MS = 600_000;
-export const MIGRATION = "ยังไม่ได้รัน migration บันทึกการส่ง (202612221000_opd_wait_moph_send.sql)";
+export const MIGRATION = "ยังไม่ได้รัน migration บันทึกการส่ง (202612221000_opd_wait_moph_send.sql, 202612221100_opd_wait_moph_payload.sql)";
 export const NO_HOSPCODE = "ไม่พบรหัสหน่วยบริการ 5 หลักใน HOSxP (opdconfig)";
 export const NO_ROWS = "ไม่มีผู้ป่วยนอกของวันนี้ให้ส่ง";
 export const validHospcode = (s: string) => /^\d{5}$/.test(s);
@@ -22,8 +22,8 @@ export async function loadPayload(date: string) {
 }
 
 const LAST_SQL = "SELECT id FROM opd_wait_moph_send WHERE visit_date = $1 ORDER BY id DESC LIMIT 1";
-const INSERT_SQL = `INSERT INTO opd_wait_moph_send (visit_date, scope, vn, visits_n, chunks_n, sent_by, sent_user_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`;
+const INSERT_SQL = `INSERT INTO opd_wait_moph_send (visit_date, scope, vn, visits_n, chunks_n, sent_by, sent_user_id, payload)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`;
 const PROGRESS_SQL = "UPDATE opd_wait_moph_send SET chunks_done = $2, accepted_n = $3, rejected_n = $4 WHERE id = $1";
 const FAILED_SQL = `INSERT INTO opd_wait_moph_send_row (send_id, vn, status, message)
 SELECT $1::bigint, * FROM unnest($2::text[], $3::text[], $4::text[]) ON CONFLICT DO NOTHING`;
@@ -64,7 +64,7 @@ export async function runSend(cfg: SendConfig, job: SendJob): Promise<SendResult
       const chunks = chunkVisits(visits);
       // บันทึกก่อนส่ง: process ตายระหว่างส่งก็ยังเหลือแถว pending
       const [log] = await db.query<{ id: string }>(INSERT_SQL, [
-        job.date, job.vn ? "single" : "all", job.vn ?? null, visits.length, chunks.length, job.by, job.userId ?? null,
+        job.date, job.vn ? "single" : "all", job.vn ?? null, visits.length, chunks.length, job.by, job.userId ?? null, JSON.stringify(visits),
       ]);
       run.visits_n = visits.length;
       run.outcome = await sendChunks(cfg, hospcode, chunks, async (sum, failed) => {
