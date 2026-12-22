@@ -51,6 +51,7 @@ export const navItems: NavItem[] = [
       { label: "ภาพรวมผู้ป่วยนอก", href: "/opd/overview", art: "opClock", desc: "เวลารับบริการรายขั้นตอน รายเดือนและรายแผนก เทียบปีงบก่อน", tags: ["OP", "HOSxP"], keywords: "opd ผู้ป่วยนอก เวลารอ รอพบแพทย์ คัดกรอง รับยา service time" },
       { label: "ส่งเวลารอคอย OPD", href: "/opd/wait-board", art: "opSend", desc: "เวลารอคอยรายวัน 8 กลุ่ม เทียบและส่งให้ Digital Board จังหวัด", tags: ["OP", "HOSxP"], keywords: "opd wait digital board สสจ จังหวัด เวลารอ รอคัดกรอง รอพบแพทย์ รอยา" },
       { label: "ส่งเวลารอคอยส่วนกลาง", href: "/opd/wait-moph", art: "opSend", desc: "เวลารอคอยราย visit ตามสเปก API ส่วนกลาง (MOPH) ดู JSON ก่อนส่ง", tags: ["OP", "HOSxP"], keywords: "opd wait moph nrefer service time ส่วนกลาง กระทรวง json visit" },
+      { label: "ส่งผู้บาดเจ็บ 7 วันอันตราย", href: "/opd/accident", art: "opSend", desc: "ผู้บาดเจ็บจราจร (รหัส V) รายคน ส่งให้ สสจ.พิษณุโลก", tags: ["OP", "HOSxP"], keywords: "opd accident อุบัติเหตุ จราจร 7 วันอันตราย ปีใหม่ สงกรานต์ สสจ จังหวัด" },
       { label: "ภาพรวมกองทุน", href: "/fund/dashboard", art: "pie", desc: "มูลค่าบริการแยกกองทุน เทียบช่วงก่อนหน้า", tags: ["HOSxP"] },
       { label: "ภาพรวมการเคลม", href: "/fund/claim-overview", art: "barsCheck", desc: "อัตราปิดสิทธิ มูลค่า และยอดค้าง เทียบช่วงก่อน", tags: ["HOSxP", "REP"] },
       // อยู่ก่อน "สรุปรายสิทธิ" เพราะ breadcrumb เลือกลิงก์แรกที่ path ขึ้นต้นตรงกัน (/fund/schemes/dashboard ขึ้นต้นด้วย /fund/schemes)
