@@ -10,10 +10,10 @@ import { STM_ONLY_HIPDATA } from "../../../ar-settle/settle";
 // ref เป็นตัวเลข = เงื่อนไขเดียวกับ POST (ไม่รวมหนี้ย่อย :CR/:LENS) ; $2 ค้นตรงตัวด้วยเลขที่ลูกหนี้/VN/AN (null = ทั้งหมด) ; $3 limit $4 offset
 // $5 กองทุนที่ตัดด้วย STM เท่านั้น (STM_ONLY_HIPDATA เช่น SRT) ไม่แสดง ; hipdata_code NULL ยังแสดง
 // ORDER BY ต่อท้ายจาก allowlist ใน GET
-const DEBTS_SQL = `SELECT d.patient_type, d.ref, d.vn, d.an, d.ref_date::text AS ref_date, d.pttype, d.balance, d.diff_under_code IS NOT NULL AS can_close,
+const DEBTS_SQL = `SELECT d.patient_type, d.ref, d.vn, d.an, d.ref_date::text AS ref_date, d.pttype, d.balance, d.diff_under_code IS NOT NULL AS has_under, d.diff_over_code IS NOT NULL AS has_over,
   COUNT(*) OVER () AS total
 FROM (
-  SELECT s.patient_type, s.ref, s.vn, s.an, s.ref_date, s.pttype, a.diff_under_code, b.balance
+  SELECT s.patient_type, s.ref, s.vn, s.an, s.ref_date, s.pttype, a.diff_under_code, a.diff_over_code, b.balance
   FROM ar_ledger s
   JOIN ar_account a ON a.code = s.account_code AND NOT a.settles_by_stm AND a.clear_code IS NULL
   CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref) b
@@ -29,8 +29,8 @@ const ACCOUNT = /^\d{10}\.(\d{3}|\d{5})$/;
 export type OpenDebt = {
   patient_type: "OP" | "IP"; ref: string; vn: string | null; an: string | null; hn: string | null; patient_name: string | null;
   ref_date: string; pttype: string | null; balance: number;
-  /** บัญชีมีบัญชีส่วนต่าง (ได้รับต่ำกว่า) จึงปิดส่วนต่างได้ (POST ตรวจซ้ำ) */
-  can_close: boolean;
+  /** บัญชีมีบัญชีส่วนต่าง ได้รับต่ำกว่า/ได้รับสูงกว่า (canCloseDiff ; POST ตรวจซ้ำ) */
+  has_under: boolean; has_over: boolean;
 };
 type SqlRow = Omit<OpenDebt, "hn" | "patient_name" | "balance"> & { balance: string; total: string };
 
@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
     const hn = withHn[i].hn;
     return {
       patient_type: r.patient_type, ref: r.ref, vn: r.vn, an: r.an, hn, patient_name: hn ? (names.get(hn) ?? null) : null,
-      ref_date: r.ref_date, pttype: r.pttype, balance: Number(r.balance), can_close: r.can_close,
+      ref_date: r.ref_date, pttype: r.pttype, balance: Number(r.balance), has_under: r.has_under, has_over: r.has_over,
     };
   });
   if (format === "xlsx") return xlsxResponse(`ar-receipt-debts-${account}.xlsx`, xlsxColumns, rows.map((r) => ({ ...r, key: r.vn ?? r.an ?? r.ref })));

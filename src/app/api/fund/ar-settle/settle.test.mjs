@@ -969,7 +969,7 @@ test("UC IP d1_normal: ไม่ตัด แสดงเป็นแถวพ�
   const lines = [ucLine({ IP: 100 }), d1];
   const rows = cutPreview(lines, debts, ["IP"]);
   assert.deepEqual(rows.map((r) => [r.key, r.group, r.status, r.paid, r.closable]), [
-    ["IP:A1", "diff", "partial", 100, false], ["row:9", "held", "hold_transfer", 300, false],
+    ["IP:A1", "diff", "partial", 100, false], ["row:9", "held", "hold_dss", 300, false],
   ]);
   assert.deepEqual(rows[0].waiting, ["d1_normal"]);
   assert.deepEqual(brief(cutSettle(lines, debts, ["IP"], () => true)), [["A1", "settle", "-100.00", "IP"]]);
@@ -1111,6 +1111,33 @@ test("UC IP หนี้เลนส์ไม่พอ: แนะนำดึง
   assert.match(HOLD_REASON.hold_lens_admin, /แจ้งผู้ดูแล/);
 });
 
+test("บรรทัด D1 (เงินมาทาง DSS): OP และ IP พักทุกบรรทัด ไม่มีแถวลงสมุด ปิดส่วนต่างไม่ได้ ; บรรทัดปกติของ VN เดียวกันทำงานเหมือนไม่มีบรรทัด D1", () => {
+  const uc = opLine({ paid_total: "700.00", section: "normal", fund_amounts: { PP: 100 } });
+  const d1 = opLine({ id: "7", paid_total: "340.00", section: "d1_normal", fund_amounts: { HC: 340 }, cr_paid: "340.00" });
+  const op = { scheme: "UCS", patient_type: "OP" };
+  const debts = [opDebt("D1", "1000.00"), opDebt("D1:CR", "340.00")];
+  const all = () => true;
+  const [n, h] = preview(withPp(op, [uc, d1]), debts, [], "OP");
+  assert.deepEqual([n], preview(withPp(op, [uc]), debts, [], "OP"));
+  assert.deepEqual([h.key, h.ref, h.group, h.status, h.paid, h.balance, h.closable, h.pp], ["row:7", "660000000001", "held", "hold_dss", 340, 1340, false, undefined]);
+  assert.match(HOLD_REASON.hold_dss, /โอนแยกทาง DSS .*บันทึกรับเงิน/);
+  assert.deepEqual(plan(withPp(op, [uc, d1]), debts, all), plan(withPp(op, [uc]), debts, all));
+  assert.deepEqual(ppTotals(withPp(op, [uc, d1])), { paid: 700, debt: 600, pp: 100 });
+  // มีแต่ D1 (รวมอุทธรณ์/เรียกคืน): พักอย่างเดียว แม้สั่งปิดทุกราย ; จ่าย 0 ไม่ต้องตาม
+  for (const o of [{}, { section: "d1_appeal", paid_total: "-340.00" }]) {
+    assert.deepEqual(preview([{ ...d1, ...o }], debts, [], "OP").map((r) => [r.group, r.closable]), [["held", false]]);
+    assert.deepEqual(plan([{ ...d1, ...o }], debts, all), []);
+  }
+  assert.deepEqual(preview([{ ...d1, paid_total: "0" }], debts, [], "OP").map((r) => [r.group, r.status]), [["none", "zero"]]);
+  // ที่ตัดไปก่อนมีกติกานี้ (ชุด 26): ยังเห็นว่าตัดแล้ว แต่กดซ้ำหรือปิดส่วนต่างผ่านบรรทัดนี้ไม่ได้
+  const old = { ...d1, done: true, settled: "340.00" };
+  assert.deepEqual(preview([old], debts, [], "OP").map((r) => [r.group, r.status, r.paid, r.closable]), [["done", "hold_dss", 0, false]]);
+  assert.deepEqual(plan([old], debts, all), []);
+  const ip = ucLine({ IP: 300 }, {}, { section: "d1_normal", done: true, done_keys: [""] });
+  assert.deepEqual(cutPreview([ip], [debt("A1", "1000.00")], ["IP"]).map((r) => [r.key, r.group, r.closable]), [["row:1", "done", false]]);
+  assert.deepEqual(cutSettle([ip], [debt("A1", "1000.00")], ["IP"], all), []);
+});
+
 test("UC IP ไฟล์ที่มีแต่อุทธรณ์/เรียกคืน: ไม่มีใบเสร็จ POST ตอบ 409 ไม่กลับไปตัดทั้งบรรทัด ; แถวแสดงเป็นพัก", () => {
   const lines = [ucLine({ IP: -500 }, {}, { section: "appeal" }), ucLine({ IP: 300 }, {}, { id: "2", an: "A2", section: "d1_normal" })];
   const { totals, done } = keyTotals(lines);
@@ -1121,7 +1148,7 @@ test("UC IP ไฟล์ที่มีแต่อุทธรณ์/เรี�
   for (const batch of [undefined, id("A")]) assert.deepEqual(postReceipt(ps, batch, String), { error: noReceiptReason(ps, String), status: 409 });
   const cut = cutOf(ps, pickReceipt(ps, ""));
   const debts = [debt("A1", "100.00"), debt("A2", "100.00", { an: "A2" })];
-  assert.deepEqual(previewRows(lines, debts, [], "IP", cut).map((r) => [r.key, r.status, r.smt_batch]), [["row:1", "hold_appeal", null], ["row:2", "hold_transfer", null]]);
+  assert.deepEqual(previewRows(lines, debts, [], "IP", cut).map((r) => [r.key, r.status, r.smt_batch]), [["row:1", "hold_appeal", null], ["row:2", "hold_dss", null]]);
   assert.equal(HOLD_REASON.hold_appeal, APPEAL_REASON);
   assert.deepEqual(planSettle(lines, debts, { entryDate: "2026-11-20", close: () => true, cut }), []);
 });

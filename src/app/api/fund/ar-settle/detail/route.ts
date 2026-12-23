@@ -132,7 +132,7 @@ export async function GET(request: NextRequest) {
     return { ...s.plan, account_code: s.account_code, account_name: a?.name ?? null, settles: s.settles, ref_date: s.ref_date, diff_line, prior_year: prior, entries };
   });
 
-  const crPaid = lines.filter((l) => row.group !== "held" && (cut ? cut.keys.includes("AE") && openKeys(l).includes("AE") : !l.done)).reduce((t, l) => t + Math.round(Number(l.cr_paid ?? 0) * 100), 0) / 100;
+  const crPaid = lines.filter((l) => row.group !== "held" && !l.section?.startsWith("d1_") && (cut ? cut.keys.includes("AE") && openKeys(l).includes("AE") : !l.done)).reduce((t, l) => t + Math.round(Number(l.cr_paid ?? 0) * 100), 0) / 100;
   const body: SettleDetail = { row, line_doc: lineDoc, lines: docLines, cr_paid: crPaid, debts: out };
   return Response.json(body);
 }

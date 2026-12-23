@@ -1195,3 +1195,43 @@ test("crClaim: a settled debt uses its stored account and cancelled state only, 
     }
   }
 });
+
+// ---- ผู้ประกันตนคนพิการ (D1): กลุ่ม SSI -> .307 (migration 202612231000 ; การเงิน 23 ธ.ค. 2569) ----
+test("D1 moves to .307 in recompute (.201 + :CR, .203 + cap diff, .216, .202 + :CR/:LENS): family totals unchanged, sub-refs at 0, idempotent, sync agrees ; settled family frozen", () => {
+  const A307 = "1102050101.307";
+  const d1Rules = {
+    ...rules,
+    rights: [...rights, { code: "SSI", name: "SSI", main_hcode: null, books_ar: true }],
+    pttypes: new Map([...rules.pttypes, ["D1", "SSI"]]),
+    rules: [...rules.rules, rule("SSI", "OP", "any", A307), rule("SSI", "IP", "any", A307)],
+  };
+  const d1 = { pttype: "D1" };
+  const ipD1 = { ...ist("A1", 1000000), ...d1 };
+  const states = asMap(
+    mainState(1, 70000, d1), crState(1, 30000, d1), // .201 แยก CR
+    state("2", 90000, { ...uc, ...d1, account_code: "1102050101.203", diff: -20000, total: 70000 }), // เพดาน 700
+    state("3", 40000, { ...cup, ...d1, hospmain: "10676", hospmain_chwpart: "64", vn: vnOf(3), account_code: "1102050101.216" }),
+    mainState(4, 20000, { ...d1 }), crState(4, 0, { ...d1, total: -30000, settled: true, touched: true }), // :CR ตัดด้วย STM แล้ว
+    ipD1, sub("A1:CR", 50000, d1), sub("A1:LENS", 280000, d1),
+    mainState(5, 60000), // สิทธิอื่นไม่ถูกย้าย
+  );
+  const cr = new Map([[vnOf(1), 30000]]), ipCr = split(50000, 280000);
+  const [after, plan] = recomputed(states, d1Rules, cr, ipCr);
+  const at = (ref) => [after.get(ref).account_code, after.get(ref).balance, after.get(ref).diff];
+  assert.deepEqual(["1", "1:CR", "2", "3", "A1", "A1:CR", "A1:LENS", "5"].map((r) => [r, ...at(r)]), [
+    ["1", A307, 100000, 0], ["1:CR", "1102050101.216", 0, 0], ["2", A307, 90000, 0], ["3", A307, 40000, 0],
+    ["A1", A307, 1330000, 0], ["A1:CR", "1102050101.217", 0, 0], ["A1:LENS", "1102050101.217", 0, 0], ["5", "1102050101.201", 60000, 0],
+  ]);
+  assert.equal(totalOf(after), totalOf(states));
+  // เหมาจ่ายตัดเฉพาะบัญชี .201/.209/.701 และ OP ANYWHERE : ไม่มีหนี้ D1 ที่ยังไม่ตัดเหลือในบัญชีเหล่านั้น
+  assert.deepEqual([...after.values()].filter((s) => s.pttype === "D1" && s.balance && s.account_code !== A307).map((s) => s.ref), ["4"]);
+  // หนี้ที่ :CR ตัดไปแล้วคงทุก ref จนกว่าจะแก้แถวที่ตัดผิด
+  assert.deepEqual(["4", "4:CR"].map((r) => at(r).slice(0, 2)), [["1102050101.201", 20000], ["1102050101.216", 0]]);
+  assert.equal(plan.filter((p) => p.settledSkip).length, 1);
+  assert.deepEqual(recomputed(after, d1Rules, cr, ipCr)[1].flatMap((p) => p.entries), []);
+  // ดึงยอดหลังปรับแล้ว: ไม่มีแถวเพิ่ม ; หนี้ D1 ใหม่ลง .307 เต็มยอด ไม่แยก CR/เลนส์
+  const today = "2026-12-24";
+  assert.deepEqual(planOpd([debt(1, 1000, { ...cup, ...d1 })], after, d1Rules, today, cr), []);
+  assert.deepEqual(brief(planOpd([debt(6, 1000, { ...cup, ...d1 })], new Map(), d1Rules, today, new Map([[vnOf(6), 30000]]))), [["set", "6", A307, "1000.00", "2025-10-02"]]);
+  assert.deepEqual(brief(planIpd([ipd("A1", 13300, d1)], new Map(), d1Rules, today, undefined, ipCr)).map((e) => e.slice(0, 4)), [["set", "A1", A307, "13300.00"]]);
+});
