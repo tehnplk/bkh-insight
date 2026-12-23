@@ -37,7 +37,7 @@ const { POST, GET: STM_LIST } = await import("./route.ts");
 const { GET: PREVIEW } = await import("./preview/route.ts");
 const { GET: REP_LIST } = await import("./rep/route.ts");
 const { CASE_NOT_MIGRATED } = await import("./sql.ts");
-const { postFailure } = await import("./settle.ts");
+const { closeSelection, postFailure } = await import("./settle.ts");
 
 const AN = "690000001";
 const A = { receipt_no: "40485/60", receipt_date: "2026-11-20" };
@@ -97,7 +97,7 @@ beforeEach(() => {
     if (sql.includes("FROM stm_file WHERE id")) return [db.file];
     if (sql.includes("FROM stm_row r JOIN stm_file f")) return db.lines;
     if (sql.includes("FROM rep_row r JOIN rep_file f")) return [{ ...db.file, id: params[0], doc_no: params[0], scheme: "LGO", net_total: db.rep_total }];
-    if (sql.includes("FROM rep_row r WHERE")) return [{ ...stmLine, id: "900000001", section: undefined, paid_total: db.rep_total, done: db.repDone, ...db.line }];
+    if (sql.includes("FROM rep_row r WHERE")) return db.repLines ?? [{ ...stmLine, id: "900000001", section: undefined, paid_total: db.rep_total, done: db.repDone, ...db.line }];
     if (sql.includes("WHERE s.kind = 'set'")) return db.debts;
     if (sql.includes("counts, settle_keys, deduction")) return db.settleBatches;
     if (sql.includes("ar_open_from()")) return [{ open_from: db.openFrom }];
@@ -121,6 +121,7 @@ const post = async (raw) => {
   if (out.status !== 200 && !/^ไม่มีรายการที่ตัดหรือปิดส่วนต่างได้/.test(out.error ?? "")) assert.ok(!globalThis.log.some(([sql]) => sql.includes("INSERT INTO ar_case")), out.error);
   return out;
 };
+const NO_BULK = { keys: [], parts: { over: { n: 0, amount: 0 }, under: { n: 0, amount: 0 } } };
 const wrote = () => globalThis.log.some(([sql]) => /^(INSERT|UPDATE)/.test(sql));
 const preview = async (qs) => {
   const res = await PREVIEW({ nextUrl: new URL(`http://x/?${qs}`) });
@@ -430,7 +431,8 @@ for (const [name, k] of Object.entries(KINDS))
     const body = await k.body(), key = `IP:${AN}`;
     const qs = body.rep_no ? "rep=690100077" : "id=7";
     db.debts = [{ ...db.debts[0], balance: "-500.00", settled: true, touched: true, owed: "0.00" }];
-    assert.deepEqual((await preview(qs)).bulk, { keys: [], parts: { over: { n: 0, amount: 0 }, under: { n: 0, amount: 0 } } }); // มีคำเตือน ไม่อยู่ในช่องติ๊กทุกราย
+    const { bulk } = await preview(qs); // มีคำเตือน ไม่อยู่ในตัวเลือกติ๊กทุกราย
+    assert.deepEqual([bulk.over, bulk.all, bulk.skip.warn], [NO_BULK, NO_BULK, 1]);
     const none = await post(body);
     assert.deepEqual([none.status, wrote()], [409, false]);
     for (const warned of [undefined, {}, { [key]: "left" }, { "IP:690000002": "gone" }]) {
@@ -509,7 +511,7 @@ for (const [name, doc] of Object.entries(ALL_DOCS)) {
     Object.assign(db.debts[0], { balance: "700.00", owed: "700.00" });
     unsaved(await post(body), STALE);
     const fresh = await preview(doc.qs);
-    assert.deepEqual(fresh.bulk?.parts.over ?? null, doc.key.startsWith("IP") ? { n: 1, amount: 300 } : null);
+    assert.deepEqual(fresh.bulk.over.parts.over, { n: 1, amount: 300 });
     assert.equal((await post({ ...body, fingerprint: fresh.fingerprint })).status, 200);
     assert.deepEqual(entriesOf().map((e) => e.slice(1)), [["settle", "-1000.00"]]); // ไม่ติ๊ก = ไม่ปิด
     assert.equal((await post({ ...body, fingerprint: fresh.fingerprint, close: [doc.key] })).status, 200);
@@ -647,7 +649,7 @@ for (const [name, doc] of Object.entries(ALL_DOCS).filter(([, d]) => d.key.start
       db.debts = [{ ...first, ref: "3", balance: left, owed: "100.00", settled: left === "0.00", touched: left === "0.00" }, cr];
       const end = Number(left) - paid;
       const s = await preview(doc.qs);
-      assert.deepEqual([s.bulk, s.locked, s.groups.diff.n], [null, { n: 1, amount: end + 500 }, 1]);
+      assert.deepEqual([s.bulk.all, s.bulk.skip.locked, s.locked, s.groups.diff.n], [NO_BULK, 1, { n: 1, amount: end + 500 }, 1]);
       for (const w of ["mixed", "left", "gone"]) unsaved(await post({ ...(await doc.body()), close: [doc.key], warned: { [doc.key]: w } }), /1 รายที่เลือกปิดส่วนต่าง แต่ยังปิดไม่ได้/);
       assert.deepEqual([(await post(await doc.body())).status, entriesOf()], [200, [["3", "settle", fmt(-paid)]]]);
       // หลังตัด
@@ -673,7 +675,7 @@ for (const [name, doc] of Object.entries(ALL_DOCS).filter(([, d]) => d.key.start
     const cr = (balance) => ({ ...first, ref: `${AN}:CR`, ...(uc && { account_code: "1102050101.217" }), balance, owed: balance });
     db.debts = [{ ...first, balance: "700.00", owed: "700.00" }, cr("200.00")];
     const s = await preview(doc.qs);
-    assert.deepEqual([s.bulk.keys, s.locked.n, s.groups.diff.n], [[], 0, 1]); // mixed มีคำเตือน ต้องติ๊กเอง
+    assert.deepEqual([s.bulk.all, s.bulk.skip.warn, s.locked.n, s.groups.diff.n], [NO_BULK, 1, 0, 1]); // mixed มีคำเตือน ต้องติ๊กเอง
     for (const warned of [{}, { [doc.key]: "left" }, { [doc.key]: "empty" }]) unsaved(await post({ ...(await doc.body()), close: [doc.key], warned }), /คำเตือนไม่ตรงกับที่แสดง/);
     assert.deepEqual([(await post(await doc.body())).diff], [0]);
     assert.deepEqual([(await post({ ...(await doc.body()), close: [doc.key], warned: { [doc.key]: "mixed" } })).diff, entriesOf().slice(1)], [2, [[AN, "diff", "300.00"], [`${AN}:CR`, "diff", "-200.00"]]]);
@@ -683,7 +685,7 @@ for (const [name, doc] of Object.entries(ALL_DOCS).filter(([, d]) => d.key.start
     unsaved(await post({ ...(await doc.body()), close: [doc.key], warned: { [doc.key]: "mixed" } }), /1 รายที่เลือกปิดส่วนต่าง แต่ยังปิดไม่ได้/);
     // รับเกินปกติ: ตัวอย่างแยกยอดตรงกับแถวที่ลง
     db.debts = [{ ...first, balance: "900.00", owed: "900.00" }];
-    assert.deepEqual((await preview(doc.qs)).bulk, { keys: [doc.key], parts: { over: { n: 1, amount: 100 }, under: { n: 0, amount: 0 } } });
+    assert.deepEqual((await preview(doc.qs)).bulk.over, { keys: [doc.key], parts: { over: { n: 1, amount: 100 }, under: { n: 0, amount: 0 } } });
     assert.deepEqual([(await post({ ...(await doc.body()), close: [doc.key] })).status, entriesOf()[1]], [200, [AN, "diff", "100.00"]]);
   });
 
@@ -782,43 +784,58 @@ test("UC IP: ชุดอื่นลงส่วนปรับลดค่า�
   unsaved(await post(body), /ใบเสร็จเปลี่ยนจาก/);
 });
 
-/* ---------- ข้อ ก. (2 ธ.ค. 2569): ไม่มีค่าเริ่มต้นปิดส่วนต่าง ; เอกสารผู้ป่วยในมีช่องติ๊กทุกรายที่ไม่มีคำเตือน ---------- */
+/* ---------- ข้อ ก. (2 ธ.ค. 2569): ไม่มีค่าเริ่มต้นปิดส่วนต่าง ; ตัวเลือกติ๊กทุกรายที่ไม่มีคำเตือน ทุกเอกสาร (22 ธ.ค. 2569) ---------- */
 
 for (const [name, doc] of Object.entries(ALL_DOCS))
-  test(`${name}: ข้อ ก. รับเกินไม่ปิดเอง แท็บเก่าที่ไม่ส่ง close ลงแค่ settle ; ${doc.key.startsWith("IP") ? "ช่องติ๊กทุกรายครอบเฉพาะรับเกินทั้งเอกสารไม่ขึ้นกับหน้า เรียง กรอง และ POST ลงตรงยอดที่แสดง ; รับต่ำกว่าติ๊กเอง" : "OP ไม่มีช่องติ๊กทุกราย"}`, async () => {
+  test(`${name}: ไม่ปิดเอง แท็บเก่าที่ไม่ส่ง close ลงแค่ settle ; ตัวเลือกติ๊กทุกรายครอบทั้งเอกสารไม่ขึ้นกับหน้า เรียง กรอง และ POST ลงตรงยอดที่แสดงทั้งบวกและลบ ; เอาออกแล้วไม่ปิด`, async () => {
     doc.set();
-    const ip = doc.key.startsWith("IP"), two = !doc.qs.startsWith("rep");
-    // รายแรกหนี้ 300 จ่าย 500 (รับเกิน 200) ; เอกสาร STM มีรายที่สอง หนี้ 1,500 จ่าย 500 (รับต่ำกว่า 1,000)
-    const [l, d] = [db.lines[0], db.debts[0]];
-    if (two) {
-      const id2 = ip ? { an: "690000002" } : { vn: "691020000078" };
-      db.lines = [{ ...l, paid_total: "500.00", fund_amounts: { IP: 500 } }, { ...l, id: "2", paid_total: "500.00", fund_amounts: { IP: 500 }, ...id2 }];
-      db.debts = [{ ...d, balance: "300.00", owed: "300.00" }, { ...d, ...id2, ref: ip ? id2.an : "12" }];
-    } else Object.assign(d, { balance: "500.00", owed: "500.00" }); // REP: จ่าย 1,000 หนี้ 500
+    // รายแรกหนี้ 300 จ่าย 500 (รับเกิน 200) ; รายที่สอง หนี้ 1,500 จ่าย 500 (รับต่ำกว่า 1,000)
+    const id2 = doc.key.startsWith("IP") ? { an: "690000002" } : { vn: "691020000078" };
+    const [l, d] = [{ ...db.lines[0], ...(doc.qs.startsWith("rep") && { id: "900000001" }) }, db.debts[0]];
+    db.lines = [{ ...l, paid_total: "500.00", fund_amounts: { IP: 500 } }, { ...l, id: `${+l.id + 1}`, paid_total: "500.00", fund_amounts: { IP: 500 }, ...id2 }];
+    db.repLines = db.lines;
+    db.debts = [{ ...d, balance: "300.00", owed: "300.00" }, { ...d, ...id2, ref: id2.an ?? "12" }];
+    const key2 = id2.an ? `IP:${id2.an}` : `OP:${id2.vn}`;
     const s = await preview(doc.qs);
-    assert.deepEqual(s.plan, { settle_n: two ? 2 : 1, settle_amount: 1000 });
-    const over = two ? { n: 1, amount: 200 } : { n: 1, amount: 500 };
-    if (!ip) assert.equal(s.bulk, null);
-    else {
-      // รายที่สองรับต่ำกว่า: ไม่อยู่ในช่องติ๊กทุกราย ต้องติ๊กเอง
-      assert.deepEqual(s.bulk, { keys: [doc.key], parts: { over, under: { n: 0, amount: 0 } } });
-      for (const qs of ["page=2&pageSize=1", "sort=paid&dir=desc", 'cf={"status":["under"]}', "q=690000002"])
-        assert.deepEqual((await preview(`${doc.qs}&${qs}`)).bulk, s.bulk, qs);
-    }
+    assert.deepEqual(s.plan, { settle_n: 2, settle_amount: 1000 });
+    const over = { n: 1, amount: 200 }, under = { n: 1, amount: -1000 };
+    assert.deepEqual(s.bulk.over, { keys: [doc.key], parts: { over, under: { n: 0, amount: 0 } } });
+    assert.deepEqual(s.bulk.all, { keys: [doc.key, key2], parts: { over, under } });
+    for (const qs of ["page=2&pageSize=1", "sort=paid&dir=desc", 'cf={"status":["under"]}', `q=${key2.slice(3)}`])
+      assert.deepEqual((await preview(`${doc.qs}&${qs}`)).bulk, s.bulk, qs);
     const body = { ...(await doc.body()), fingerprint: s.fingerprint };
     // แท็บเก่าส่ง keep (เคยหมายถึงเอาค่าเริ่มต้นออก) หรือไม่ส่งอะไร : ไม่มีรายใดถูกปิด
     for (const old of [{}, { keep: [] }, { close: [], keep: [doc.key] }]) {
       assert.equal((await post({ ...body, ...old })).status, 200);
       assert.ok(entriesOf().every(([, kind]) => kind === "settle"));
     }
-    if (!ip) return;
-    const diffs = () => entriesOf().filter(([, kind]) => kind === "diff").map(([, , a]) => Number(a)).sort((a, b) => b - a);
-    assert.equal((await post({ ...body, close: s.bulk.keys })).status, 200);
-    assert.deepEqual(diffs(), two ? [200] : [500]);
-    if (!two) return;
-    assert.equal((await post({ ...body, close: [...s.bulk.keys, "IP:690000002"] })).status, 200);
-    assert.deepEqual(diffs(), [200, -1000]);
+    const diffs = async (sel) => {
+      const res = await post({ ...body, close: sel.keys });
+      const got = entriesOf().filter(([, kind]) => kind === "diff").map(([, , a]) => Number(a)).sort((a, b) => b - a);
+      assert.deepEqual([res.status, res.diff, res.diff_amount], [200, sel.parts.over.n + sel.parts.under.n, sel.parts.over.amount + sel.parts.under.amount]);
+      return got;
+    };
+    assert.deepEqual(await diffs(s.bulk.over), [200]);
+    assert.deepEqual(await diffs(s.bulk.all), [200, -1000]);
+    // เอารายที่รอเงินออกเอง (กดจากหน้าใดก็ได้) = คงหนี้ไว้
+    const { rows } = await (await PREVIEW({ nextUrl: new URL(`http://x/?${doc.qs}&q=${key2.slice(3)}`) })).json();
+    assert.deepEqual(await diffs(closeSelection(s.bulk.all, [{ on: false, row: rows[0] }])), [200]);
   });
+
+test("เอกสารใหญ่ 12,000 ราย (UC OP): ตัวเลือก all ส่งทุกราย ไม่ถูกตัดหรือ 400 และแถวที่ลงตรงกับยอดที่แสดง ; แถวพักและเงิน PP ไม่ถูกเลือก", async () => {
+  const doc = ALL_DOCS["STM UC ผู้ป่วยนอก"], N = 12_000;
+  doc.set();
+  const [l, d] = [db.lines[0], db.debts[0]];
+  const vn = (i) => `${691020000000 + i}`;
+  db.lines = Array.from({ length: N + 2 }, (_, i) => ({ ...l, id: `${i + 1}`, vn: vn(i), paid_total: "500.00", fund_amounts: i === N ? { PP: 500 } : {} }));
+  db.debts = db.lines.map((x, i) => ({ ...d, ref: `${i + 1}`, vn: x.vn, balance: i > N ? "0.00" : i % 3 ? "800.00" : "400.00", owed: i > N ? "0.00" : i % 3 ? "800.00" : "400.00" }));
+  const s = await preview(doc.qs), { all, skip } = s.bulk;
+  assert.deepEqual(all.parts, { over: { n: N / 3, amount: (N / 3) * 100 }, under: { n: (N / 3) * 2, amount: -(N / 3) * 2 * 300 } });
+  assert.deepEqual([all.keys.length, skip.pp, skip.held], [N, 1, 1]);
+  assert.ok(![vn(N), vn(N + 1)].some((v) => all.keys.includes(`OP:${v}`)));
+  const res = await post({ ...(await doc.body()), fingerprint: s.fingerprint, close: all.keys });
+  assert.deepEqual([res.status, res.settle, res.diff, res.diff_amount], [200, N, N, (N / 3) * 100 - (N / 3) * 2 * 300]);
+});
 
 test("ทะเบียนรายที่พัก: ยืนยันเอกสารแล้วรายที่พักเข้า ar_case ใน lock หลังลงสมุด ; ทุกรายพัก = เข้าทะเบียนอย่างเดียวแล้วตอบ 409 เดิม ; 409 อื่นไม่เขียนอะไร", async () => {
   const AN2 = "690000002";

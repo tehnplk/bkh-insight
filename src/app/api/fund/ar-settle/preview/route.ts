@@ -15,7 +15,7 @@ import { REP_BATCHES_SQL, loadBatches, loadFile, loadMissing, loadOpenFrom, load
 // ตัวอย่างการตัดของไฟล์ STM หนึ่งไฟล์ (GET ?id=) หรือ REP หนึ่งเลขที่ (GET ?rep=, scheme ที่ไม่มี STM เช่น LGO) หนึ่งแถวต่อหนี้ของ VN/AN กรอง/เรียง/แบ่งหน้าในหน่วยความจำ (ไฟล์ละไม่กี่พันบรรทัด)
 // STM UC ผู้ป่วยใน: &batch=<smt_batch> = ใบเสร็จที่ดู (ไม่ส่ง = pickReceipt เลือกให้) แสดงเฉพาะส่วนของใบนั้น summary.receipts = ใบเสร็จทั้งหมดของไฟล์
 // &load=<เลข> ส่งกลับใน summary.load ให้หน้ารู้ว่าตัวอย่างเป็นผลของคำขอไหน
-// summary คิดจากทั้งไฟล์ (ไม่ขึ้นกับตัวกรอง) ให้แถบกลุ่ม ยอดรับชำระ และช่องติ๊กทุกรายของเอกสารผู้ป่วยใน
+// summary คิดจากทั้งไฟล์ (ไม่ขึ้นกับตัวกรอง) ให้แถบกลุ่ม ยอดรับชำระ และตัวเลือกติ๊กปิดส่วนต่างทุกราย
 
 const SORTABLE = ["group", "ref", "hn", "rep_no", "account_code", "balance", "paid", "remaining"] as const;
 const FILTER_GET = {
@@ -136,7 +136,7 @@ export async function GET(request: NextRequest) {
     total: filtered.length,
     summary: {
       doc, load, rep_gate: gate, file: data.file, open_from, batches, transfer_receipt, receipts, receipt, pp,
-      cut: summary, ...summarize(rows), bulk: bulkClose(rows, data.file.patient_type),
+      cut: summary, ...summarize(rows), bulk: bulkClose(rows),
       fingerprint: settleFingerprint({ ...data, cut, receipt, gate, labor: summary?.labor ?? 0, open_from }),
     },
   };

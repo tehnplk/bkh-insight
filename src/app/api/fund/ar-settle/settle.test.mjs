@@ -199,7 +199,8 @@ for (const [name, ds, paid, warn] of [
       const diffs = (close) => plan(lines, debts, close).filter((e) => e.kind === "diff").length;
       assert.equal(diffs((v) => shouldClose(v, new Set())), 0);
       assert.equal(diffs((v) => shouldClose(v, new Set([v.key]))) > 0, x.closable);
-      assert.equal(lib.inBulk(x), pt === "IP" && x.closable && !warn && x.remaining < 0);
+      const can = x.closable && !warn && !(paid < 0);
+      assert.deepEqual([lib.inBulk(x, "over"), lib.inBulk(x, "all")], [can && x.remaining < 0, can && x.remaining !== 0]);
       const locked = pt === "OP" && !!warn && warn !== "left";
       if (warn) assert.deepEqual([x.closable, closeWarnText(x)], locked ? [false, `${LOCK_REASON[warn]} ${warn === "mixed" ? lib.MIXED_LOCKED : CLOSE_LOCKED}`] : [true, CLOSE_WARN[warn]]);
       assert.deepEqual(summarize([x]).locked, locked ? { n: 1, amount: x.remaining } : { n: 0, amount: 0 });
@@ -867,11 +868,11 @@ test("UC IP หลักเกินเท่ากับเลนส์ขา�
   const lines = [ucLine({ DMIS: 9800 }, { cataract: 9800 })];
   const [r] = cutPreview(lines, debts, ["DMIS"]);
   assert.deepEqual([r.group, r.status, r.remaining, r.closable, r.close_default, r.close_amount], ["diff", "mixed", 0, false, false, 2800]);
-  assert.equal(lib.bulkClose([r], "IP").keys.length, 0);
+  assert.deepEqual([lib.bulkClose([r]).all.keys, lib.bulkClose([r]).skip.locked], [[], 1]);
   assert.deepEqual(brief(cutSettle(lines, debts, ["DMIS"], () => true)), [["A1", "settle", "-9800.00", "DMIS"]]);
-  // เกินอย่างเดียว = อยู่ในช่องติ๊กทุกราย ยอดคิดจากหนี้ที่ปิด
+  // เกินอย่างเดียว = อยู่ในตัวเลือกติ๊กทุกราย ยอดคิดจากหนี้ที่ปิด
   const [over] = cutPreview([ucLine({ IP: 7100 })], [debt("A1", "7000.00")], ["IP"]);
-  assert.deepEqual([over.status, over.close_default, lib.bulkClose([over], "IP")], ["over", false, { keys: [over.key], parts: { over: { n: 1, amount: 100 }, under: { n: 0, amount: 0 } } }]);
+  assert.deepEqual([over.status, over.close_default, lib.bulkClose([over]).over], ["over", false, { keys: [over.key], parts: { over: { n: 1, amount: 100 }, under: { n: 0, amount: 0 } } }]);
 });
 
 test("UC IP ค่าพาหนะ: AE ตัด CR ไม่เกินคงเหลือ ที่เหลือหนี้หลัก ไม่แตะเลนส์", () => {
@@ -1263,7 +1264,7 @@ test("UC OP PP ล้วน หนี้ .216: ไม่ติ๊ก = ไม่
     const debts = [opDebt("11", "200.25", { ref_date }), opDebt("12", "50.00", { ref_date })];
     const [r] = preview(lines, debts, [], "OP");
     assert.deepEqual([r.group, r.status, r.paid, r.pp, r.closable, r.close_default, r.close_amount], ["pp", "pp", 0, 150, true, false, -250.25]);
-    assert.deepEqual([summarize([r]).plan.settle_n, lib.bulkClose([r], "OP")], [0, null]);
+    assert.deepEqual([summarize([r]).plan.settle_n, lib.bulkClose([r]).all.keys, lib.bulkClose([r]).skip.pp], [0, [], 1]);
     // ไม่ติ๊ก = ไม่มีแถว
     assert.deepEqual(plan(lines, debts, (x) => shouldClose(x, new Set())), []);
     const es = plan(lines, debts, (x) => shouldClose(x, new Set([r.key])));
@@ -1327,7 +1328,7 @@ test("การยืนยันหายเมื่อลายนิ้ว�
   assert.deepEqual(seePreview(start, at("A", "2")), { ...at("A", "2"), changed: false, confirm: null });
 });
 
-// ---------- ไม่มีค่าเริ่มต้นปิดส่วนต่าง (ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569) และช่องติ๊กทุกรายของเอกสารผู้ป่วยใน ----------
+// ---------- ไม่มีค่าเริ่มต้นปิดส่วนต่าง (ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569) และตัวเลือกติ๊กทุกราย (22 ธ.ค. 2569) ----------
 /** เอกสารสุ่ม: OP / IP ทั้งบรรทัด / UC IP ทีละใบเสร็จ (รับเกิน ต่ำกว่า ตรง ตัดแล้ว mixed empty gone พัก PP หนี้ย่อย) */
 function randomDoc(rnd, kind) {
   const pick = (...xs) => xs[Math.floor(rnd() * xs.length)];
@@ -1384,62 +1385,115 @@ test("ข้อ ก.: ไม่มีรายใดติ๊กปิดส่�
     assert.ok([...seen].some((s) => s.startsWith(k)), k);
 });
 
-test("ช่องติ๊กทุกรายของเอกสารผู้ป่วยใน: ทั้งเอกสาร เฉพาะแถวรับเกินที่ปิดได้และไม่มีคำเตือน ไม่ล้างหนี้ที่ยังค้าง ; ยอดตรงกับ planSettle ; OP ไม่มี", () => {
+test("ตัวเลือกติ๊กทุกราย (OP, IP, UC IP ทีละใบเสร็จ): ทั้งเอกสาร เฉพาะแถวที่ปิดได้ ไม่มีคำเตือน และไม่ใช่เงิน PP ; over = รับเกินเท่านั้น, all = รวมรับต่ำกว่า ; ยอดตรงกับ planSettle", () => {
   const rnd = seeded(7);
-  const out = { in: new Set(), out: new Set() };
+  const out = { over: new Set(), all: new Set(), none: new Set() };
+  const skipped = { recall: 0, warn: 0, locked: 0, waiting: 0, lens: 0, held: 0, pp: 0 };
+  let both = 0;
   for (let n = 0; n < 400; n++)
     for (const kind of KINDS3) {
-      const d = randomDoc(rnd, kind), rows = docRows(d), bulk = lib.bulkClose(rows, d.pt);
-      if (kind === "OP") {
-        assert.equal(bulk, null);
-        continue;
+      const d = randomDoc(rnd, kind), rows = docRows(d), bulk = lib.bulkClose(rows);
+      const settles = docPlan(d, () => false);
+      for (const mode of ["over", "all"]) {
+        const keys = new Set(bulk[mode].keys);
+        assert.equal(keys.size, bulk[mode].keys.length);
+        for (const r of rows) {
+          const want = r.closable && !r.close_warn && !r.recalled && r.group !== "pp" && (mode === "all" ? r.remaining !== 0 : r.remaining < 0);
+          assert.equal(keys.has(r.key), want, `${mode} ${r.group} ${r.status} ${r.close_warn}`);
+          assert.equal(lib.inBulk(r, mode), want);
+          const at = `${kind}:${r.group}:${r.status}${r.close_warn ? `:${r.close_warn}` : ""}`;
+          if (want) out[mode].add(at);
+          else if (mode === "all") out.none.add(at);
+        }
+        // POST ที่สร้างจากตัวเลือก: ลง diff เฉพาะรายเหล่านั้น settle ไม่เปลี่ยน ; ยอดที่แสดงตรงกับแถวที่ลง
+        const sel = lib.closeSelection(bulk[mode], []);
+        assert.deepEqual(new Set(sel.keys), keys);
+        const es = docPlan(d, (r) => shouldClose(r, new Set(sel.keys)));
+        assert.deepEqual(sel.parts, diffParts(es));
+        assert.deepEqual(bulk[mode].parts, sel.parts);
+        assert.deepEqual(es.filter((e) => e.kind === "settle"), settles);
+        assert.deepEqual(new Set(es.filter((e) => e.kind === "diff").map((e) => (d.pt === "OP" ? `OP:${e.vn}` : `IP:${e.an}`))), keys);
+        if (mode === "over") assert.deepEqual(bulk.over.parts.under, { n: 0, amount: 0 });
+        else if (bulk.all.parts.over.n && bulk.all.parts.under.n) both++;
       }
-      const keys = new Set(bulk.keys);
-      assert.equal(keys.size, bulk.keys.length);
-      for (const r of rows) {
-        const want = r.closable && !r.close_warn && r.remaining < 0;
-        assert.equal(keys.has(r.key), want, `${r.group} ${r.status} ${r.close_warn}`);
-        assert.equal(lib.inBulk(r), want);
-        (want ? out.in : out.out).add(`${r.group}:${r.status}${r.close_warn ? `:${r.close_warn}` : ""}`);
-      }
-      // POST ที่สร้างจากช่องติ๊ก: ลงเฉพาะ diff ของรายเหล่านั้น settle ไม่เปลี่ยน ; ยอดข้างช่องติ๊กตรงกับแถวที่ลง
-      const sel = lib.closeSelection(bulk, []);
-      assert.deepEqual(new Set(sel.keys), keys);
-      const es = docPlan(d, (r) => shouldClose(r, new Set(sel.keys)));
-      assert.deepEqual(sel.parts, diffParts(es));
-      assert.deepEqual(bulk.parts, sel.parts);
-      assert.deepEqual(es.filter((e) => e.kind === "settle"), docPlan(d, () => false).filter((e) => e.kind === "settle"));
-      assert.deepEqual(new Set(es.filter((e) => e.kind === "diff").map((e) => `IP:${e.an}`)), keys);
-      // ไม่มีแถว diff ที่ล้างหนี้ที่ยังค้าง (ได้รับต่ำกว่า)
-      assert.ok(es.every((e) => e.kind !== "diff" || Number(e.amount) > 0));
-      assert.deepEqual(bulk.parts.under, { n: 0, amount: 0 });
+      assert.ok(bulk.over.keys.every((k) => bulk.all.keys.includes(k)));
+      // ทุกรายที่ปิดได้อยู่ในตัวเลือก หรือนับเป็น "ถูกเรียกคืน" / "ต้องตรวจ" / "มีแต่เงิน PP"
+      assert.equal(rows.filter((r) => r.closable).length, bulk.all.keys.length + bulk.skip.recall + bulk.skip.warn + bulk.skip.pp);
+      const s = summarize(rows);
+      assert.deepEqual([bulk.skip.locked, bulk.skip.held], [s.locked.n, s.groups.held.n]);
+      for (const k of Object.keys(skipped)) skipped[k] += bulk.skip[k];
     }
-  // รวม: รับเกินที่ปิดได้และไม่มีคำเตือน ; ไม่รวม: รับต่ำกว่า (ติ๊กเองทีละราย) มีคำเตือน พัก ตรงยอด
-  assert.deepEqual([...out.in].sort(), ["diff:over"]);
-  for (const k of ["diff:under", "done:partial", ":mixed", "held:", "match:match"]) assert.ok([...out.out].some((s) => s.includes(k)), `out ${k}`);
-  assert.ok([...out.in].every((s) => !/:(mixed|empty|gone|left)$/.test(s) && !s.startsWith("held")));
+  assert.ok(both > 50, String(both)); // มีทั้งแถวบวกและลบในเอกสารเดียว
+  assert.deepEqual([...out.over].sort(), ["IP:diff:over", "OP:diff:over", "cut:diff:over"]);
+  // รับต่ำกว่า และตัดแล้วที่ยังค้าง (partial) ทั้งสามแบบ
+  for (const kind of KINDS3) for (const k of ["diff:under", "done:partial"]) assert.ok(out.all.has(`${kind}:${k}`), `${kind}:${k}`);
+  assert.ok([...out.all].every((s) => /^(OP|IP|cut):(diff:(over|under)|done:partial)$/.test(s)), [...out.all].join());
+  for (const k of ["OP:diff:recall", "OP:pp:pp", "OP:held:", "IP:held:", "cut:held:", ":mixed", ":gone", ":empty", ":left", "match:match"]) assert.ok([...out.none].some((s) => s.includes(k)), `none ${k}`);
+  for (const k of ["recall", "warn", "locked", "held", "pp"]) assert.ok(skipped[k] > 0, k);
 });
 
-test("ช่องติ๊กทุกราย + ติ๊กเอง: ติ๊กเองชนะ ; เอาช่องติ๊กทุกรายออกล้างเฉพาะที่ช่องนั้นเพิ่ม ; แถวมีคำเตือนต้องติ๊กเอง ; ยอดตรงกับแถวที่ลง", () => {
-  const rnd = seeded(11);
-  let checked = 0;
-  for (let n = 0; n < 300; n++) {
-    const d = randomDoc(rnd, n % 2 ? "IP" : "cut"), rows = docRows(d), bulk = lib.bulkClose(rows, "IP");
-    const can = rows.filter((r) => r.closable), mine = can.filter((r) => lib.inBulk(r));
-    const warned = can.find((r) => !lib.inBulk(r));
-    if (mine.length < 2 || !warned) continue;
-    checked++;
-    const [drop] = mine, extra = mine.at(-1);
-    const picks = [{ on: false, row: drop }, { on: true, row: warned }, { on: true, row: extra }];
-    const post = (sel) => docPlan(d, (r) => shouldClose(r, new Set(sel.keys)));
-    const on = lib.closeSelection(bulk, picks);
-    assert.deepEqual(new Set(on.keys), new Set([...bulk.keys.filter((k) => k !== drop.key), warned.key]));
-    assert.deepEqual(on.parts, diffParts(post(on)));
-    const off = lib.closeSelection(null, picks); // เอาช่องติ๊กทุกรายออก: ที่ติ๊กเองยังอยู่
-    assert.deepEqual(new Set(off.keys), new Set([warned.key, extra.key]));
-    assert.deepEqual(off.parts, diffParts(post(off)));
+test("จำนวนรายที่ไม่ติ๊กให้: รอตัดใบเสร็จอื่น และหนี้เลนส์ที่รออุทธรณ์ แยกจากปิดไม่ได้", () => {
+  const skip = (rows) => Object.fromEntries(Object.entries(lib.bulkClose(rows).skip).filter(([, n]) => n));
+  // ใบ IP ยังรอใบ AE
+  const wait = cutPreview([ucLine({ IP: 5000, AE: 300 })], [debt("A1", "9000.00")], ["IP"]);
+  assert.deepEqual([wait[0].closable, lib.bulkClose(wait).all.keys, skip(wait)], [false, [], { waiting: 1 }]);
+  // หนี้หลักครบ เหลือเลนส์
+  const lens = cutPreview([ucLine({ IP: 5000 })], [debt("A1", "5000.00"), sub(LENS, "2800.00")], ["IP"]);
+  assert.deepEqual([lens[0].closable, skip(lens)], [false, { lens: 1 }]);
+  // หนี้หลักขาดด้วย: ปิดเฉพาะหนี้หลัก เลนส์ค้างไว้
+  const lines = [ucLine({ IP: 4000 })], debts = [debt("A1", "5000.00"), sub(LENS, "2800.00")];
+  const all = lib.bulkClose(cutPreview(lines, debts, ["IP"])).all;
+  assert.deepEqual(all, { keys: ["IP:A1"], parts: { over: { n: 0, amount: 0 }, under: { n: 1, amount: -1000 } } });
+  assert.deepEqual(brief(cutSettle(lines, debts, ["IP"], (r) => shouldClose(r, new Set(all.keys)))).filter(([, k]) => k === "diff"), [["A1", "diff", "-1000.00", null]]);
+});
+
+test("รายที่ถูกเรียกคืนในเอกสารนี้ไม่อยู่ในตัวเลือกติ๊กทุกราย (ผู้ใช้เลือก 23 ธ.ค. 2569) ทั้งยังไม่ตัด ตัดแล้ว และปนกับเงินรับ ; ติ๊กเองปิดได้ ; เรียกคืน PP อย่างเดียวไม่นับ", () => {
+  const owe = { settled: true, touched: true, owed: "1000.00" };
+  for (const [pt, l, debts] of [["OP", opLine, (b) => [opDebt("11", b, owe)]], ["IP", line, (b) => [debt("A1", b, owe)]]]) {
+    const two = (a, b, o) => [l({ paid_total: a, ...o }), l({ id: "2", paid_total: b, ...o })];
+    for (const [name, lines, balance, status] of [
+      ["ยังไม่ตัด", [l({ paid_total: "-100.00" })], "400.00", "recall"],
+      ["ตัดแล้ว", [l({ paid_total: "-100.00", done: true })], "500.00", "partial"],
+      ["ปนกัน รวมเป็นบวก", two("300.00", "-100.00"), "400.00", "under"],
+      ["ปนกัน รับเกิน", two("600.00", "-100.00"), "400.00", "over"],
+      ["ปนกัน ตัดแล้ว", two("300.00", "-100.00", { done: true }), "200.00", "partial"],
+      ["กองทุนหนึ่งติดลบ ยอดรวมเป็นบวก", [l({ paid_total: "200.00", fund_amounts: { HC: 300, INST: -100 } })], "400.00", "under"],
+    ]) {
+      const rows = preview(lines, debts(balance), [], pt), bulk = lib.bulkClose(rows);
+      assert.deepEqual([rows[0].status, rows[0].closable, rows[0].recalled], [status, true, true], `${pt} ${name}`);
+      assert.deepEqual([bulk.over.keys, bulk.all.keys, bulk.skip.recall], [[], [], 1], `${pt} ${name}`);
+      const sel = lib.closeSelection(bulk.all, [{ on: true, row: rows[0] }]);
+      const diffs = plan(lines, debts(balance), (r) => shouldClose(r, new Set(sel.keys)));
+      assert.deepEqual(diffParts(diffs), sel.parts);
+      assert.equal(diffs.filter((e) => e.kind === "diff").length, 1);
+    }
   }
-  assert.ok(checked > 10, String(checked));
+  const pp = preview(withPp(UCS_OP, [opLine({ paid_total: "300.00", fund_amounts: { PP: -200, INST: 500 } })]), [opDebt("11", "800.00")], [], "OP");
+  assert.deepEqual([pp[0].recalled, lib.bulkClose(pp).all.keys.length], [undefined, 1]);
+});
+
+test("ตัวเลือกติ๊กทุกราย + ติ๊กเอง: ติ๊กเองชนะ รายที่เอาออกไม่ปิด ; เปลี่ยนตัวเลือกล้างเฉพาะที่ตัวเลือกนั้นติ๊ก ; แถวมีคำเตือนต้องติ๊กเอง ; ยอดตรงกับแถวที่ลง", () => {
+  const rnd = seeded(11);
+  const checked = { over: 0, all: 0 };
+  for (let n = 0; n < 600; n++)
+    for (const mode of ["over", "all"]) {
+      const d = randomDoc(rnd, KINDS3[n % 3]), rows = docRows(d), bulk = lib.bulkClose(rows)[mode];
+      const can = rows.filter((r) => r.closable), mine = can.filter((r) => lib.inBulk(r, mode));
+      const warned = can.find((r) => !lib.inBulk(r, "all"));
+      if (mine.length < 2 || !warned) continue;
+      checked[mode]++;
+      const [drop] = mine, extra = mine.at(-1);
+      const picks = [{ on: false, row: drop }, { on: true, row: warned }, { on: true, row: extra }];
+      const post = (sel) => docPlan(d, (r) => shouldClose(r, new Set(sel.keys)));
+      const on = lib.closeSelection(bulk, picks);
+      assert.deepEqual(new Set(on.keys), new Set([...bulk.keys.filter((k) => k !== drop.key), warned.key]));
+      assert.ok(post(on).every((e) => e.kind !== "diff" || `${d.pt}:${d.pt === "OP" ? e.vn : e.an}` !== drop.key));
+      assert.deepEqual(on.parts, diffParts(post(on)));
+      const off = lib.closeSelection(null, picks); // กลับไปติ๊กเองทีละราย: ที่ติ๊กเองยังอยู่
+      assert.deepEqual(new Set(off.keys), new Set([warned.key, extra.key]));
+      assert.deepEqual(off.parts, diffParts(post(off)));
+    }
+  assert.ok(checked.over > 10 && checked.all > 10, JSON.stringify(checked));
   assert.deepEqual(lib.closeSelection(null, []), { keys: [], parts: { over: { n: 0, amount: 0 }, under: { n: 0, amount: 0 } } });
 });
 

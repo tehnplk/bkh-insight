@@ -13,8 +13,8 @@ import { Money, focusRing, num } from "@/app/(app)/fund/_components/ui";
 import { FilterStat } from "@/app/(app)/ipd/admissions/admissions-grid";
 import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
 import {
-  CLOSE_WARN, GROUP_LABEL, HOLD_REASON, LOCKED_NOTE, MAX_RECEIPT_NO, PP_ACCOUNT, PP_CLOSE_NOTE, RECEIPT_LABEL, SETTLE_GROUPS, STATUS_LABEL, canSettle, closeSelection, closeWarnText, inBulk, isCurrentView, keyLabels, leftWarning, noReceiptReason, postFailure, receiptReason, repGateReason, seePreview,
-  type HoldStatus, type PreviewRow, type ReceiptPart, type ReceiptStatus, type SeenPreview, type SettlePreviewPage, type SettleResult, type SettleStatus, type SettleSummary, type SettleView,
+  BULK_SKIP, CLOSE_WARN, GROUP_LABEL, HOLD_REASON, LOCKED_NOTE, MAX_RECEIPT_NO, PP_ACCOUNT, PP_CLOSE_NOTE, RECEIPT_LABEL, SETTLE_GROUPS, STATUS_LABEL, canSettle, closeSelection, closeWarnText, inBulk, isCurrentView, keyLabels, leftWarning, noReceiptReason, postFailure, receiptReason, repGateReason, seePreview,
+  type BulkMode, type BulkSkip, type HoldStatus, type PreviewRow, type ReceiptPart, type ReceiptStatus, type SeenPreview, type SettlePreviewPage, type SettleResult, type SettleStatus, type SettleSummary, type SettleView,
 } from "@/app/api/fund/ar-settle/settle";
 
 const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
@@ -49,22 +49,22 @@ const StatusChip = ({ status }: { status: SettleStatus }) => (
 );
 
 /**
- * checkbox ปิดส่วนต่างที่ผู้ใช้ติ๊กหรือเอาออกเอง (key -> แถวตอนกด) ชนะช่องติ๊กทุกราย ; ไม่มีค่าเริ่มต้น (ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569)
- * bulk = ช่องติ๊กทุกรายที่ไม่มีคำเตือนของเอกสารผู้ป่วยใน (summary.bulk ทั้งเอกสาร) เอาออกแล้วเหลือเฉพาะที่ติ๊กเอง
+ * checkbox ปิดส่วนต่างที่ผู้ใช้ติ๊กหรือเอาออกเอง (key -> แถวตอนกด) ชนะตัวเลือกติ๊กทุกราย ; ไม่มีค่าเริ่มต้น (ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569)
+ * bulk = ตัวเลือกติ๊กทุกรายที่ไม่มีคำเตือน (summary.bulk ทั้งเอกสาร/ใบเสร็จ) null = ติ๊กเองทีละราย
  * view = คำขอตัวอย่างล่าสุด (batch = ใบเสร็จที่เลือกของ STM UC ผู้ป่วยใน "" = server เลือกให้) ; ล้าง checkbox ทั้งตอนขอและตอนตัวอย่างใหม่มาถึง (SettleForm)
  * load = โหลดตัวอย่างใหม่โดยคงฟอร์มไว้ (หลังตัด) ; pick = เลือกใบเสร็จ ฟอร์มเริ่มใหม่ (ล้างการยืนยันและ error) แม้กลับมาใบเดิม ; saving = กำลังตัด เปลี่ยนใบไม่ได้
  */
 type Toggles = {
   changed: Map<string, { on: boolean; row: PreviewRow }>; set: (row: PreviewRow, on: boolean) => void; clear: () => void;
-  bulk: boolean; setBulk: (on: boolean) => void;
+  bulk: BulkMode | null; setBulk: (mode: BulkMode | null) => void;
   view: SettleView; load: (batch: string) => void; pick: (batch: string) => void; saving: boolean; setSaving: (on: boolean) => void;
 };
 const noop = () => {};
 const ToggleContext = createContext<Toggles>({
-  changed: new Map(), set: noop, clear: noop, bulk: false, setBulk: noop, view: { batch: "", load: "0" }, load: noop, pick: noop, saving: false, setSaving: noop,
+  changed: new Map(), set: noop, clear: noop, bulk: null, setBulk: noop, view: { batch: "", load: "0" }, load: noop, pick: noop, saving: false, setSaving: noop,
 });
-/** แถวนี้จะปิดส่วนต่างไหม: ที่ติ๊กเองก่อน แล้วช่องติ๊กทุกราย */
-const isOn = ({ changed, bulk }: Pick<Toggles, "changed" | "bulk">, row: PreviewRow) => row.closable && (changed.get(row.key)?.on ?? (bulk && inBulk(row)));
+/** แถวนี้จะปิดส่วนต่างไหม: ที่ติ๊กเองก่อน แล้วตัวเลือกติ๊กทุกราย */
+const isOn = ({ changed, bulk }: Pick<Toggles, "changed" | "bulk">, row: PreviewRow) => row.closable && (changed.get(row.key)?.on ?? (!!bulk && inBulk(row, bulk)));
 
 function CloseBox({ row }: { row: PreviewRow }) {
   const t = useContext(ToggleContext);
@@ -82,7 +82,7 @@ function CloseBox({ row }: { row: PreviewRow }) {
   const box = (
     <input
       type="checkbox"
-      aria-label={pp ? undefined : `ปิดส่วนต่าง ${row.ref ?? ""}`}
+      aria-label={pp ? undefined : `ปิดส่วนต่าง ${row.ref ?? ""}${row.recalled ? " ถูกเรียกคืน" : ""}`}
       aria-describedby={warn && `close-warn-${row.key}`}
       checked={isOn(t, row)}
       onChange={(e) => t.set(row, e.target.checked)}
@@ -97,6 +97,8 @@ function CloseBox({ row }: { row: PreviewRow }) {
         <span id={`close-warn-${row.key}`} className="sr-only">{warn}</span>
       </label>
     );
+  if (row.recalled && !pp)
+    return <label className="flex cursor-pointer items-center gap-2 text-warning">{box}<span aria-hidden="true">ถูกเรียกคืน</span></label>;
   if (!pp) return box;
   // หนี้คงเหลือในแถวรวมทุกบัญชี จึงบอกบัญชีและยอดที่จะปิดจริงข้าง checkbox
   return (
@@ -270,19 +272,38 @@ function Receipts({ s, receipts, grid }: { s: SettleSummary; receipts: ReceiptPa
   );
 }
 
-/** เอกสารผู้ป่วยใน: ติ๊กทุกรายที่รับเกิน ปิดได้ และไม่มีคำเตือน ทั้งเอกสาร/ใบเสร็จ (ไม่ใช่หน้าที่แสดง) พร้อมยอดที่จะลง ; ไม่ติ๊กไว้ก่อน */
+/** ติ๊กปิดส่วนต่างทีเดียวทุกรายที่ปิดได้และไม่มีคำเตือน ทั้งเอกสาร/ใบเสร็จ (ไม่ใช่หน้าที่แสดง) พร้อมยอดที่จะลง ; ค่าเริ่มต้น = ติ๊กเองทีละราย */
 function BulkBox({ s }: { s: SettleSummary }) {
   const { bulk, setBulk } = useContext(ToggleContext);
-  if (!s.bulk?.keys.length) return null;
-  const { over } = s.bulk.parts;
-  return (
-    <label className="flex basis-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-      <input type="checkbox" checked={bulk} onChange={(e) => setBulk(e.target.checked)} className={checkbox} />
-      <span>ติ๊กปิดส่วนต่างทุกรายที่ได้รับสูงกว่าและไม่มีคำเตือน{s.receipts ? "ของใบเสร็จนี้" : "ทั้งเอกสาร"}</span>
-      <span className="text-muted">
-        <Value>{formatCount(s.bulk.keys.length)}</Value> ราย <Value>{formatCount(over.n)}</Value> รายการ <Value>{formatBaht(over.amount)}</Value> บาท
-      </span>
+  const { over, all, skip } = s.bulk;
+  if (!all.keys.length) return null;
+  const skipped = (Object.keys(BULK_SKIP) as BulkSkip[]).filter((k) => skip[k]);
+  const option = (mode: BulkMode | null, label: string, detail?: ReactNode, disabled = false) => (
+    <label className={`flex flex-wrap items-center gap-x-2 ${disabled ? "text-muted" : "cursor-pointer"}`}>
+      <input type="radio" name="settle-bulk" checked={bulk === mode} disabled={disabled} onChange={() => setBulk(mode)} className={checkbox} />
+      <span>{label}</span>
+      {detail && <span className="text-muted">{detail}</span>}
     </label>
+  );
+  const part = (p: { n: number; amount: number }) => (
+    <><Value>{formatCount(p.n)}</Value> รายการ <Value>{formatBaht(Math.abs(p.amount))}</Value> บาท</>
+  );
+  return (
+    <fieldset className="basis-full tabular-nums">
+      <legend className="float-left mr-4 font-medium">ปิดส่วนต่าง{s.receipts ? "ทั้งใบเสร็จนี้" : "ทั้งเอกสาร"}</legend>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+        {option(null, "ติ๊กเองทีละราย")}
+        {option("over", "ทุกรายที่ได้รับสูงกว่า", <><Value>{formatCount(over.keys.length)}</Value> ราย: {part(over.parts.over)}</>, !over.keys.length)}
+        {option("all", "ทุกราย ทั้งสูงกว่าและต่ำกว่า", (
+          <>
+            <Value>{formatCount(all.keys.length)}</Value> ราย: สูงกว่า {part(all.parts.over)} · ต่ำกว่า {part(all.parts.under)}
+          </>
+        ))}
+      </div>
+      {skipped.length > 0 && (
+        <p className="clear-both mt-1 text-muted">ไม่ติ๊กให้: {skipped.map((k) => `${BULK_SKIP[k]} ${formatCount(skip[k])} ราย`).join(" · ")}</p>
+      )}
+    </fieldset>
   );
 }
 
@@ -345,15 +366,16 @@ function SettleForm({ s, onChanged }: { s: SettleSummary; onChanged: () => void 
   const [seen, setSeen] = useState<SeenPreview>({ load: s.load, fingerprint: s.fingerprint, changed: false, confirm: null });
   const now = seePreview(seen, s);
   if (now !== seen) setSeen(now);
-  // ยืนยันผูกกับใบเสร็จที่แสดงตอนกดตัดลูกหนี้: ตัวอย่างโหลดใหม่ (เรียง กรอง เปลี่ยนหน้า) แล้วใบหรือแผนเปลี่ยน ต้องกดใหม่
-  const target = JSON.stringify([s.fingerprint, ...(manual ? [] : [part?.smt_batch, given?.receipt_no, given?.receipt_date])]);
+  // ยืนยันผูกกับใบเสร็จที่แสดงตอนกดตัดลูกหนี้: ตัวอย่างโหลดใหม่ (เรียง กรอง เปลี่ยนหน้า) แล้วใบหรือแผนเปลี่ยน หรือเปลี่ยนตัวเลือกติ๊กทุกราย ต้องกดใหม่
+  const target = JSON.stringify([s.fingerprint, bulk, ...(manual ? [] : [part?.smt_batch, given?.receipt_no, given?.receipt_date])]);
   const confirming = now.confirm === target && current;
   const setConfirming = (on: boolean) => setSeen((v) => ({ ...v, confirm: on ? target : null }));
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
-  // ไม่มีค่าเริ่มต้น: ปิดเฉพาะที่ติ๊กเองและช่องติ๊กทุกราย (ซึ่งไม่มีแถวที่มีคำเตือนหรือเงิน PP) ; ยอดเดียวกับแถวที่ POST ลง
-  const selected = closeSelection(bulk ? s.bulk : null, changed.values());
+  // ไม่มีค่าเริ่มต้น: ปิดเฉพาะที่ติ๊กเองและตัวเลือกติ๊กทุกราย (ซึ่งไม่มีแถวที่มีคำเตือน ถูกเรียกคืน หรือเงิน PP) ; ยอดเดียวกับแถวที่ POST ลง
+  const selected = closeSelection(bulk && s.bulk[bulk], changed.values());
+  const dropped = bulk ? [...changed.values()].filter((x) => !x.on && inBulk(x.row, bulk)).map((x) => x.row) : [];
   const closing = selected.parts, closeN = selected.keys.length;
   const ppRows = [...changed.values()].filter((x) => x.on && x.row.group === "pp").map((x) => x.row);
   const warnRows = [...changed.values()].filter((x) => x.on && x.row.close_warn).map((x) => x.row);
@@ -511,6 +533,19 @@ function SettleForm({ s, onChanged }: { s: SettleSummary; onChanged: () => void 
         </p>
       )}
       {warning && <p className="text-warning tabular-nums">{warning}</p>}
+      {dropped.length > 0 && (
+        <details className="text-muted">
+          <summary className={`w-fit cursor-pointer rounded ${focusRing}`}>เอาติ๊กออกเอง {formatCount(dropped.length)} ราย</summary>
+          <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto tabular-nums">
+            {dropped.map((r) => <li key={r.key}>{r.ref} · {STATUS_LABEL[r.status]} · คงเหลือหลังตัด {formatBaht(r.remaining ?? 0)} บาท</li>)}
+          </ul>
+        </details>
+      )}
+      {closing.under.n > 0 && (
+        <p role="status" className="text-warning">
+          รายที่ได้รับต่ำกว่า ปิดแล้วหนี้ส่วนที่ขาดเป็น 0 และเลิกปิดไม่ได้ ถ้ามีรายที่รออุทธรณ์หรือรอเงิน ให้เอาติ๊กออกก่อน
+        </p>
+      )}
       {confirming && (
         <p role="alert" className="text-warning tabular-nums">
           ลงสมุดลูกหนี้ตามใบเสร็จ <Value>{receipt.trim() || "ไม่มีเลขที่"}</Value> วันที่ <Value>{formatThaiDate(date, "long")}</Value>
@@ -571,13 +606,13 @@ export function SettleFile({ doc, id, scheme, patientType, onChanged }: {
   doc: "stm" | "rep"; id: string; scheme: string; patientType: "OP" | "IP"; onChanged: () => void;
 }) {
   const [changed, setChanged] = useState<Toggles["changed"]>(new Map());
-  const [bulk, setBulk] = useState(false);
+  const [bulk, setBulk] = useState<BulkMode | null>(null);
   const [view, setView] = useState<SettleView>({ batch: "", load: "0" });
   const [formKey, setFormKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const clear = useCallback(() => {
     setChanged(new Map());
-    setBulk(false);
+    setBulk(null);
   }, []);
   const load = (batch: string) => {
     setView((v) => ({ batch, load: String(Number(v.load) + 1) }));
