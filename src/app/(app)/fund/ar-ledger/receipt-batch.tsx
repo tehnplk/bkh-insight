@@ -10,21 +10,25 @@ import { formatBaht, formatCount } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Money, btn, focusRing, num } from "../_components/ui";
 import { ReceiptNote, receiptMissing } from "../_components/receipt-note";
-import { FIELD, RECEIPT_UNSURE, checkbox, primary, send } from "./ar-ledger-extras";
+import { FIELD, RECEIPT_UNSURE, checkbox, closeText, primary, send } from "./ar-ledger-extras";
 import type { OpenDebt } from "@/app/api/fund/ar-ledger/receipt/debts/route";
 import type { ReceiptResult } from "@/app/api/fund/ar-ledger/receipt/route";
-import { MAX_RECEIPT_ITEMS } from "@/app/api/fund/ar-ledger/receipt/receipt";
+import { MAX_RECEIPT_ITEMS, canCloseDiff } from "@/app/api/fund/ar-ledger/receipt/receipt";
 import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
 import { MAX_RECEIPT_NO } from "@/app/api/fund/ar-settle/settle";
+import { fiscalYearOf } from "@/app/api/fund/uc-dashboard/dashboard";
 
 /** หนี้ที่เลือก + ยอดรับ (ข้อความในช่อง) + ปิดส่วนต่าง ; คงอยู่ข้ามหน้าและการค้นหา */
 type Picked = { debt: OpenDebt; amount: string; close: boolean };
 const keyOf = (d: Pick<OpenDebt, "patient_type" | "ref">) => `${d.patient_type}|${d.ref}`;
 const MONEY = /^\d+(\.\d{1,2})?$/;
-/** ยอดรับเป็นสตางค์ ; null = ไม่ใช่ยอดที่รับได้ (ว่าง, รูปแบบผิด, 0 หรือเกินคงเหลือ) */
-const centsOf = (p: Picked) => {
-  const c = MONEY.test(p.amount.trim()) ? Math.round(Number(p.amount) * 100) : 0;
-  return c > 0 && c <= Math.round(p.debt.balance * 100) ? c : null;
+/** ยอดรับเป็นสตางค์ ; diff = ยอดรับ − คงเหลือ (บวก = ได้รับสูงกว่า) ; can = ปิดส่วนต่างได้, closing = จะปิด ; ok = บันทึกได้ (รับเกินคงเหลือต้องปิดส่วนต่าง) ; date ว่าง = ใช้วันนี้ */
+const planOf = (p: Picked, date: string) => {
+  const cents = MONEY.test(p.amount.trim()) ? Math.round(Number(p.amount) * 100) : 0;
+  const diff = cents ? cents - Math.round(p.debt.balance * 100) : 0;
+  const can = canCloseDiff(p.debt, diff, fiscalYearOf(p.debt.ref_date) < fiscalYearOf(date || todayIso()));
+  const closing = p.close && can && diff !== 0;
+  return { cents, diff, can, closing, ok: cents > 0 && (diff <= 0 || closing) };
 };
 
 type Selection = { picked: Map<string, Picked>; toggle: (debts: OpenDebt[], on: boolean) => void };
@@ -105,17 +109,17 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
   };
   const update = (key: string, patch: Partial<Picked>) => setPicked(new Map(picked).set(key, { ...picked.get(key)!, ...patch }));
 
-  const rows = [...picked.entries()];
-  const invalid = rows.filter(([, p]) => centsOf(p) === null).length;
-  const total = rows.reduce((s, [, p]) => s + (centsOf(p) ?? 0), 0);
-  const closing = rows.filter(([, p]) => p.close && p.debt.can_close && (centsOf(p) ?? 0) < Math.round(p.debt.balance * 100));
-  const closeTotal = closing.reduce((s, [, p]) => s + Math.round(p.debt.balance * 100) - (centsOf(p) ?? 0), 0);
+  const rows = [...picked.entries()].map(([key, p]) => ({ key, p, plan: planOf(p, date) }));
+  const invalid = rows.filter(({ plan }) => !plan.ok).length;
+  const total = rows.reduce((s, { plan }) => s + (plan.ok ? plan.cents : 0), 0);
+  const closing = rows.filter(({ plan }) => plan.closing);
+  const sides = [closing.filter(({ plan }) => plan.diff < 0), closing.filter(({ plan }) => plan.diff > 0)].filter((x) => x.length);
   const missing = !rows.length ? "เลือกหนี้อย่างน้อย 1 ราย" : invalid ? `ยอดรับไม่ถูกต้อง ${formatCount(invalid)} ราย` : receiptMissing(no, date, "วันที่รับเงิน");
 
   function submit() {
     setResult(undefined);
     startTransition(async () => {
-      const items = rows.map(([, p]) => ({ patient_type: p.debt.patient_type, ref: p.debt.ref, amount: Number(p.amount), close: p.close && p.debt.can_close }));
+      const items = rows.map(({ p, plan }) => ({ patient_type: p.debt.patient_type, ref: p.debt.ref, amount: Number(p.amount), close: plan.closing, balance: p.debt.balance }));
       const r = await send<{ results: ReceiptResult[] }>("/api/fund/ar-ledger/receipt", {
         method: "POST",
         body: JSON.stringify({ items, receipt_date: date, receipt_no: no }),
@@ -133,11 +137,11 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
         return reset();
       }
       const x = r.body.results;
-      const sum = (k: "settle" | "diff") => formatBaht(x.reduce((s, i) => s + Math.round(i[k] * 100), 0) / 100);
-      const diffN = x.filter((i) => i.diff).length;
+      const sum = (xs: ReceiptResult[], k: "settle" | "diff") => xs.reduce((s, i) => s + Math.round(i[k] * 100), 0) / 100;
+      const closed = [x.filter((i) => i.diff > 0), x.filter((i) => i.diff < 0)].filter((xs) => xs.length).map((xs) => ` · ปิดส่วนต่าง ${formatCount(xs.length)} ราย ${closeText(sum(xs, "diff"))}`);
       setResult({
         ok: true,
-        text: `บันทึกรับเงินใบเสร็จ ${no.trim()} ${formatCount(x.length)} ราย ${sum("settle")} บาท${diffN ? ` · ปิดส่วนต่าง ${formatCount(diffN)} ราย ${sum("diff")} บาท` : ""}${x.some((i) => i.shifted) ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
+        text: `บันทึกรับเงินใบเสร็จ ${no.trim()} ${formatCount(x.length)} ราย ${formatBaht(sum(x, "settle"))} บาท${closed.join("")}${x.some((i) => i.shifted) ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
       });
       reset();
     });
@@ -167,8 +171,8 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
               className="flex flex-col gap-3 border-t border-line pt-4"
             >
               <h3 className="font-semibold">ที่เลือก {formatCount(rows.length)} ราย</h3>
-              {rows.some(([, p]) => !p.debt.can_close) && (
-                <p className="text-warning">บัญชีนี้ยังไม่กำหนดบัญชีส่วนต่าง (ได้รับต่ำกว่า) จึงปิดส่วนต่างไม่ได้ รับเงินได้ตามปกติ ให้ผู้ดูแลระบบตั้งที่ บัญชีลูกหนี้ตามสิทธิ หลังการเงินกำหนดรหัสบัญชี</p>
+              {rows.some(({ plan }) => !plan.can) && (
+                <p className="text-warning">บัญชีนี้ยังไม่กำหนดบัญชีส่วนต่าง จึงปิดส่วนต่างของหนี้ปีงบเดียวกับวันที่รับเงินไม่ได้ รับเงินไม่เกินคงเหลือได้ตามปกติ ให้ผู้ดูแลระบบตั้งที่ บัญชีลูกหนี้ตามสิทธิ หลังการเงินกำหนดรหัสบัญชี</p>
               )}
               {rows.length > 0 && (
                 <div className="overflow-x-auto rounded-lg border border-line">
@@ -184,10 +188,8 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
                       </tr>
                     </thead>
                     <tbody>
-                      {rows.map(([key, p]) => {
+                      {rows.map(({ key, p, plan }) => {
                         const label = p.debt.vn ?? p.debt.an ?? p.debt.ref;
-                        const cents = centsOf(p);
-                        const full = cents === Math.round(p.debt.balance * 100);
                         return (
                           <tr key={key} className="border-t border-line">
                             <td className="px-3 py-1.5 whitespace-nowrap tabular-nums">{label} <span className="text-muted">{p.debt.patient_type}</span></td>
@@ -196,7 +198,7 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
                             <td className="px-3 py-1.5 text-right">
                               <input
                                 aria-label={`ยอดรับ ${label}`}
-                                aria-invalid={cents === null}
+                                aria-invalid={!plan.ok}
                                 inputMode="decimal"
                                 value={p.amount}
                                 onChange={(e) => update(key, { amount: e.target.value })}
@@ -204,15 +206,18 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
                               />
                             </td>
                             <td className="px-3 py-1.5">
-                              {p.debt.can_close ? (
-                                <input
-                                  type="checkbox"
-                                  aria-label={`ปิดส่วนต่าง ${label}`}
-                                  checked={p.close && !full}
-                                  disabled={full || cents === null}
-                                  onChange={(e) => update(key, { close: e.target.checked })}
-                                  className={`${checkbox} disabled:cursor-not-allowed disabled:opacity-40`}
-                                />
+                              {plan.can ? (
+                                <label className="inline-flex items-center gap-2 whitespace-nowrap tabular-nums">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`ปิดส่วนต่าง ${label}`}
+                                    checked={plan.closing}
+                                    disabled={!plan.diff}
+                                    onChange={(e) => update(key, { close: e.target.checked })}
+                                    className={`${checkbox} disabled:cursor-not-allowed disabled:opacity-40`}
+                                  />
+                                  {plan.diff !== 0 && <span className="text-muted">{closeText(-plan.diff / 100)}</span>}
+                                </label>
                               ) : (
                                 <span className="text-muted">–</span>
                               )}
@@ -231,7 +236,7 @@ export function ReceiptBatch({ account, onDone }: { account: string; onDone: () 
                         <th scope="row" colSpan={3} className="px-3 py-2 text-left">รวมรับ</th>
                         <td className={`px-3 py-2 ${num}`}>{formatBaht(total / 100)}</td>
                         <td colSpan={2} className="px-3 py-2 font-normal text-muted tabular-nums">
-                          {closing.length > 0 && `ปิดส่วนต่าง ${formatCount(closing.length)} ราย ${formatBaht(closeTotal / 100)} บาท`}
+                          {sides.map((xs) => `ปิดส่วนต่าง ${formatCount(xs.length)} ราย ${closeText(-xs.reduce((s, { plan }) => s + plan.diff, 0) / 100)}`).join(" · ")}
                         </td>
                       </tr>
                     </tfoot>

@@ -195,9 +195,9 @@ export type SettleGroup = (typeof SETTLE_GROUPS)[number];
 export const GROUP_LABEL: Record<SettleGroup, string> = {
   match: "ตรงยอด", diff: "มีส่วนต่าง", held: "พักไว้", none: "ไม่พบหนี้ที่ตัดได้", pp: "มีแต่เงิน PP", missing: "REP งวดนี้ STM ไม่จ่าย", done: "ตัดแล้ว",
 };
-/** เหตุที่พัก (ทั้งรายของใบเสร็จหรือเอกสารนั้น ไม่ลงแถวใด) ; hold_closed ใช้กับเอกสารทุกแบบ hold_adjusted ก็เช่นกัน ที่เหลือเฉพาะ STM UC ผู้ป่วยใน */
+/** เหตุที่พัก (ทั้งรายของใบเสร็จหรือเอกสารนั้น ไม่ลงแถวใด) ; hold_closed ใช้กับเอกสารทุกแบบ hold_adjusted ก็เช่นกัน ; hold_dss = บรรทัด D1 ของ STM UC ; ที่เหลือเฉพาะ STM UC ผู้ป่วยใน */
 const HOLD_LABEL = {
-  hold_closed: "หนี้เป็น 0 ก่อนตัด", hold_adjusted: "มีหนี้ที่ปรับลดด้วยมือ",
+  hold_closed: "หนี้เป็น 0 ก่อนตัด", hold_adjusted: "มีหนี้ที่ปรับลดด้วยมือ", hold_dss: "เงินโอนทาง DSS",
   hold_transfer: "ยังไม่พบเงินโอน", hold_appeal: "อุทธรณ์/เรียกคืน", hold_account: "หนี้อยู่บัญชีสิทธิอื่น", hold_recall: "มีเงินเรียกคืน", hold_fund: "ยอดรายกองทุนไม่ครบ",
   hold_main: "ไม่พบหนี้หลัก", hold_rep: "ไม่พบ REP", hold_dmis: "โรคเฉพาะไม่ตรง REP", hold_inst: "อุปกรณ์ไม่ตรง REP", hold_no_lens: "ไม่มีหนี้เลนส์",
   hold_lens_over: "ค่าเลนส์เกินหนี้เลนส์", hold_lens_admin: "หนี้เลนส์ต้องให้ผู้ดูแลแก้", hold_inst_lens: "อุปกรณ์ไม่เท่าหนี้เลนส์",
@@ -211,6 +211,7 @@ export const HOLD_REASON: Partial<Record<SettleStatus, string>> & Record<HoldSta
   mixed: "มีหนี้ที่ติดลบและหนี้ที่ยังค้างอยู่ในรายเดียวกัน แม้คงเหลือรวมอาจเป็น 0 ดูคงเหลือของแต่ละหนี้ แล้วให้การเงินตรวจ ห้ามปรับหนี้เพื่อให้ยอดเป็น 0",
   hold_transfer: "บรรทัดนี้อยู่นอกส่วนปกติของไฟล์และยังไม่พบเงินโอน จึงยังตัดหนี้และปิดส่วนต่างของรายนี้ไม่ได้",
   hold_appeal: APPEAL_REASON,
+  hold_dss: "เงินผู้ประกันตนคนพิการ (D1) สปสช. โอนแยกทาง DSS ไม่อยู่ในใบเสร็จของเงิน UC จึงใช้ไฟล์นี้ตัดหนี้ไม่ได้ บันทึกรับเงินตามใบเสร็จของเงิน DSS ที่หน้าลูกหนี้ตามผังบัญชี",
   hold_account: "หนี้ของ AN นี้อยู่บัญชีของสิทธิอื่น เงิน UC ผู้ป่วยในตัดได้เฉพาะ 1102050101.202 (หนี้หลัก) และ .217 (ค่าพาหนะ/เลนส์) ตรวจสิทธิของ AN นี้กับ REP แล้วแจ้งผู้ดูแล",
   hold_recall: "บรรทัดนี้มียอดติดลบ คือเงินที่ สปสช. เรียกคืน ยังตัดรายตัวไม่ได้ รอวิธีลงบัญชีจากการเงิน",
   hold_fund: "ผลรวมรายกองทุนไม่เท่ายอดที่ STM จ่าย ตรวจไฟล์ STM แล้วแจ้งผู้ดูแล",
@@ -336,9 +337,13 @@ const isPpOnly = (item: Item) => item.lines.every((l) => payCents(l) === 0 && !c
 /** หนี้ที่ลง diff เมื่อปิดส่วนต่าง (ตัดทั้งบรรทัด ; balance หลังตัด) */
 const closingDebts = (item: Item) => item.debts.filter((d) => (isPpOnly(item) ? d.account_code === PP_ACCOUNT && d.balance > 0 : d.balance !== 0));
 
-/** ยอดจ่ายทั้งไฟล์ = ใช้ตัดหนี้ (รวมที่ตัดแล้วและยังไม่พบหนี้) + PP ที่กันไว้ (บาท) ; undefined = เอกสารที่ไม่กัน PP */
+/** เงินผู้ประกันตนคนพิการ (D1): สปสช. โอนแยกทาง SMT แหล่ง DSS ไม่เคยอยู่ในเงินโอน UC ของไฟล์ (ตรวจ 9 ไฟล์ 23 ธ.ค. 2569) จึงตัดหนี้ใดด้วยไฟล์นี้ไม่ได้ */
+const isDss = (l: StmLine) => !!l.section?.startsWith("d1_");
+
+/** ยอดจ่ายทั้งไฟล์ที่โอนทาง UC (ไม่รวม D1) = ใช้ตัดหนี้ (รวมที่ตัดแล้วและยังไม่พบหนี้) + PP ที่กันไว้ (บาท) ; undefined = เอกสารที่ไม่กัน PP */
 export type PpTotals = { paid: number; debt: number; pp: number };
-export function ppTotals(lines: StmLine[]): PpTotals | undefined {
+export function ppTotals(all: StmLine[]): PpTotals | undefined {
+  const lines = all.filter((l) => !isDss(l));
   if (!lines.some((l) => l.pp !== undefined)) return undefined;
   const paid = sumOf(lines, (l) => cents(l.paid_total)), pp = sumOf(lines, ppCents);
   return { paid: paid / 100, debt: (paid - pp) / 100, pp: pp / 100 };
@@ -349,7 +354,8 @@ const cutAccount = (ref: string) => (ref.includes(":") ? "1102050101.217" : "110
 /** หนี้ที่เงิน UC ผู้ป่วยในตัดได้: บัญชีตรงตาม ref เท่านั้น ไม่ใช้ settles_by_stm อย่างเดียว กันเงิน UC ไปตัดหนี้สิทธิอื่นของ AN เดียวกัน (เช่น .402/.802) */
 export const isCutDebt = (d: Pick<DebtRow, "ref" | "account_code" | "settles_by_stm">) => d.settles_by_stm && d.account_code === cutAccount(d.ref);
 
-/** จัดบรรทัดตามหนี้ (VN/AN) หนี้เรียงตาม ref เพราะ DEBTS_SQL ไม่มี ORDER BY แต่ผลการแบ่งเงินขึ้นกับลำดับ (ตัวอย่างกับ POST ต้องได้แผนเดียวกัน) ; debts = เฉพาะหนี้ที่ตัดได้ (balance สตางค์ ; cut = UC ผู้ป่วยใน) ลำดับตามบรรทัดแรก */
+/** จัดบรรทัดตามหนี้ (VN/AN) หนี้เรียงตาม ref เพราะ DEBTS_SQL ไม่มี ORDER BY แต่ผลการแบ่งเงินขึ้นกับลำดับ (ตัวอย่างกับ POST ต้องได้แผนเดียวกัน) ; debts = เฉพาะหนี้ที่ตัดได้ (balance สตางค์ ; cut = UC ผู้ป่วยใน) ลำดับตามบรรทัดแรก
+ * ไม่รวมบรรทัด D1 (dssRows) ยกเว้นที่ยังไม่ตัดของ UC ผู้ป่วยใน ซึ่งไม่ถูกตัดแต่กันไม่ให้ปิดส่วนต่างของ AN ก่อนเงิน DSS เข้า (waiting) */
 function itemsOf(lines: StmLine[], debtRows: DebtRow[], cut?: Cut): Item[] {
   const debtsBy = new Map<string, Debt[]>();
   for (const d of [...debtRows].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))) {
@@ -357,7 +363,7 @@ function itemsOf(lines: StmLine[], debtRows: DebtRow[], cut?: Cut): Item[] {
     if (k) debtsBy.set(k, [...(debtsBy.get(k) ?? []), { ...d, balance: cents(d.balance), owed: cents(d.owed), manual: cents(d.manual) }]);
   }
   const items = new Map<string, Item>();
-  for (const l of [...lines].sort((a, b) => Number(a.id) - Number(b.id))) {
+  for (const l of lines.filter((x) => !isDss(x) || (cut && isOpenOther(x))).sort((a, b) => Number(a.id) - Number(b.id))) {
     const k = lineKey(l);
     const item = items.get(k);
     if (item) {
@@ -866,7 +872,7 @@ function cutResult(plan: CutPlan, item: Item): Pick<PreviewRow, "group" | "statu
 function cutRows(lines: StmLine[], debts: DebtRow[], cut: Cut): PreviewRow[] {
   return itemsOf(lines, debts, cut).flatMap((item) => {
     const mine = item.lines.some((l) => (isNormal(l) || isLegacy(l)) && payKeys(l).some((k) => cut.keys.includes(k)));
-    const others = item.lines.filter(isOpenOther).map((l): PreviewRow => ({
+    const others = item.lines.filter((l) => isOpenOther(l) && !isDss(l)).map((l): PreviewRow => ({
       ...baseRow({ ...item, lines: [l] }, cents(l.paid_total)), key: `row:${l.id}`,
       group: "held", status: l.section?.endsWith("appeal") ? "hold_appeal" : "hold_transfer", balance: item.debts.length ? sumBalance(item.debts) / 100 : null, remaining: null,
     }));
@@ -874,9 +880,19 @@ function cutRows(lines: StmLine[], debts: DebtRow[], cut: Cut): PreviewRow[] {
   });
 }
 
+/** บรรทัด D1 เป็นแถวพักแยก (key "row:<stm_row id>") ปิดส่วนต่างไม่ได้ ; ที่ตัดไปก่อนมีกติกานี้แสดงในกลุ่มตัดแล้ว */
+const dssRows = (lines: StmLine[], debts: DebtRow[]) => lines.filter(isDss).map((l): PreviewRow => {
+  const paid = cents(l.paid_total), done = l.done || !!l.done_keys?.length, own = debts.filter((d) => debtKey(d) === lineKey(l));
+  return {
+    key: `row:${l.id}`, patient_type: l.patient_type, ref: (l.patient_type === "OP" ? l.vn : l.an) ?? null, hn: l.hn, rep_no: l.rep_no, tran_id: l.tran_id, lines: 1,
+    group: done ? "done" : paid ? "held" : "none", status: done || paid ? "hold_dss" : "zero", account_code: own[0]?.account_code ?? null,
+    balance: own.length ? sumOf(own, (d) => cents(d.balance)) / 100 : null, paid: done ? 0 : paid / 100, remaining: null, closable: false, close_default: false, close_amount: 0,
+  };
+});
+
 /** แถวตัวอย่างของไฟล์: บรรทัด STM ต่อหนี้ + หนี้ใน REP งวดนี้ที่ STM ไม่จ่าย (หนึ่งแถวต่อ VN/AN) */
 export function previewRows(lines: StmLine[], debts: DebtRow[], missing: MissingRow[], pt: PatientType, cut?: Cut): PreviewRow[] {
-  const rows = cut ? cutRows(lines, debts, cut) : itemsOf(lines, debts).map((item) => rowOf(item));
+  const rows = [...(cut ? cutRows(lines, debts, cut) : itemsOf(lines, debts).map((item) => rowOf(item))), ...dssRows(lines, debts)];
   const miss = new Map<string, PreviewRow>();
   for (const m of missing) {
     const k = keyOf(pt, m);

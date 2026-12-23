@@ -410,7 +410,7 @@ test("พัก: ไม่มี REP, DMIS ไม่ตรง, CATINST เกิ
   const rows = preview(b, id);
   assert.deepEqual(rows.filter((r) => r.group !== "done").map((r) => [r.key, r.group, r.status, r.paid]), [
     ["IP:690000002", "held", "hold_rep", 9800], ["IP:690000003", "held", "hold_dmis", 9800], ["IP:690000004", "held", "hold_lens_over", 9800],
-    ["row:5", "held", "hold_transfer", 8360.46], ["IP:690000006", "none", "no_debt", 400],
+    ["IP:690000006", "none", "no_debt", 400], ["row:5", "held", "hold_dss", 8360.46],
   ]);
   assert.equal(summarize(rows).groups.held.paid, 3 * 9800 + 8360.46);
   // แก้ REP/เลนส์ และตั้งหนี้รายสุดท้าย แล้วตัดใบเดิมต่อ
@@ -420,7 +420,7 @@ test("พัก: ไม่มี REP, DMIS ไม่ตรง, CATINST เกิ
   b.rows.push(...openBook({ hisRows: [his("690000006", "1000.00", "2026-07-10")], lines: [] }).rows);
   cut(b, id);
   assert.equal(net(b).cash, moved(b));
-  assert.deepEqual(Object.entries(balances(b)).filter(([, v]) => v), [["690000005", 18512]]); // d1 ไม่มีเงินโอน จึงไม่ตัด
+  assert.deepEqual(Object.entries(balances(b)).filter(([, v]) => v), [["690000005", 18512]]); // เงิน d1 มาทาง DSS จึงไม่ตัด
   assert.deepEqual([partsOf(b)[0].status, preview(b, id).filter((r) => r.group === "held").map((r) => [r.key, r.paid])], ["done", [["row:5", 8360.46]]]);
 });
 

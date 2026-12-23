@@ -66,7 +66,7 @@ export function settleItems(rows: PreviewRow[], debts: DebtRow[], doc: string): 
     if (r.group === "held") reasons.add(r.status);
     if (r.status === "mixed") reasons.add("mixed");
     if (r.patient_type === "OP" && !r.closable && r.close_warn && r.close_warn !== "left") reasons.add(r.close_warn);
-    const main = [...new Set(refs.get(r.key) ?? [])].sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? r.ref;
+    const main = [...new Set(refs.get(`${r.patient_type}:${r.ref}`) ?? [])].sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? r.ref;
     const amount = r.group === "held" ? r.paid : r.remaining;
     return [...reasons].map((reason) => ({
       patient_type: r.patient_type, ref: main, vn: r.patient_type === "OP" ? r.ref : null, an: r.patient_type === "IP" ? r.ref : null,

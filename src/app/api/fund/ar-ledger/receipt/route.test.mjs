@@ -36,6 +36,7 @@ registerHooks({
   },
 });
 const { POST } = await import("./route.ts");
+const { journalLines, PRIOR_DIFF_ACCOUNT } = await import("../../ar-journal/journal.ts");
 
 const debt = (ref, extra) => ({
   ref, vn: `6901010000${ref}`, an: null, patient_type: "OP", ref_date: "2026-11-01", pttype: "30", hipdata_code: "OFC", hospmain: null, hospmain_chwpart: null,
@@ -57,7 +58,7 @@ beforeEach(() => {
   };
 });
 const post = (body) => POST(new Request("http://x/api/fund/ar-ledger/receipt", { method: "POST", body: JSON.stringify(body) }));
-const item = (ref, amount, close = false) => ({ patient_type: "OP", ref, amount, close });
+const item = (ref, amount, close = false) => ({ patient_type: "OP", ref, amount, close, ...(close && { balance: Number(debts[ref]?.balance) }) });
 const receipt = { receipt_date: "2026-11-30", receipt_no: "123/45" };
 
 test("ใบเสร็จเดียวหลายราย: ลงทุกรายใต้ lock เดียว ใบเสร็จเดียวกัน ปิดส่วนต่างเฉพาะรายที่ติ๊ก", async () => {
@@ -133,4 +134,39 @@ test("หนี้สิทธิรถไฟ (SRT) ใน .108 ตัดด้�
     assert.deepEqual(globalThis.log, ["LOCK", "ROLLBACK"]);
   }
   assert.equal((await post({ items: [item("11", 100)], ...receipt })).status, 200);
+});
+
+test("รับเกินคงเหลือ: ปีงบเดียวกันต้องมี diff_over_code ; ไม่มี = 409 ไม่ลง", async () => {
+  const no = await post({ items: [item("1", 1200, true)], ...receipt });
+  assert.equal(no.status, 409);
+  assert.match((await no.json()).error, /^ปิดส่วนต่างไม่ได้ เพราะบัญชี 1102050102\.602 ยังไม่กำหนดบัญชีส่วนต่าง \(ได้รับสูงกว่า\)/);
+  assert.deepEqual(inserts, []);
+  debts[1].diff_over_code = "4301020104.603";
+  const res = await post({ items: [item("1", 1200, true)], ...receipt });
+  assert.deepEqual((await res.json()).results, [{ patient_type: "OP", ref: "1", settle: 1200, diff: -200, balance: 0, shifted: false }]);
+  assert.deepEqual(inserts[0].rows.map((r) => [r.kind, r.amount]), [["settle", "-1200.00"], ["diff", "200.00"]]);
+});
+
+test("หนี้ปีงบก่อนใน .307 ที่ไม่มีบัญชีส่วนต่าง: ปิดได้ทั้งสองทิศ สมุดรายวันสมดุล ลูกหนี้เป็น 0 ส่วนต่างลง 3102010102.102", async () => {
+  const d1 = { account_code: "1102050101.307", ref_date: "2026-05-10", hipdata_code: "UCS", diff_under_code: null, diff_over_code: null };
+  const cents = (n) => Math.round(n * 100);
+  for (const [ref, balance, amount] of [["1", "7160.75", 8360.46], ["2", "20013.75", 10655.63]]) {
+    debts[ref] = debt(ref, { ...d1, balance });
+    const res = await post({ items: [item(ref, amount, true)], ...receipt });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).results[0].balance, 0);
+    const lines = journalLines(inserts.at(-1).rows.map((r) => ({ source: "manual", n: 1, account_code: d1.account_code, account_name: "ลูกหนี้", prior_year: true, ...r })));
+    const net = (code) => cents(lines.reduce((s, l) => s + (l.dr_code === code ? l.amount : 0) - (l.cr_code === code ? l.amount : 0), 0));
+    assert.equal(net(d1.account_code), -cents(balance)); // หักหนี้ที่ตั้งไว้พอดี
+    assert.equal(net(null), cents(amount)); // เงินฝาก = เงินที่รับจริง
+    assert.equal(net(PRIOR_DIFF_ACCOUNT.code), cents(balance) - cents(amount)); // สามบัญชีรวมเป็น 0 ; รับเกิน = Cr, รับต่ำกว่า = Dr
+  }
+});
+
+test("ปิดส่วนต่างแต่คงเหลือไม่ตรงกับที่ผู้ใช้เห็น = 409 ไม่ลง ; ไม่ปิดส่วนต่าง = ไม่เทียบ", async () => {
+  const res = await post({ items: [{ ...item("1", 400, true), balance: 900 }], ...receipt });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /^คงเหลือเปลี่ยนเป็น 1000\.00 บาทแล้ว/);
+  assert.deepEqual(inserts, []);
+  assert.equal((await post({ items: [{ ...item("1", 400), balance: 900 }], ...receipt })).status, 200);
 });

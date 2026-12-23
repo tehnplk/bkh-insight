@@ -255,7 +255,7 @@ function LedgerDetail({ row, account, canReceive, repSettle, capitation, onResyn
         // ยอดของ adjust/cancel/reverse ไม่ใช่ยอดหนี้ทั้งก้อน จึงเทียบส่วนต่างเฉพาะแถวตั้งหนี้
         <DebtorItems vn={row.vn} an={row.an} debtor={row.kind === "set" && !arrears ? Number(row.amount) : undefined} />
       )}
-      {canReceive && !arrears && !stmOnlyText(row.hipdata_code) && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} onDone={onResync} />}
+      {canReceive && !arrears && !stmOnlyText(row.hipdata_code) && <CashReceiptForm patientType={row.patient_type} debtRef={row.ref} balance={Number(row.debt_balance)} onDone={onResync} />}
       {canReceive && !arrears && stmOnlyText(row.hipdata_code) && (
         <p className="mt-4 border-t border-line pt-4 text-muted">
           {stmOnlyText(row.hipdata_code)} ·{" "}

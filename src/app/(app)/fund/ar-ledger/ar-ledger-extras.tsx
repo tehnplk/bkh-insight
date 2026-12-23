@@ -304,14 +304,21 @@ export function AdjustRequestForm({ patientType, debtRef }: { patientType: "OP" 
   );
 }
 
+/** ส่วนต่างที่ปิด แยกทิศ (บาท ; บวก = ได้รับต่ำกว่า, ลบ = ได้รับสูงกว่า เหมือน ReceiptResult.diff) */
+export const closeText = (diff: number) => `${diff > 0 ? "ได้รับต่ำกว่า" : "ได้รับสูงกว่า"} ${formatBaht(Math.abs(diff))} บาท`;
+
 /** บันทึกรับเงินที่ไม่ได้มาจาก STM (บัญชีที่ไม่ตัดด้วย STM) ลงรับชำระ (Dr เงินฝากธนาคาร) และปิดส่วนต่างเมื่อติ๊ก */
-export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType: "OP" | "IP"; debtRef: string; onDone?: () => void }) {
+export function CashReceiptForm({ patientType, debtRef, balance, onDone }: { patientType: "OP" | "IP"; debtRef: string; balance: number; onDone?: () => void }) {
   const [amount, setAmount] = useState("");
+  // คงเหลือหลังบันทึกในหน้าต่างนี้ (แถวที่เปิดอยู่ยังเป็นค่าก่อนบันทึก)
+  const [after, setAfter] = useState<{ was: number; left: number }>();
+  const left = after?.was === balance ? after.left : balance;
   const noteId = useId();
   const [date, setDate] = useState("");
   const [no, setNo] = useState("");
-  const missing = receiptMissing(no, date, "วันที่รับเงิน");
   const [close, setClose] = useState(false);
+  const over = Math.round(Number(amount) * 100) - Math.round(left * 100);
+  const missing = over > 0 && !close ? "ยอดรับเกินคงเหลือ" : receiptMissing(no, date, "วันที่รับเงิน");
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<{ ok: boolean; text: string }>();
   function submit() {
@@ -319,7 +326,7 @@ export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType:
     startTransition(async () => {
       const r = await send<{ results: ReceiptResult[] }>("/api/fund/ar-ledger/receipt", {
         method: "POST",
-        body: JSON.stringify({ items: [{ patient_type: patientType, ref: debtRef, amount: Number(amount), close }], receipt_date: date, receipt_no: no }),
+        body: JSON.stringify({ items: [{ patient_type: patientType, ref: debtRef, amount: Number(amount), close, balance: left }], receipt_date: date, receipt_no: no }),
       });
       const reset = () => {
         setAmount("");
@@ -334,9 +341,10 @@ export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType:
         return reset();
       }
       const [x] = r.body.results;
+      setAfter({ was: balance, left: x.balance });
       setResult({
         ok: true,
-        text: `บันทึกรับเงิน ${formatBaht(x.settle)} บาท${x.diff ? ` · ปิดส่วนต่าง ${formatBaht(x.diff)} บาท` : ""} · คงเหลือ ${formatBaht(x.balance)} บาท${x.shifted ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
+        text: `บันทึกรับเงิน ${formatBaht(x.settle)} บาท${x.diff ? ` · ปิดส่วนต่าง ${closeText(x.diff)}` : ""} · คงเหลือ ${formatBaht(x.balance)} บาท${x.shifted ? " · งวดของวันที่นี้ปิดแล้ว ลงวันแรกของงวดที่เปิด" : ""}`,
       });
       reset();
     });
@@ -362,7 +370,7 @@ export function CashReceiptForm({ patientType, debtRef, onDone }: { patientType:
         </label>
         <label className="flex h-9 items-center gap-2">
           <input type="checkbox" checked={close} onChange={(e) => setClose(e.target.checked)} className={checkbox} />
-          ปิดส่วนต่าง
+          ปิดส่วนต่าง{close && Number(amount) > 0 && over !== 0 && <span className="text-muted tabular-nums">{closeText(-over / 100)}</span>}
         </label>
         <button type="submit" disabled={pending || !!missing} aria-describedby={noteId} className={primary}>{pending ? "กำลังบันทึก…" : "บันทึกรับเงิน"}</button>
         <ReceiptNote id={noteId} no={no} date={date} missing={missing} />

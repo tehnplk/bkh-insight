@@ -4,18 +4,24 @@
 export const MAX_RECEIPT_ITEMS = 200;
 
 /**
- * แถวที่จะลง (สตางค์, ติดลบ = ลดหนี้): settle = ยอดที่รับ, diff = ส่วนที่เหลือเมื่อติ๊กปิดส่วนต่าง (0 = ไม่ลง)
- * รับได้ไม่เกินคงเหลือ (ไม่มีกรณีรับเกิน) ; คงเหลือ ≤ 0 = ไม่มีหนี้ให้รับ
+ * แถวที่จะลง (สตางค์, ติดลบ = ลดหนี้): settle = ยอดที่รับ, diff = ส่วนต่างเมื่อติ๊กปิดส่วนต่าง (ลบ = ได้รับต่ำกว่า, บวก = ได้รับสูงกว่า, 0 = ไม่ลง)
+ * รับเกินคงเหลือได้เฉพาะเมื่อติ๊กปิดส่วนต่าง ; คงเหลือ ≤ 0 = ไม่มีหนี้ให้รับ
  */
 export function planReceipt(balance: number, amount: number, close: boolean): { settle: number; diff: number } | { error: string } {
   if (balance <= 0) return { error: "หนี้นี้ไม่มีคงเหลือแล้ว" };
   if (amount <= 0) return { error: "จำนวนเงินต้องมากกว่า 0" };
-  if (amount > balance) return { error: `รับได้ไม่เกินคงเหลือ ${(balance / 100).toFixed(2)} บาท` };
-  return { settle: -amount, diff: close && balance > amount ? amount - balance : 0 };
+  if (amount > balance && !close) return { error: `รับได้ไม่เกินคงเหลือ ${(balance / 100).toFixed(2)} บาท` };
+  return { settle: -amount, diff: close ? amount - balance : 0 };
 }
 
-/** หนี้หนึ่งรายในใบเสร็จ: amount เป็นบาท */
-export type ReceiptItem = { patient_type: "OP" | "IP"; ref: string; amount: number; close: boolean };
+/**
+ * ปิดส่วนต่าง diff (ลบ = ได้รับต่ำกว่า, บวก = ได้รับสูงกว่า) ของหนี้นี้ได้ไหม: บัญชีของฝั่งนั้นกำหนดแล้ว
+ * หรือเป็นหนี้ปีงบก่อน (prior) ซึ่ง journalLines ลงบัญชีทุนทั้งสองทิศ ไม่ใช้บัญชีส่วนต่าง ; route กับฟอร์มใช้ตัวเดียวกัน
+ */
+export const canCloseDiff = (d: { has_under: boolean; has_over: boolean }, diff: number, prior: boolean) => prior || (diff > 0 ? d.has_over : d.has_under);
+
+/** หนี้หนึ่งรายในใบเสร็จ: amount เป็นบาท ; balance = คงเหลือที่ผู้ใช้เห็นตอนติ๊กปิดส่วนต่าง (null เมื่อไม่ปิด) ไม่ตรงกับในฐาน = ส่วนต่างไม่ใช่ยอดที่ยืนยัน */
+export type ReceiptItem = { patient_type: "OP" | "IP"; ref: string; amount: number; close: boolean; balance: number | null };
 
 /**
  * ตรวจ items ของ POST (ขอบเขตความเชื่อถือ): 1..MAX_RECEIPT_ITEMS ราย, หนี้ไม่ซ้ำ, ref เป็นตัวเลข (OP = เลขที่ลูกหนี้, IP = AN ไม่ใช่หนี้ย่อย :CR/:LENS)
@@ -36,10 +42,11 @@ export function parseReceiptItems(raw: unknown): ReceiptItem[] | { error: string
     if (!Number.isFinite(amount) || amount <= 0 || amount >= 1e10 || Math.abs(Math.round(amount * 100) - amount * 100) > 1e-6)
       return { error: `${at}จำนวนเงินต้องมากกว่า 0 และมีทศนิยมไม่เกิน 2 ตำแหน่ง` };
     if (typeof b.close !== "boolean") return { error: `${at}close ต้องเป็น true/false` };
+    if (b.close && (typeof b.balance !== "number" || !Number.isFinite(b.balance))) return { error: `${at}ปิดส่วนต่างต้องส่งคงเหลือที่แสดง โหลดหน้าใหม่แล้วลองอีกครั้ง` };
     const key = `${b.patient_type}|${ref}`;
     if (seen.has(key)) return { error: `${at}เลือกหนี้นี้ซ้ำ` };
     seen.add(key);
-    out.push({ patient_type: b.patient_type, ref, amount, close: b.close });
+    out.push({ patient_type: b.patient_type, ref, amount, close: b.close, balance: b.close ? b.balance : null });
   }
   return out;
 }

@@ -23,7 +23,7 @@ import {
 // ผู้ที่ login ทุกคนตัดได้ (รวม super user) บันทึกชื่อผู้ตัดใน ar_settle_batch ; ไม่มียกเลิกชุด ; ตัดผิดชุด/ใบเสร็จ/วันที่ให้แจ้งหัวหน้าการเงินและทีมพัฒนา ห้ามใช้คำขอปรับปรุง (เปลี่ยนแค่ลูกหนี้กับรายได้)
 
 const SORTABLE = ["period_month", "scheme", "patient_type", "doc_no", "transfer_date", "row_count", "net_total", "settled_rows", "settled_amount"] as const;
-// S1: settled_rows นับบรรทัดที่ตัดทั้งบรรทัดแล้ว (มีแถวแบบเดิม settle_key NULL หรือผลรวม settle เท่ายอดจ่าย) บรรทัดที่ตัดแล้วบางกองทุนไม่นับ ; UC OP: บรรทัดที่เหลือ 0 หลังกัน PP (payCents) ไม่นับทั้งสองช่อง ; settled_amount = ยอดรับชำระที่ตัดแล้ว (บวก) ; $1 = คำค้น (null หรือ LIKE pattern)
+// S1: settled_rows นับบรรทัดที่ตัดทั้งบรรทัดแล้ว (มีแถวแบบเดิม settle_key NULL หรือผลรวม settle เท่ายอดจ่าย) บรรทัดที่ตัดแล้วบางกองทุนไม่นับ ; UC OP: บรรทัดที่เหลือ 0 หลังกัน PP (payCents) ไม่นับทั้งสองช่อง ; บรรทัด D1 ไม่นับทั้งสองช่องเพราะเงินมาทาง DSS (isDss) แต่ settled_amount ยังรวมที่ตัดไปแล้ว ; settled_amount = ยอดรับชำระที่ตัดแล้ว (บวก) ; $1 = คำค้น (null หรือ LIKE pattern)
 // $2 = คำค้นตรงตัว: ไฟล์ที่มีบรรทัดของ REP/TRAN_ID/VN/AN นั้น ; ARRAY(...) รันครั้งเดียวผ่าน index ของ stm_row และไม่ทำให้ planner ประเมินแถวเกิน (IN (SELECT) ประเมินเกินจนเปิด JIT ช้าขึ้น ~0.7 วินาที)
 const WHERE = `WHERE ($1::text IS NULL OR f.doc_no ILIKE $1 OR f.scheme ILIKE $1
   OR f.id = ANY(ARRAY(SELECT x.stm_file_id FROM stm_row x WHERE x.rep_no = $2::text OR x.tran_id = $2::text OR x.seq_no = $2::text OR x.an = $2::text)))`;
@@ -39,7 +39,7 @@ CROSS JOIN LATERAL (
                    WHERE r2.stm_file_id = f.id AND l.kind = 'settle'), 0) AS settled_amount
   FROM stm_row r
   CROSS JOIN LATERAL (SELECT r.paid_total - CASE WHEN f.scheme = 'UCS' AND f.patient_type = 'OP' THEN COALESCE((r.fund_amounts->>'PP')::numeric, 0) ELSE 0 END AS pay) x
-  WHERE r.stm_file_id = f.id) s
+  WHERE r.stm_file_id = f.id AND r.section NOT IN ('d1_normal', 'd1_appeal')) s
 LEFT JOIN LATERAL (SELECT receipt_no, receipt_date FROM ar_settle_batch WHERE stm_file_id = f.id ORDER BY id DESC LIMIT 1) b ON true`;
 const FILTER_DEFS: ColumnFilterDefs = { scheme: { expr: "f.scheme" }, patient_type: { expr: "f.patient_type" } };
 const FILTERABLE = Object.keys(FILTER_DEFS);
