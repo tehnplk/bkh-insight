@@ -1,6 +1,6 @@
 // ตัดลูกหนี้ด้วย STM แบบ manual (/fund/ar-settle) แบบ pure (import แค่ type) ทดสอบด้วย node ได้ตรง (settle.test.mjs) ยอดคิดเป็นสตางค์
 // หลัก (ผู้ใช้เลือก 20 พ.ย. 2569): ตัดตามยอดที่ STM จ่าย คงเหลือเก็บไว้รอ STM งวดถัดไป ("รับบางส่วน")
-//   ปิดส่วนต่างให้คงเหลือ 0 เฉพาะรายที่ผู้ใช้ติ๊ก (ไม่มีค่าเริ่มต้น ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569 ; ผู้ป่วยในมีช่องติ๊กทุกรายที่ไม่มีคำเตือน bulkClose) ; ตัดเฉพาะบัญชีที่ settles_by_stm
+//   ปิดส่วนต่างให้คงเหลือ 0 เฉพาะรายที่ผู้ใช้ติ๊ก (ไม่มีค่าเริ่มต้น ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569 ; ติ๊กทีเดียวทุกรายที่ไม่มีคำเตือนได้ bulkClose) ; ตัดเฉพาะบัญชีที่ settles_by_stm
 // STM UC ผู้ป่วยใน (การเงิน 1 ธ.ค. 2569): ตัดทีละใบเสร็จของเงินโอน SMT (receiptParts) เฉพาะกองทุนของใบนั้น และแบ่งเงินตามกองทุน (cutPlan) ; เอกสารอื่นตัดทั้งบรรทัด
 // STM UC ผู้ป่วยนอก (การเงิน 1 ธ.ค. 2569): เงิน PP (top up) ลงรายได้ 4301020105.223 ไม่ตัดหนี้ใด จึงกันออกจากยอดที่ใช้ตัดของทุกบรรทัด (withPp, payCents)
 import type { GridPage } from "@/lib/grid-query";
@@ -136,8 +136,8 @@ export type SettleSummary = {
   groups: Record<SettleGroup, { n: number; paid: number; balance: number }>;
   /** รับชำระทุกรายที่จับคู่ได้ ; ปิดส่วนต่างเฉพาะรายที่ผู้ใช้ติ๊ก (ไม่มีค่าเริ่มต้น ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569) จึงไม่อยู่ในนี้ */
   plan: { settle_n: number; settle_amount: number };
-  /** เอกสารผู้ป่วยใน: รายรับเกินที่ช่อง "ติ๊กทุกรายที่ไม่มีคำเตือน" จะติ๊ก ทั้งเอกสาร/ใบเสร็จ (bulkClose) ; ผู้ป่วยนอก = null */
-  bulk: BulkClose | null;
+  /** รายที่ตัวเลือกติ๊กทุกรายจะติ๊ก ทั้งเอกสาร/ใบเสร็จ และจำนวนรายที่ไม่ติ๊กให้ (bulkClose) */
+  bulk: BulkSummary;
   /** รายที่มีส่วนต่างแต่ปิดไม่ได้ (LOCKED_NOTE) และคงเหลือรวมหลังตัด */
   locked: { n: number; amount: number };
   /** ลายนิ้วมือของแผนทั้งเอกสาร/ใบเสร็จ (fingerprint.ts) ส่งกลับตอนยืนยัน */
@@ -284,6 +284,8 @@ export type PreviewRow = {
   pp?: number;
   /** คงเหลือหลังตัดรอบนี้ (ก/ข/ตัดแล้ว) */
   remaining: number | null;
+  /** เอกสารนี้มีเงินที่ สปสช. เรียกคืนของรายนี้ (isRecall) ทั้งที่ยังไม่ตัดและตัดแล้ว แม้ปนกับเงินรับ */
+  recalled?: true;
   /** ติ๊กปิดส่วนต่างได้ */
   closable: boolean;
   /** false เสมอ: ไม่มีรายใดปิดส่วนต่างโดยไม่ได้ติ๊ก (ผู้ใช้เลือกข้อ ก. 2 ธ.ค. 2569) ; คงไว้ให้ลายนิ้วมือของแท็บเก่าที่เคยติ๊กให้ไม่ตรง */
@@ -436,6 +438,9 @@ function hitsAdjusted(item: Item, allocs: Alloc[]) {
 const pendingOf = (item: Item) => item.lines.filter((l) => !l.done && payCents(l) !== 0);
 const sumBalance = (ds: Debt[]) => ds.reduce((s, d) => s + d.balance, 0);
 
+/** บรรทัดนี้มีเงินเรียกคืน: ยอดที่ใช้ตัดหนี้ติดลบ หรือกองทุนใดติดลบแม้ยอดรวมเป็นบวก ; ไม่ดู done จึงเห็นหลังตัดด้วย ; PP ที่กันไว้ไม่เกี่ยวกับหนี้ */
+const isRecall = (l: StmLine) => payCents(l) < 0 || payKeys(l).some((k) => keyCents(l, k) < 0 && !(k === "PP" && l.pp !== undefined));
+
 /** lead = หนี้ที่ใช้แสดงบัญชี (UC ผู้ป่วยใน) ; ไม่มี = หนี้แรกที่ตัดได้ */
 function baseRow(item: Item, paid: number, lead?: Debt) {
   const first = item.lines[0];
@@ -443,6 +448,7 @@ function baseRow(item: Item, paid: number, lead?: Debt) {
     key: item.key, patient_type: item.pt, ref: item.ref, hn: first.hn, rep_no: first.rep_no, tran_id: first.tran_id, lines: item.lines.length,
     account_code: (lead ?? item.debts[0] ?? item.all[0])?.account_code ?? null, paid: paid / 100, closable: false, close_default: false as const, close_amount: 0,
     ...(first.pp === undefined ? {} : { pp: sumOf(item.lines, ppCents) / 100 }),
+    ...(item.lines.some(isRecall) && { recalled: true as const }),
   };
 }
 
@@ -909,19 +915,42 @@ export function summarize(rows: PreviewRow[]): Pick<SettleSummary, "groups" | "p
   return { locked, groups: g, plan: { ...p, settle_amount: p.settle_amount / 100 } };
 }
 
-/** แถวที่ช่องติ๊กทุกรายของเอกสารผู้ป่วยในติ๊ก: รับเกิน (คงเหลือติดลบ ไม่ล้างหนี้ที่ยังค้าง) ปิดได้และไม่มีคำเตือน ; รับต่ำกว่าและแถวที่มีคำเตือนต้องติ๊กเองทีละราย */
-export const inBulk = (r: PreviewRow) => r.patient_type === "IP" && r.closable && !r.close_warn && (r.remaining ?? 0) < 0;
+/** ตัวเลือกติ๊กทุกราย: over = ได้รับสูงกว่า, all = ทั้งสูงกว่าและต่ำกว่า (ผู้ใช้สั่ง 22 ธ.ค. 2569: ส่วนใหญ่ไม่มีเงินมาเพิ่ม เอาออกเองเฉพาะรายที่ต้องรอ) */
+export type BulkMode = "over" | "all";
+/** แถวที่ตัวเลือกนั้นติ๊ก: ปิดได้และไม่มีคำเตือน รวมแถวที่ตัดแล้วแต่ยังค้าง ; ไม่รวมรายที่ถูกเรียกคืน ต้องตรวจก่อนว่าจะอุทธรณ์ไหม (ผู้ใช้เลือก 23 ธ.ค. 2569) ; VN ที่มีแต่เงิน PP ต้องตรวจเงินส่วนอื่นก่อน จึงติ๊กเองทีละราย */
+export function inBulk(r: PreviewRow, mode: BulkMode): boolean {
+  const left = r.remaining ?? 0;
+  return r.closable && !r.close_warn && !r.recalled && r.group !== "pp" && (mode === "all" ? left !== 0 : left < 0);
+}
+/** เหตุที่แถวซึ่งมีส่วนต่างหรือพักไว้ไม่อยู่ในตัวเลือกติ๊กทุกราย */
+export const BULK_SKIP = { recall: "ถูกเรียกคืน", warn: "ต้องตรวจก่อนติ๊ก", locked: "ปิดไม่ได้", waiting: "รอตัดใบเสร็จอื่น", lens: "หนี้เลนส์รออุทธรณ์", held: "พักไว้", pp: "มีแต่เงิน PP" } as const;
+export type BulkSkip = keyof typeof BULK_SKIP;
+function skipOf(r: PreviewRow): BulkSkip | null {
+  if (r.group === "held") return "held";
+  if (r.closable) return r.group === "pp" ? "pp" : r.recalled ? "recall" : r.close_warn ? "warn" : null;
+  if (r.close_warn || r.close_block) return "locked";
+  if (!r.refs?.some((x) => x.remaining !== 0)) return null;
+  return r.waiting?.length ? "waiting" : "lens"; // ไม่รอใบอื่นและไม่มีเหตุอื่น = เหลือเฉพาะหนี้เลนส์ (closes)
+}
 export type BulkClose = { keys: string[]; parts: CloseParts };
+export type BulkSummary = Record<BulkMode, BulkClose> & { skip: Record<BulkSkip, number> };
 const NO_PARTS: CloseParts = { over: { n: 0, amount: 0 }, under: { n: 0, amount: 0 } };
-/** ช่องติ๊กทุกรายจากทุกแถวของเอกสาร/ใบเสร็จ (ไม่ใช่หน้าที่แสดง) ; ผู้ป่วยนอก = null (ติ๊กทีละรายเท่านั้น) */
-export function bulkClose(rows: PreviewRow[], pt: PatientType): BulkClose | null {
-  if (pt !== "IP") return null;
-  const picked = rows.filter(inBulk);
-  return { keys: picked.map((r) => r.key), parts: closeTotals(NO_PARTS, picked.map((row) => ({ on: true, row }))) };
+/** ตัวเลือกติ๊กทุกรายจากทุกแถวของเอกสาร/ใบเสร็จ (ไม่ใช่หน้าที่แสดง) */
+export function bulkClose(rows: PreviewRow[]): BulkSummary {
+  const pick = (mode: BulkMode): BulkClose => {
+    const picked = rows.filter((r) => inBulk(r, mode));
+    return { keys: picked.map((r) => r.key), parts: closeTotals(NO_PARTS, picked.map((row) => ({ on: true, row }))) };
+  };
+  const skip: BulkSummary["skip"] = { recall: 0, warn: 0, locked: 0, waiting: 0, lens: 0, held: 0, pp: 0 };
+  for (const r of rows) {
+    const why = skipOf(r);
+    if (why) skip[why]++;
+  }
+  return { over: pick("over"), all: pick("all"), skip };
 }
 /**
- * รายที่จะปิดส่วนต่าง (keys = close ของ POST) และแถว diff ที่จะลง : bulk = ช่องติ๊กทุกรายเมื่อเปิดอยู่ (null = ปิด),
- * picks = ที่ผู้ใช้ติ๊กหรือเอาออกเองทีละราย ชนะช่องติ๊กทุกราย และยังอยู่เมื่อเอาช่องติ๊กทุกรายออก
+ * รายที่จะปิดส่วนต่าง (keys = close ของ POST) และแถว diff ที่จะลง : bulk = ตัวเลือกติ๊กทุกรายที่เลือกอยู่ (null = ติ๊กเองทีละราย),
+ * picks = ที่ผู้ใช้ติ๊กหรือเอาออกเองทีละราย ชนะตัวเลือกติ๊กทุกราย และยังอยู่เมื่อเปลี่ยนตัวเลือก
  */
 export function closeSelection(bulk: BulkClose | null, picks: Iterable<{ on: boolean; row: Pick<PreviewRow, "key" | "close_parts"> }>): BulkClose {
   const inSet = new Set(bulk?.keys);
@@ -1041,7 +1070,8 @@ export function debtPlans(lines: StmLine[], debts: DebtRow[], entryDate: string,
 }
 
 export const MAX_RECEIPT_NO = 50;
-const MAX_KEYS = 10_000;
+/** key ใน close/warned ต่อคำขอ: ติ๊กทุกรายส่งทุก key ของเอกสารเป็นรายการเดียว (100,000 key ราว 2 MB ต่ำกว่า proxyClientMaxBodySize) */
+const MAX_KEYS = 100_000;
 const KEY_RE = /^(OP:\d{12}|IP:\d{1,12})$/;
 /** เลขที่ REP 9 หลัก (บางชนิดยาวกว่า) ตามคอลัมน์ rep_no varchar(12) */
 export const REP_NO_RE = /^\d{6,12}$/;
