@@ -212,3 +212,17 @@ test("loadTrialBalance รวมโอนบัตรต่างด้าวห
   assert.equal(tb.totals.dr, tb.totals.cr);
   assert.equal(tb.missing, 0);
 });
+
+test("หน่วยงานชำระหนี้ (ตั้ง ยกเลิกที่ลงผิด กลับยกเลิก รับชำระจากใบเสร็จ): ลูกหนี้ .106 เหลือ 0 รายได้อยู่ครบ เงินเข้าเท่าใบเสร็จ และสมดุล", () => {
+  const a = { account_code: "1102050102.106", account_name: "ชำระเงิน OP", revenue_code: "4301020104.106", diff_under_code: null, diff_over_code: null };
+  const tb = trialBalance([
+    g("ytd", "set", "3079", { ...a, source: "rcpt_debt" }),
+    g("month", "cancel", "-3079", { ...a, source: "rcpt_debt" }),
+    g("month", "reverse", "3079", { ...a, source: "rcpt_debt" }),
+    g("month", "settle", "-3079", { ...a, source: "arrears" }),
+  ]);
+  const t = tb.totals;
+  assert.deepEqual([t.opening_dr, t.dr, t.closing_dr], [t.opening_cr, t.cr, t.closing_cr]);
+  const net = (type, code) => { const r = row(tb, type, code); return (r.closing_dr ?? 0) - (r.closing_cr ?? 0); };
+  assert.deepEqual([net("ar", a.account_code), net("revenue", a.revenue_code), net("cash", null)], [0, -3079, 3079]);
+});

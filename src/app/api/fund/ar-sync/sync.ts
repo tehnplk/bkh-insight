@@ -8,9 +8,9 @@ import { REP_SQL, byChunks, loadFundRules } from "@/app/api/admin/ar-funds/sql";
 import { heldItems } from "../ar-cases/cases";
 import { registerCases } from "../ar-cases/sql";
 import {
-  ADJUST_ADVICE, ADMIT_NOTE, CR_SPLIT, arrearsOwed, arrearsRef, planArrears, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
+  ADJUST_ADVICE, ADMIT_NOTE, AGENCY_RIGHT, planAgencyPaid, CR_SPLIT, arrearsOwed, arrearsRef, planArrears, IPD_LOCK_FROM, IP_CR_SPLIT, LEDGER_START, SETTLED_SYNC, addDays, checkCase, chunkRange, dailyWindows, familyKey, heldLog, ipdCoverage, isSubRef, ledgerSlips, monthRange, opdCoverage, otherVn, planCancels, planIpd, planOpd, planRecompute, resolve, settledFamilies, subRefs, toCents,
   type AccountRule, type AccountRules, type CaseCheck, type CaseRow, type Entry, type HeldLog, type HeldMap, type HisCancel, type HisDebt, type HisIpd, type HoldReason, type RecomputeState, type Recomputed, type RefState,
-  type Right, type Source, type SyncCase, type ArrearsCase, type ArrearsEntry, type ArrearsRow, type HisAbort, type HisArrears, type HisReceipt, type PatientType,
+  type AgencyRow, type HisAgencyPay, type Right, type Source, type SyncCase, type ArrearsCase, type ArrearsEntry, type ArrearsRow, type HisAbort, type HisArrears, type HisReceipt, type PatientType,
 } from "./ledger";
 
 // SQL ฝั่ง his ผ่าน prove-query แล้ว (A/B/C) ห้ามเปลี่ยน logic ถ้าไม่ได้ prove ใหม่
@@ -39,6 +39,15 @@ JOIN rcpt_debt r ON r.debt_id = c.debt_id
 WHERE ${where}
   AND LENGTH(r.vn) = 12
 ORDER BY c.cancel_datetime, c.debt_id`;
+// B2 ใบลูกหนี้เรียกเก็บหน่วยงานที่ยกเลิกเพราะหน่วยงานจ่าย: ใบเสร็จ OK ของ vn/สิทธิเดียวกันที่ออกหลังยกเลิกในวันเดียวกัน (พบ 22–231 วินาที)
+//   NOT EXISTS = ยกเลิกเพื่อออกใบลูกหนี้แทนก่อนใบเสร็จ (แก้ใบ) ไม่ใช่การจ่าย ; params = [debt_id หรือ vn…, pttype ของ AGENCY_RIGHT…]
+const AGENCY_PAY_SQL = (col: "d.debt_id" | "d.vn", pttypes: number) => (n: number) => `SELECT d.debt_id, d.vn, d.pttype, c.cancel_datetime, c.amount AS cancel_amount, r.rcpno, r.bill_date, r.total_amount
+FROM rcpt_debt d
+JOIN rcpt_debt_cancel c ON c.debt_id = d.debt_id
+JOIN rcpt_print r ON r.vn = d.vn AND r.pttype = d.pttype AND r.status = 'OK' AND r.bill_date_time >= c.cancel_datetime AND r.bill_date = DATE(c.cancel_datetime)
+WHERE ${inList(col, n)} AND ${inList("d.pttype", pttypes)} AND d.status = 'ABORT' AND LENGTH(d.vn) = 12
+  AND NOT EXISTS (SELECT 1 FROM rcpt_debt n WHERE n.vn = d.vn AND n.debt_id > d.debt_id AND n.debt_date_time >= c.cancel_datetime AND n.debt_date_time <= r.bill_date_time)
+ORDER BY d.debt_id, r.bill_date_time`;
 // C IPD ที่เข้าเงื่อนไขตั้งหนี้ (ต้องตรงกับ ipdDue ; dchdate ว่าง = ต้องล็อก): ช่วงยาวกว่า 120 วันจะ full scan ipt (เราดึงชุดละ ≤31 วัน)
 //   สิทธิ = an_stat.pttype (สิทธิที่คิดเงิน) ; hospmain จาก ipt_pttype ของสิทธินั้น (ไม่มีใช้แถวแรกของ AN)
 const IPD_SQL = (where: string) => `SELECT i.an, i.dchdate,
@@ -68,17 +77,18 @@ SELECT ${COLS}, $2 FROM jsonb_to_recordset($1::jsonb) AS x(source text, kind tex
 ON CONFLICT (source, ref, kind) WHERE kind IN ('set', 'cancel') DO NOTHING
 RETURNING source, kind`;
 // ยอดของหนี้ (x = ทุกแถวของ (patient_type, ref) เดียวกับแถว set s): balance = ค่ารักษาเต็มของ source HOSxP (ไม่นับ diff),
-//   diff = ส่วนต่างตามเพดาน/สัดส่วน (diff ของ source HOSxP), settled = ตัดหนี้แล้วด้วย source อื่น (stm/fwf/capitation/manual), touched = มีแถวของ source อื่น (รวม manual adjust)
-//   total = คงเหลือทุก source รวม diff
+//   diff = ส่วนต่างตามเพดาน/สัดส่วน (diff ของ source HOSxP), settled = ตัดหนี้แล้วด้วย source อื่น (stm/fwf/capitation/manual/arrears), touched = มีแถวของ source อื่น (รวม manual adjust)
+//   total = คงเหลือทุก source รวม diff, agency_paid = รับชำระจากใบเสร็จของหน่วยงาน (planAgencyPaid ; ref PA- ไม่มีใน source ที่ใช้ SQL นี้)
 const REF_AGG = `SUM(x.amount) FILTER (WHERE x.source = s.source AND x.kind <> 'diff') AS balance,
   COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source AND x.kind = 'diff'), 0) AS diff,
   bool_or(x.kind = 'cancel') AS cancelled,
   COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled,
   bool_or(x.source <> s.source) AS touched,
-  SUM(x.amount) AS total`;
+  SUM(x.amount) AS total,
+  bool_or(x.source = 'arrears') AS agency_paid`;
 const SET_COLS = "s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart, s.hospmain_type, s.account_code";
 // แถว set ของ ref + ยอดของหนี้ ; $3/$4 = ช่วง ref_date (IPD หา AN ที่หายไปจากผล) OPD ส่ง null
-const STATES_SQL = `SELECT ${SET_COLS}, b.balance, b.diff, b.cancelled, b.settled, b.touched, b.total
+const STATES_SQL = `SELECT ${SET_COLS}, b.balance, b.diff, b.cancelled, b.settled, b.touched, b.total, b.agency_paid
 FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT ${REF_AGG} FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref) b
 WHERE s.source = $1 AND s.kind = 'set' AND (s.ref = ANY($2::text[]) OR s.ref_date BETWEEN $3::date AND $4::date)`;
@@ -171,6 +181,21 @@ function dropChanged(states: Map<string, RefState>, before: Map<string, RefState
   }
   return n;
 }
+
+// รับชำระของหน่วยงานที่ลงแล้ว ($1 เลขที่ลูกหนี้, $2 rcpno รวมที่ลงกับค้างชำระ PA-) และแถวยกเลิกของหนี้ ; entry_date = วันเดิมก่อนเลื่อนจากงวดปิด
+const AGENCY_ROWS_SQL = `SELECT kind, ref, amount, rcpno, COALESCE(orig_entry_date, entry_date) AS entry_date FROM ar_ledger
+WHERE (source = 'arrears' AND kind = 'settle' AND (ref = ANY($1::text[]) OR rcpno = ANY($2::text[])))
+   OR (source = 'rcpt_debt' AND kind = 'cancel' AND ref = ANY($1::text[]))`;
+// VN ($1) ที่ยังมีหนี้เรียกเก็บหน่วยงาน (สิทธิ $2) ที่ไม่ได้ยกเลิกหรือกลับรายการ (ยอดของ rcpt_debt ไม่เป็น 0 ; จ่ายแล้วก็ยังไม่เป็น 0 เพราะรับชำระอยู่ source arrears)
+const AGENCY_VN_SQL = `SELECT vn FROM ar_ledger WHERE source = 'rcpt_debt' AND vn = ANY($1::varchar[]) AND pttype = ANY($2::text[]) GROUP BY vn HAVING SUM(amount) <> 0`;
+const agencyPttypes = (rules: AccountRules) => [...rules.pttypes].flatMap(([pttype, right]) => (right === AGENCY_RIGHT ? [pttype] : []));
+/** ใบเสร็จของหน่วยงานคู่กับใบลูกหนี้ที่ยกเลิก (อ่าน his ก่อนถือ lock) */
+const agencyPays = async (col: "d.debt_id" | "d.vn", ids: string[], rules: AccountRules): Promise<HisAgencyPay[]> => {
+  const pttypes = agencyPttypes(rules);
+  return pttypes.length ? byChunks<HisAgencyPay>(ids, AGENCY_PAY_SQL(col, pttypes.length), pttypes) : [];
+};
+const agencyVns = async (tx: InsightTx, vns: string[], rules: AccountRules) =>
+  new Set(vns.length ? (await tx<{ vn: string }>(AGENCY_VN_SQL, [vns, agencyPttypes(rules)])).map((r) => r.vn) : []);
 
 /** คืนจำนวนแถวที่ลงจริง (ไม่นับที่ชน ON CONFLICT) */
 async function insert(tx: InsightTx, entries: Entry[], syncId: string | null, counts: SyncCounts) {
@@ -296,6 +321,9 @@ async function slipsOf(vns: string[]): Promise<HisDebt[]> {
   return out;
 }
 
+/** หน่วยงานจ่ายครบแล้ว HOSxP จึงยกเลิกใบ ไม่ใช่ใบที่หายไป */
+const paidUp = (s?: RefState) => !!s?.agency_paid && !s.total;
+
 type VnRef = { ref: string; vn: string };
 /** known = ผล VN_REFS_SQL ของ VN ใน whole ที่อ่านก่อนอ่านใบจาก HOSxP */
 type OpdPlan = { debts: HisDebt[]; whole: string[]; known: VnRef[]; cr: Map<string, number>; cancels: HisCancel[] };
@@ -324,7 +352,7 @@ async function postOpd(tx: InsightTx, p: OpdPlan, rules: AccountRules, today: st
   return {
     n: await insert(tx, entries, syncId, counts),
     set: entries.flatMap((e) => (e.kind === "set" && !isSubRef(e.ref) ? [e.ref] : [])),
-    missing: gone.filter((d) => toCents(d.amount) !== 0 && !moved.has(String(d.debt_id))).length,
+    missing: gone.filter((d) => toCents(d.amount) !== 0 && !moved.has(String(d.debt_id)) && !paidUp(states.get(String(d.debt_id)))).length,
     changed: changed.size,
     moved: moved.size,
   };
@@ -377,16 +405,33 @@ async function readCancels({ counts }: Job, w: { from: string; to: string }) {
   return out;
 }
 
-async function syncCancels({ db, syncId, counts, held }: Job, chunks: HisCancel[][]) {
+/**
+ * ลงใบลูกหนี้ที่ยกเลิกใต้ lock: ใบที่หน่วยงานจ่ายแล้ว (pays) ลงเป็นรับชำระ ที่เหลือยกเลิกหนี้
+ * found = รายที่พักเพราะใบเสร็จไม่ตรง ; closed = หนี้ที่ลงในรอบนี้ (ไม่ใช่รายที่พักแล้ว)
+ */
+async function postCancels(tx: InsightTx, cancels: HisCancel[], pays: HisAgencyPay[], states: Map<string, RefState>, syncId: string, counts: SyncCounts, found: HeldMap) {
+  const rows = pays.length ? await tx<AgencyRow>(AGENCY_ROWS_SQL, [pays.map((p) => String(p.debt_id)), pays.map((p) => p.rcpno)]) : [];
+  const paid = planAgencyPaid(cancels, pays, states, rows, found);
+  const plan = planCancels(cancels.filter((c) => !paid.handled.has(String(c.debt_id))), states);
+  const n = await insert(tx, [...plan.entries, ...paid.reopen], syncId, counts);
+  const receipts = await insertArrears(tx, paid.entries, syncId, {});
+  if (receipts) bump(counts, "opd_agency_paid", receipts);
+  return { n: n + receipts, skipped: plan.skipped, touched: plan.touched, closed: [...plan.entries, ...paid.entries].map(familyKey) };
+}
+
+async function syncCancels({ db, syncId, counts, held }: Job, chunks: HisCancel[][], rules: AccountRules) {
   for (const cancels of chunks) {
-    const { entries, touched } = await db.locked(async (tx) => {
-      const plan = planCancels(cancels, await loadStates(tx, "rcpt_debt", cancels.map((x) => String(x.debt_id))));
-      bump(counts, "cancel_skipped", plan.skipped);
-      await insert(tx, plan.entries, syncId, counts);
-      return plan;
+    const ids = [...new Set(cancels.map((x) => String(x.debt_id)))];
+    const pays = await agencyPays("d.debt_id", ids, rules);
+    const found: HeldMap = new Map();
+    const { touched, closed } = await db.locked(async (tx) => {
+      const posted = await postCancels(tx, cancels, pays, await loadStates(tx, "rcpt_debt", ids), syncId, counts, found);
+      bump(counts, "cancel_skipped", posted.skipped);
+      return posted;
     });
     if (touched) bump(counts, "opd_cancel_touched", touched); // นับหลัง COMMIT เหมือนรายที่พัก
-    for (const e of entries) held.delete(familyKey(e)); // ยกเลิกในรอบเดียวกันแล้ว ไม่ใช่รายที่พัก (ยังนับใน opd_cancel_touched)
+    for (const k of closed) held.delete(k); // ยกเลิกในรอบเดียวกันแล้ว ไม่ใช่รายที่พัก (ยังนับใน opd_cancel_touched)
+    addHeld(held, found);
   }
 }
 
@@ -460,10 +505,10 @@ export async function runSync(
         const cancels = await readCancels(job, windows.cancel);
         // ตั้งก่อนยกเลิก ให้หนี้ที่ตั้งและยกเลิกในรอบเดียวกันลดได้ทันที ; คนละ transaction ล้มระหว่างสองขั้นดู failedRunRule
         await syncOpd(job, windows.opd, rules, cancels.flat(), windows.rep ? await lateRepVns(db.query, windows.rep) : []);
-        await syncCancels(job, cancels);
+        await syncCancels(job, cancels, rules);
       });
       await step("ผู้ป่วยใน", () => syncIpd(job, windows.ipd, rules));
-      await step("ค้างชำระ", () => syncArrears(job, windows));
+      await step("ค้างชำระ", () => syncArrears(job, windows, rules));
     } catch (e) {
       console.error("ar-sync", id, (e as Error).message);
       errors.push((e as Error).message);
@@ -514,10 +559,11 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
   const prior = opd ? new Map<string, RefState>() : await loadStates(db.query, source, [id]); // ต้องอ่านก่อน his (dropChanged)
   const known = opd ? await db.query<VnRef>(VN_REFS_SQL, [[id]]) : []; // ต้องอ่านก่อน his (postOpd)
   // อ่าน his ก่อนถือ lock เหมือนรายวัน
-  const [debts, cancels, ipd] = await Promise.all([
+  const [debts, cancels, ipd, pays] = await Promise.all([
     opd ? hisQuery<HisDebt>(OPD_DEBT_SQL(BY_CASE.opd), [id, LEDGER_START]) : [],
     opd ? hisQuery<HisCancel>(OPD_CANCEL_SQL(BY_CASE.cancel), [id]) : [],
     opd ? [] : hisQuery<HisIpd>(IPD_SQL(BY_CASE.ipd), [id, LEDGER_START]),
+    opd ? agencyPays("d.vn", [id], rules) : [],
   ]);
   const [cr, ipCr] = await Promise.all([loadCr(debts.map((d) => d.vn)), loadIpCr(debtAns(ipd))]);
   // ค้างชำระ: ทุกใบเสร็จ OK ของ vn/an (C2) จึงรู้ใบที่ยกเลิก ; HOSxP ไม่คืนแถว = ยอด 0 (ปรับหนี้ที่มีเป็น 0)
@@ -547,17 +593,19 @@ async function caseSync(db: Ledger, c: SyncCase, requestedBy: string | null): Pr
       // โหลด states ใหม่ ให้หนี้ที่เพิ่งตั้งในรอบนี้ยกเลิกได้ทันที (ลำดับเดียวกับรายวัน)
       // ใบยกเลิกของหนี้ที่อยู่ VN อื่นในสมุดให้รายวัน/backfill ลง เพราะ CASE_SQL ข้างบนตรวจว่าตัดแล้วเฉพาะหนี้ของ VN นี้
       const states = await loadStates(tx, source, cancels.map((x) => String(x.debt_id)));
-      const { entries: cancelEntries, touched } = planCancels(cancels.filter((x) => !otherVn(states.get(String(x.debt_id)), id)), states);
+      const found: HeldMap = new Map();
+      const { n, touched, closed } = await postCancels(tx, cancels.filter((x) => !otherVn(states.get(String(x.debt_id)), id)), pays, states, syncId, counts, found);
       if (touched) counts.opd_cancel_touched = touched;
-      entries += await insert(tx, cancelEntries, syncId, counts);
-      for (const e of cancelEntries) held.delete(familyKey(e));
+      entries += n;
+      for (const k of closed) held.delete(k);
+      addHeld(held, found);
     } else {
       // states จาก [an] ตรงๆ: AN ที่ไม่เข้าเงื่อนไขตั้งหนี้แล้ว (his ไม่คืนแถว) จึงกลับรายการได้
       const states = await loadStates(tx, source, [id]);
       changed = dropChanged(states, prior, ipd) > 0;
       entries += await insert(tx, planIpd(ipd, states, rules, { from: LEDGER_START, to: today }, today, ipCr, held, counts), syncId, counts);
     }
-    const paEntries = paAny ? await insertArrears(tx, planArrears({ his: paHisRows, rows: paLedger, receipts: paReceipts, whole: new Set([arrearsRef(id)]) }, today, held), syncId, counts) : 0;
+    const paEntries = paAny ? await insertArrears(tx, planArrears({ his: paHisRows, rows: paLedger, receipts: paReceipts, whole: new Set([arrearsRef(id)]), agency: opd ? await agencyVns(tx, [id], rules) : undefined }, today, held), syncId, counts) : 0;
     entries += paEntries;
     const paAfter = paAny ? await paRows(tx, [arrearsRef(id)], []) : [];
     const baht = (rows: ArrearsRow[]) => rows.reduce((n, r) => n + toCents(r.amount), 0) / 100;
@@ -845,7 +893,7 @@ type PaBatch = { his: HisArrears[]; receipts?: HisReceipt[]; aborts?: HisAbort[]
  * อ่าน HOSxP ของชุดแล้วลงใต้ lock: หนี้ในสมุดของช่วงที่ his ไม่คืน อ่านซ้ำตาม vn/an (A2/B2) ; ref ที่จะตั้งใหม่อ่านทุกใบเสร็จ (C2) ให้ใบที่ออกก่อนตั้งหนี้ลงด้วย
  * คืนจำนวนต่อชนิด (นับหลัง COMMIT) และรายที่พัก ; ลำดับ: อ่านสมุด → อ่าน his → lock อ่านสมุดใหม่แล้ววางแผน (งานในคิว ar_sync เท่านั้นที่เขียน source นี้)
  */
-async function postArrears(db: Ledger, b: PaBatch, today: string, syncId: string | null) {
+async function postArrears(db: Ledger, b: PaBatch, rules: AccountRules, today: string, syncId: string | null) {
   const refsOf = (xs: { id?: string; ref?: string }[]) => xs.map((x) => arrearsRef(x.id ?? x.ref!));
   const before = await paRows(db.query, refsOf(b.his), [], b.window);
   const found = new Set(refsOf(b.his));
@@ -858,28 +906,29 @@ async function postArrears(db: Ledger, b: PaBatch, today: string, syncId: string
   const counts: SyncCounts = {};
   await db.locked(async (tx) => {
     const rows = await paRows(tx, [...refsOf(his), ...refsOf(receipts), ...(b.whole ?? [])], (b.aborts ?? []).map((a) => a.rcpno), b.window);
-    await insertArrears(tx, planArrears({ ...b, his, rows, receipts }, today, held), syncId, counts);
+    const agency = await agencyVns(tx, [...his.map((r) => r.id), ...receipts.map((r) => r.ref)], rules);
+    await insertArrears(tx, planArrears({ ...b, his, rows, receipts, agency }, today, held), syncId, counts);
   });
   return { counts, held };
 }
 
 /** ค้างชำระของรอบรายวัน/ย้อนหลัง: OP ตามช่วง opd, IP ตามช่วง ipd (ชุดละ ≤31 วัน), แล้วใบเสร็จ (C) และใบยกเลิก (D) ตามช่วง opd */
-async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: { from: string; to: string }; ipd: { from: string; to: string } }) {
+async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: { from: string; to: string }; ipd: { from: string; to: string } }, rules: AccountRules) {
   const add = (r: { counts: SyncCounts; held: HeldMap }) => {
     for (const [k, n] of Object.entries(r.counts)) bump(counts, k, n);
     addHeld(held, r.held);
   };
   for (const c of chunkRange(w.opd.from, w.opd.to)) {
     const his = (await hisQuery<PaOp>(PA_OP_RANGE, [c.from, c.to])).map(paOp);
-    add(await postArrears(db, { his, window: { patient_type: "OP", ...c } }, today, syncId));
+    add(await postArrears(db, { his, window: { patient_type: "OP", ...c } }, rules, today, syncId));
   }
   for (const c of chunkRange(w.ipd.from, w.ipd.to)) {
     const his = (await hisQuery<PaIp>(PA_IP_RANGE, [c.from, c.to])).map(paIp);
-    add(await postArrears(db, { his, window: { patient_type: "IP", ...c } }, today, syncId));
+    add(await postArrears(db, { his, window: { patient_type: "IP", ...c } }, rules, today, syncId));
   }
   for (const c of chunkRange(w.opd.from, w.opd.to)) {
     const receipts = await hisQuery<HisReceipt>(PA_RCPT_RANGE, [c.from, c.to]);
     const aborts = await hisQuery<HisAbort>(PA_ABORT_SQL, [c.from, c.to]);
-    if (receipts.length || aborts.length) add(await postArrears(db, { his: [], receipts, aborts }, today, syncId));
+    if (receipts.length || aborts.length) add(await postArrears(db, { his: [], receipts, aborts }, rules, today, syncId));
   }
 }

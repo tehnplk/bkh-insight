@@ -583,7 +583,7 @@ test("property: สุ่มเงินโอน การตัด SMT แล�
  * ฐานจำลองแบบ REPEATABLE READ: snapshot ของประวัติเริ่มที่คำสั่งแรกที่ไม่ใช่ SET/LOCK, LOCK TABLE รอคิว, เขียนแล้วเห็นเมื่อ COMMIT, throw = ROLLBACK
  * INSERT ตรวจ unique (kind, key) และ (smt_batch) กับข้อมูลที่ commit แล้วจริง
  */
-function fakeDb({ transfers = [], batches = [], ledger = [], manual = [], unlinked = [], history = [], books = [] } = {}) {
+function fakeDb({ transfers = [], batches = [], ledger = [], manual = [], unlinked = [], history = [], books = [], receipts = [] } = {}) {
   const tick = () => new Promise((r) => setImmediate(r));
   let queue = Promise.resolve();
   const db = {
@@ -630,6 +630,7 @@ function fakeDb({ transfers = [], batches = [], ledger = [], manual = [], unlink
         if (sql.includes("FROM ar_transfer")) return transfers;
         if (sql.includes("l.source = 'manual'")) return manual;
         if (sql.includes("FROM fwf_card_release")) return books;
+        if (sql.startsWith("SELECT rcpno, entry_date::text")) return receipts;
         if (sql.includes("JOIN stm_file f ON f.id = b.stm_file_id\nWHERE b.smt_batch IS NULL")) return unlinked;
         return sql.includes("JOIN ar_ledger") ? ledger : batches;
       };
@@ -1070,6 +1071,33 @@ test("สมุดทั่วไป (ข้อ 2, 5): เหมาจ่าย 
   assert.deepEqual(files, ["new/gl-general-2026-11-20.xlsx"]);
   assert.deepEqual(rows.map((r) => [r["วันที่บัญชี"], r["สมุด"], r["คำอธิบายหัวใบ"]]), [["2026-11-20", "5 ทั่วไป", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"], ["2026-11-30", "5 ทั่วไป", "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน"]]);
   assert.match(rows[1]["สถานะ"], /^ไม่ปล่อย: ยังไม่กำหนดบัญชี.*ยังไม่กำหนดสัดส่วน OP/);
+});
+
+test("กลับรายการค้างชำระ: ใบเดียววันสิ้นเดือน + receipts.xlsx ไม่มีชื่อ/HN ; เตือนห้ามนำเข้าซ้ำ ; โหลดซ้ำไม่บันทึกซ้ำ ; เดือนที่ยังไม่จบและก่อน ต.ค. 2569 = 400", async () => {
+  const { todayIso } = await import("../../../../lib/thai-date.ts");
+  const settle = (entry_date, amount, o = {}) => ({ ...PA, entry_date, patient_type: "OP", source: "arrears", kind: "settle", prior_ref: true, n: 1, amount, ...o });
+  const rc = (rcpno, entry_date, amount, o = {}) => ({ rcpno, entry_date, patient_type: "OP", vn: "690811092519", an: null, ref: "PA-690811092519", account_code: PA.account_code, amount, ...o });
+  const db = fakeDb({
+    books: [settle("2026-11-03", "-500"), settle("2026-11-20", "-1561"), settle("2026-11-21", "500")],
+    receipts: [rc("422:10", "2026-11-03", "500.00"), rc("423:80", "2026-11-20", "1561.00", { ref: "690002" }), rc("422:10", "2026-11-21", "-500.00")],
+  });
+  const res = await bookPost("2026-11", "arrears");
+  assert.deepEqual([counts(res), res.headers.get("Content-Disposition")], ["1,0,0", 'attachment; filename="gl-arrears-2026-11.zip"']);
+  const zip = await JSZip.loadAsync(await res.clone().arrayBuffer());
+  assert.deepEqual((await open(zip, "new/gl-arrears-2026-11-30.xlsx")).slice(1), [["1102050102.106", "ค้างชำระ OP", 0, 1561], ["4301020104.106", "รายได้", 1561, 0]]);
+  assert.deepEqual(await open(zip, "receipts.xlsx"), [
+    ["ใบเสร็จ (เล่ม/เลขที่)", "วันที่ลงบัญชี", "ประเภท", "OP/IP", "VN/AN", "บัญชีลูกหนี้", "รับชำระ (บาท)", "หมายเหตุ"],
+    ["422/10", "3 พ.ย. 2569", "ค้างชำระของผู้ป่วย", "OP", "690811092519", PA.account_code, 500, ""],
+    ["423/80", "20 พ.ย. 2569", "เรียกเก็บหน่วยงาน", "OP", "690811092519", PA.account_code, 1561, ""],
+    ["422/10", "21 พ.ย. 2569", "ค้างชำระของผู้ป่วย", "OP", "690811092519", PA.account_code, -500, "ยกเลิกใบเสร็จ"],
+  ]);
+  const { files, summary } = await unzip(res);
+  assert.deepEqual(files, ["new/gl-arrears-2026-11-30.xlsx", "receipts.xlsx"]);
+  assert.deepEqual([summary.length, summary[0]["สมุด"], summary[0]["ประเภทเงิน"], summary[0]["วันที่บัญชี"]], [1, "5 ทั่วไป", "4 เงินบำรุง", "2026-11-30"]);
+  assert.match(summary[0]["สถานะ"], /ห้ามนำเข้าไฟล์กลับรายการค้างชำระซ้ำ/);
+  assert.equal(counts(await bookPost("2026-11", "arrears")), "0,1,0");
+  assert.deepEqual(db.history.map((h) => [h.kind, h.key, h.smt_batch, h.dr]), [["arrears", "2026-11-30", null, 1561]]);
+  for (const m of [todayIso().slice(0, 7), "2026-09"]) assert.equal((await bookPost(m, "arrears")).status, 400, m);
 });
 
 test("การเงินตอบข้อ 12 (2 ธ.ค. 2569): ไฟล์ปิดส่วนต่างที่ไม่มีเงินเข้าลงสมุดทั่วไป (5) ใบรับเงินโอนลงสมุดเงินรับ (1)", async () => {

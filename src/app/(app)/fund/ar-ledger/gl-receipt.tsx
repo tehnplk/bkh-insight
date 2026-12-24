@@ -4,19 +4,21 @@ import { useState, useTransition } from "react";
 import { copyable } from "@/components/copy-button/copy-button";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
 import { formatBaht, formatCount } from "@/lib/number-format";
-import { formatThaiDate } from "@/lib/thai-date";
+import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { Money, Notice, Skeleton, btn, focusRing, num, useJson } from "../_components/ui";
 import { MAX_DECIDE_IDS } from "@/app/api/fund/ar-adjust/adjust";
-import { GL_START } from "@/app/api/fund/ar-gl/gl";
+import { GL_ARREARS_WARN, GL_START } from "@/app/api/fund/ar-gl/gl";
 import type { GlExportPage, GlExportRow } from "@/app/api/fund/ar-gl/receipt/history";
 import { MAX_NOTE } from "@/app/api/fund/ar-transfer/transfer";
 
 const URL_HISTORY = "/api/fund/ar-gl/receipt/history";
 const EARLY_ID = "gl-early";
+const OPEN_ID = "gl-open";
 /** สมุดที่ส่งออกได้ ทุกสมุด POST เพราะบันทึกประวัติกันนำเข้าซ้ำ ; find = สิ่งที่ให้ค้นใน GL ก่อนใช้ไฟล์ที่เคยส่งออก */
 const BOOKS = [
   { label: "สมุดขาย", url: "/api/fund/ar-gl", book: "sales", file: "gl-sales", busy: "กำลังสร้างไฟล์ GL…", find: "ใบสำคัญของวันนั้น" },
   { label: "สมุดทั่วไป", url: "/api/fund/ar-gl", book: "general", file: "gl-general", busy: "กำลังสร้างไฟล์ GL…", find: "ใบสำคัญของวันนั้น" },
+  { label: "กลับรายการค้างชำระ", url: "/api/fund/ar-gl", book: "arrears", file: "gl-arrears", busy: "กำลังสร้างไฟล์ GL…", find: "ใบสำคัญวันสิ้นเดือน" },
   { label: "สมุดเงินรับ", url: "/api/fund/ar-gl/receipt", book: undefined, file: "gl-receipt", busy: "กำลังเทียบ SMT และสร้างไฟล์…", find: "เลขที่ใบเสร็จ" },
 ] as const;
 type Book = (typeof BOOKS)[number];
@@ -29,6 +31,8 @@ const thaiDateTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น
 /** ปุ่มส่งออกสมุดขาย/สมุดทั่วไป/สมุดเงินรับและประวัติ วางในแถวปุ่ม (flex-wrap) ของสมุดรายวัน ; ข้อความผลลัพธ์ขึ้นบรรทัดใหม่ท้ายแถว */
 export function GlExports({ month, monthText }: { month: string; monthText: string }) {
   const early = month < GL_START.slice(0, 7);
+  // รวมใบเสร็จทั้งเดือนเป็นใบเดียว จึงส่งออกได้เมื่อจบเดือน (route ตรวจซ้ำ)
+  const running = month >= todayIso().slice(0, 7);
   const [busy, setBusy] = useState<Book>();
   const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string; again?: string }>();
@@ -60,13 +64,17 @@ export function GlExports({ month, monthText }: { month: string; monthText: stri
 
   return (
     <>
-      {BOOKS.map((b) => (
-        <button key={b.label} type="button" className={`${btn} ${early ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={() => exportFiles(b)} disabled={early || !!busy} aria-describedby={early ? EARLY_ID : undefined}>
-          {busy === b ? b.busy : `ส่งออก GL (${b.label})`}
-        </button>
-      ))}
+      {BOOKS.map((b) => {
+        const waiting = !early && running && b.book === "arrears";
+        return (
+          <button key={b.label} type="button" className={`${btn} ${early || waiting ? "disabled:cursor-not-allowed" : "disabled:cursor-wait"} disabled:opacity-60`} onClick={() => exportFiles(b)} disabled={early || waiting || !!busy} aria-describedby={early ? EARLY_ID : waiting ? OPEN_ID : undefined}>
+            {busy === b ? b.busy : `ส่งออก GL (${b.label})`}
+          </button>
+        );
+      })}
       {!early && <button type="button" className={btn} onClick={() => setOpen(true)}>ประวัติส่งออก GL</button>}
       {early && <p id={EARLY_ID} className="order-last basis-full text-sm text-muted">ส่งออก GL ได้ตั้งแต่งวด ต.ค. 2569 เพราะก่อนนั้นการเงินลง GL ด้วยวิธีเดิมแล้ว</p>}
+      {!early && <p id={OPEN_ID} className="order-last basis-full text-sm text-muted">{running ? "กลับรายการค้างชำระส่งออกได้เมื่อจบเดือน" : GL_ARREARS_WARN}</p>}
       {result && (
         <p role={result.ok ? "status" : "alert"} className={`order-last basis-full text-sm ${result.ok ? "text-success" : "text-danger"}`}>
           {result.text}
@@ -84,6 +92,7 @@ export function GlExports({ month, monthText }: { month: string; monthText: stri
             )}
             <ol className="list-decimal pl-5 text-sm">
               <li>ก่อนนำเข้าทุกไฟล์ ค้นใน GL ว่ายังไม่มีใบนี้ (ใบเสร็จค้นด้วยเลขที่ สมุดขายและสมุดทั่วไปค้นด้วยวันที่) แล้วล้างตาราง TB1</li>
+              <li>{GL_ARREARS_WARN}</li>
               <li>นำเข้าใบเสร็จแล้วกรอกเลขที่ใบเสร็จใน RefID1 ของบรรทัดเงินฝาก</li>
               <li>เลือกรายการที่นำเข้าแล้วในตาราง แล้วกดยืนยันนำเข้าแล้ว</li>
             </ol>
@@ -96,7 +105,7 @@ export function GlExports({ month, monthText }: { month: string; monthText: stri
 }
 
 /** ชื่อชนิดของ record ; receipt/manual ใช้เลขที่ใบเสร็จ ที่เหลือใช้วันที่ */
-const KIND_LABEL: Record<GlExportRow["kind"], string> = { receipt: "ใบเสร็จ", manual: "ใบเสร็จ (บันทึกเอง)", diff: "ปิดส่วนต่าง", sales: "สมุดขาย", general: "สมุดทั่วไป" };
+const KIND_LABEL: Record<GlExportRow["kind"], string> = { receipt: "ใบเสร็จ", manual: "ใบเสร็จ (บันทึกเอง)", diff: "ปิดส่วนต่าง", sales: "สมุดขาย", general: "สมุดทั่วไป", arrears: "กลับรายการค้างชำระ" };
 const byReceipt = (r: GlExportRow) => r.kind === "receipt" || r.kind === "manual";
 const rowName = (r: GlExportRow) => `${KIND_LABEL[r.kind]} ${byReceipt(r) ? r.key : formatThaiDate(r.doc_date)}`;
 

@@ -18,22 +18,29 @@ export const GL_RECEIPT_START = GL_START;
 export const GL_BANK = "1101030102.10105";
 export const GL_SALES_NOTE = "บันทึกบัญชีลูกหนี้ค่ารักษาพยาบาลประจำวัน";
 export const GL_GENERAL_NOTE = "ปรับปรุงบัญชีลูกหนี้ตามนโยบายบัญชีสิ้นเดือน";
+export const GL_ARREARS_NOTE = "กลับรายการรายได้ค่ารักษาชำระเงินที่รับชำระจากลูกหนี้ค้างชำระ";
+/** บัญชีทำใบนี้เองจากรายงานลูกหนี้ค้างชำระอยู่ก่อนมีไฟล์นี้ ระบบไม่เห็น GL จึงกันเองไม่ได้ */
+export const GL_ARREARS_WARN = "ถ้าบัญชีกลับรายการค้างชำระของเดือนนี้เองจากรายงานลูกหนี้ค้างชำระแล้ว ห้ามนำเข้าไฟล์กลับรายการค้างชำระซ้ำ";
 const SALES_KINDS = new Set(["set", "adjust", "cancel", "reverse", "diff"]);
 /**
  * source ของหนี้ที่ลงสมุดขาย (IP รวมหนี้ย่อย :CR/:LENS เพราะ source ipt เดียวกัน) ; arrears = ค้างชำระของผู้ป่วย .106/.107 (การเงินตอบ 4 ธ.ค. 2569 ข้อ 1)
- * สมุดขายเลือกเฉพาะ SALES_KINDS จึงไม่มี settle (รับชำระค้างชำระการเงินลงจากสมุดเงินสดของห้องเก็บเงินเอง ห้ามส่งออก)
+ * สมุดขายเลือกเฉพาะ SALES_KINDS จึงไม่มี settle (รับชำระค้างชำระการเงินลงจากสมุดเงินสดของห้องเก็บเงินเอง ห้ามส่งออกบรรทัดเงินสด ดูสมุด arrears)
  */
 const SALES_SOURCES = ["rcpt_debt", "ipt", "arrears"];
 const sales = (side: "OP" | "IP") => (r: GlRow) => r.patient_type === side && SALES_SOURCES.includes(r.source ?? "") && SALES_KINDS.has(r.kind);
 
+const monthEnd = (d: string) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).toISOString().slice(0, 10);
+
 /** ชื่อสมุดเป็น kind ของ gl_receipt_export ด้วย (key = วันที่ของใบ) */
-export type GlBook = "sales" | "general";
+export type GlBook = "sales" | "general" | "arrears";
 /**
  * สมุดที่ส่งออกได้: ช่วงของใบ (แถว ar_ledger ที่แต่ละช่วงเลือก เรียงตามลำดับในไฟล์), เลขสมุดใน GL (BookTbl) และคำอธิบายหัวใบให้การเงินคีย์
+ * กลับรายการค้างชำระ = รับชำระจากใบเสร็จ HOSxP (source arrears ทั้งค้างชำระของผู้ป่วยและเรียกเก็บหน่วยงาน สุทธิใบที่ยกเลิก) ใบเดียวต่อเดือน: วันออกใบเสร็จห้องเก็บเงินลง
+ *   Dr เงินสด / Cr รายได้ แล้ว สิ้นเดือนจึงลง Dr รายได้ / Cr ลูกหนี้ (การเงิน 24 ธ.ค. 2569) ไม่มีบรรทัดเงินสด ; แยกจากสมุดทั่วไปเพราะใบวันสิ้นเดือนของสมุดนั้นอาจนำเข้าแล้ว
  * สมุดทั่วไป = ตัดเหมาจ่าย (capitation) และตัดด้วยเงินรับล่วงหน้าต่างด้าว (fwf) ลงวันสิ้นเดือนของชุด, ปรับปรุงหนี้ด้วยมือ (manual ที่ไม่ใช่ settle/diff
  *   จากคำขอปรับปรุงที่อนุมัติ, การเงินตอบ 4 ธ.ค. 2569 ข้อ 2) และโอนคงเหลือบัตรต่างด้าวที่หมดอายุ (kind release ข้อ 5) ; settle/diff ของ stm/manual อยู่สมุดเงินรับ
  */
-export const GL_BOOKS: Record<GlBook, { label: string; book: string; note: string; file: string; blocks: ((r: GlRow) => boolean)[] }> = {
+export const GL_BOOKS: Record<GlBook, { label: string; book: string; note: string; file: string; blocks: ((r: GlRow) => boolean)[]; post?: (r: GlRow) => GlRow }> = {
   sales: { label: "สมุดขาย", book: "3 ขาย", note: GL_SALES_NOTE, file: "gl-sales", blocks: [sales("OP"), sales("IP")] },
   general: {
     label: "สมุดทั่วไป", book: "5 ทั่วไป", note: GL_GENERAL_NOTE, file: "gl-general",
@@ -41,6 +48,12 @@ export const GL_BOOKS: Record<GlBook, { label: string; book: string; note: strin
       ((r.source === "capitation" || r.source === "fwf") && (r.kind === "settle" || r.kind === "diff"))
       || (r.source === "manual" && r.kind !== "settle" && r.kind !== "diff")
       || r.kind === "release"],
+  },
+  arrears: {
+    label: "กลับรายการค้างชำระ", book: "5 ทั่วไป", note: GL_ARREARS_NOTE, file: "gl-arrears",
+    blocks: [(r) => r.source === "arrears" && r.kind === "settle"],
+    // adjust ติดลบ = Dr รายได้ / Cr ลูกหนี้ ; ไม่แยกหนี้ก่อน GL_START เพราะรายได้ที่กลับลงไว้ในเดือนที่ออกใบเสร็จ
+    post: (r) => ({ ...r, kind: "adjust", entry_date: monthEnd(r.entry_date), prior_ref: false }),
   },
 };
 
@@ -102,13 +115,14 @@ export function glVoucher(date: string, ...blocks: JournalGroup[][]): GlVoucher 
   return { date, lines, dr: baht(dr), cr: baht(cr), error };
 }
 
-/** ใบละ entry_date เรียงตามวัน ของแถวที่สมุดเลือก ; แถว prior_ref แยกไว้ใน prior (วันที่มีแต่แถวนี้ก็มีใบ แต่ใช้ไม่ได้) */
+/** ใบละ entry_date (หลัง post ของสมุด) เรียงตามวัน ของแถวที่สมุดเลือก ; แถว prior_ref แยกไว้ใน prior (วันที่มีแต่แถวนี้ก็มีใบ แต่ใช้ไม่ได้) */
 export function glBook(rows: GlRow[], book: GlBook): GlBookVoucher[] {
-  const { blocks } = GL_BOOKS[book];
+  const { blocks, post = (r: GlRow) => r } = GL_BOOKS[book];
   const byDate = new Map<string, { cur: GlRow[][]; prior: GlRow[][] }>();
-  for (const r of rows) {
-    const i = blocks.findIndex((pick) => pick(r));
+  for (const row of rows) {
+    const i = blocks.findIndex((pick) => pick(row));
     if (i < 0) continue;
+    const r = post(row);
     const d = byDate.get(r.entry_date) ?? { cur: blocks.map(() => []), prior: blocks.map(() => []) };
     (r.prior_ref ? d.prior : d.cur)[i].push(r);
     byDate.set(r.entry_date, d);

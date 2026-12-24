@@ -108,6 +108,6 @@ export function receiptError(e: unknown) {
   if (code === "42P01" && message?.includes("gl_receipt_export"))
     return Response.json({ error: "ยังไม่ได้รัน migration ประวัติส่งออก GL (202612011530_gl_receipt_export.sql)" }, { status: 503 });
   if (code === "23514" && constraint === "gl_receipt_export_kind_check")
-    return Response.json({ error: "ยังไม่ได้รัน migration ประวัติส่งออก GL ของสมุดขาย/สมุดทั่วไป (202612041200_gl_export_books.sql) ครั้งนี้ยังไม่ได้บันทึก" }, { status: 503 });
+    return Response.json({ error: "ยังไม่ได้รัน migration ประวัติส่งออก GL ของสมุดนี้ (202612041200_gl_export_books.sql และ 202612241010_gl_arrears_book.sql) ครั้งนี้ยังไม่ได้บันทึก" }, { status: 503 });
   return notMigrated(e);
 }

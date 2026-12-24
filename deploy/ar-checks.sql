@@ -31,7 +31,7 @@ WITH r AS (
   CROSS JOIN LATERAL (SELECT COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled,
       COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source OR x.kind NOT IN ('settle', 'diff')), 0) AS owed,
       SUM(x.amount) AS balance, max(x.entry_date) AS last_entry
-    FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+    FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
   WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt')),
 f AS (SELECT patient_type, source, fam, bool_or(settled) AS any_settled, sum(owed) AS owed, sum(balance) AS balance, max(last_entry) AS last_entry
   FROM r GROUP BY 1, 2, 3)

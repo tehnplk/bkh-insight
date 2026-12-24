@@ -17,12 +17,12 @@ export const fail = (error: string, status = 400) => Response.json({ error }, { 
 /* ---------- insight ---------- */
 
 // หนี้ .106/.107 ที่คงเหลือ > 0 ($1 บัญชี) ; คงเหลือแบบเดียวกับ fwf-card (HOSxP + stm + manual + fwf + capitation ของหนี้เดียวกัน)
-// arrears ไม่มี source อื่นใน ref PA- จึงเป็นยอดของ arrears เอง ; agency = pttype ของหนี้อยู่กลุ่ม SELF_AGENCY (16/44) ทุก source
+// arrears ไม่มี source อื่นใน ref PA- จึงเป็นยอดของ arrears เอง ; หนี้หน่วยงานที่จ่ายแล้วมีรับชำระ source arrears ใน ref ของหนี้ ; agency = pttype ของหนี้อยู่กลุ่ม SELF_AGENCY (16/44) ทุก source
 const DEBTS_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS ref_date, s.pttype, b.balance,
   EXISTS (SELECT 1 FROM ar_right_pttype rp WHERE rp.pttype = s.pttype AND rp.right_code = 'SELF_AGENCY') AS agency
 FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt', 'arrears') AND s.account_code = ANY($1::text[]) AND b.balance > 0
 ORDER BY s.ref_date, s.ref`;
 // มุมมองรายเดือน: หนี้ชุดเดียวกับ DEBTS_SQL (ตั้งที่ .106/.107) ที่ ref_date ($2 วันแรกของเดือน ≤ ref_date < $3 วันแรกของเดือนถัดไป) ไม่กรองคงเหลือ
@@ -35,9 +35,9 @@ FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT COALESCE(SUM(x.amount) FILTER (WHERE x.kind <> 'settle'), 0) AS debt,
     COALESCE(-SUM(x.amount) FILTER (WHERE x.kind = 'settle'), 0) AS paid, SUM(x.amount) AS balance
   FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
 LEFT JOIN LATERAL (SELECT x.entry_date, x.rcpno FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')
     AND x.kind = 'settle' AND x.amount < 0
   ORDER BY x.entry_date DESC, x.id DESC LIMIT 1) p ON true
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt', 'arrears') AND s.account_code = ANY($1::text[])
