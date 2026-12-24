@@ -33,26 +33,36 @@ function clampRange(start: string, end: string, keep: "start" | "end", today: st
   return { start: s, end };
 }
 
-function presets(today: string, maxDays: number) {
+/** วันแรก/วันสุดท้ายที่เลือกได้ (ISO) ไม่ส่ง = ไม่จำกัด */
+export type DateBounds = { min?: string; max?: string };
+function bound({ start, end }: { start: string; end: string }, { min, max }: DateBounds) {
+  const fit = (iso: string) => (max && iso > max ? max : min && iso < min ? min : iso);
+  return { start: fit(start), end: fit(end) };
+}
+
+function presets(today: string, maxDays: number, more: boolean) {
+  const yesterday = addDays(today, -1);
   return [
     { id: "today", label: "วันนี้", start: today, end: today },
+    ...(more ? [{ id: "yesterday", label: "เมื่อวาน", start: yesterday, end: yesterday }] : []),
     { id: "7d", label: "7 วันล่าสุด", start: addDays(today, -6), end: today },
     { id: "30d", label: "30 วันล่าสุด", start: addDays(today, -29), end: today },
     // ต้นเดือนถึงวันนี้ยาวไม่เกิน 31 วันเสมอ
     { id: "month", label: "เดือนนี้", start: `${today.slice(0, 8)}01`, end: today },
     ...(maxDays >= 90 ? [{ id: "90d", label: "90 วันล่าสุด", start: addDays(today, -89), end: today }] : []),
+    ...(more ? [{ id: "fy", label: "ปีงบนี้", start: `${+today.slice(0, 4) - (today.slice(5, 7) >= "10" ? 0 : 1)}-10-01`, end: today }] : []),
   ];
 }
 
-/** ช่วงวันที่จาก URL (start, end) ที่ปรับให้ถูกต้องแล้ว (ค่าผิดรูปแบบใช้ค่าเริ่มต้น, end < start หรือยาวเกิน maxDays ถูกตัด) */
-export function useDateRange(maxDays = MAX_RANGE_DAYS): { start: string; end: string } {
+/** ช่วงวันที่จาก URL (start, end) ที่ปรับให้ถูกต้องแล้ว (ค่าผิดรูปแบบใช้ค่าเริ่มต้น, end < start หรือยาวเกิน maxDays ถูกตัด และอยู่ใน bounds เมื่อส่งมา) */
+export function useDateRange(maxDays = MAX_RANGE_DAYS, bounds: DateBounds = {}): { start: string; end: string } {
   const sp = useSearchParams();
   const today = todayIso();
   const start = sp.get("start");
   const end = sp.get("end");
   // ไม่มีค่า = วันนี้ (ถ้ามีแค่ end ให้ start = end)
   const e = valid(end) ? end : today;
-  return clampRange(valid(start) ? start : e, e, "start", today, maxDays);
+  return bound(clampRange(valid(start) ? start : e, e, "start", today, maxDays), bounds);
 }
 
 /**
@@ -61,23 +71,28 @@ export function useDateRange(maxDays = MAX_RANGE_DAYS): { start: string; end: st
  * ใช้เกิน 31 เฉพาะหน้าที่ไม่อ่าน opitemrece ตามช่วงวันที่ (ช่วงยาวล็อกตารางของ HOSxP)
  * hideLabels: ซ่อนป้าย "ตั้งแต่"/"ถึง" เป็น hint ตอนชี้ (ส่ง hideLabel ให้ ThaiDatePicker)
  * labels: ป้าย/hint ของ select ช่วงสำเร็จรูป วันเริ่ม และวันสิ้นสุด เช่น { preset: "ช่วงวันที่จำหน่าย", start: "จำหน่ายตั้งแต่", end: "จำหน่ายถึง" }
+ * min/max: วันแรก/วันสุดท้ายที่เลือกได้ ส่งค่าเดียวกันให้ useDateRange(maxDays, { min, max })
+ * morePresets: เพิ่ม "เมื่อวาน" และ "ปีงบนี้" (ต้องใช้ maxDays 366)
  */
 export function DateRangeFilter({
   maxDays = MAX_RANGE_DAYS,
   hideLabels = false,
   labels = {},
-}: { maxDays?: number; hideLabels?: boolean; labels?: { preset?: string; start?: string; end?: string } } = {}) {
+  min,
+  max,
+  morePresets = false,
+}: { maxDays?: number; hideLabels?: boolean; labels?: { preset?: string; start?: string; end?: string }; morePresets?: boolean } & DateBounds = {}) {
   const { preset = "ช่วงวันที่สำเร็จรูป", start: startLabel = "ตั้งแต่", end: endLabel = "ถึง" } = labels;
   const router = useRouter();
   const pathname = usePathname();
   const sp = useSearchParams();
-  const { start, end } = useDateRange(maxDays);
+  const { start, end } = useDateRange(maxDays, { min, max });
   const today = todayIso();
-  const options = presets(today, maxDays);
+  const options = presets(today, maxDays, morePresets);
   const current = options.find((p) => p.start === start && p.end === end)?.id ?? "";
 
   function apply(nextStart: string, nextEnd: string, keep: "start" | "end" = "start") {
-    const r = clampRange(nextStart, nextEnd, keep, today, maxDays);
+    const r = bound(clampRange(nextStart, nextEnd, keep, today, maxDays), { min, max });
     if (r.start === start && r.end === end) return;
     const next = new URLSearchParams(sp.toString());
     next.set("start", r.start);
@@ -110,8 +125,8 @@ export function DateRangeFilter({
           </option>
         )}
       </select>
-      <ThaiDatePicker label={startLabel} stepper={false} hideLabel={hideLabels} value={start} onChange={(v) => apply(v, end, "start")} />
-      <ThaiDatePicker label={endLabel} stepper={false} hideLabel={hideLabels} value={end} onChange={(v) => apply(start, v, "end")} />
+      <ThaiDatePicker label={startLabel} stepper={false} hideLabel={hideLabels} min={min} max={max} value={start} onChange={(v) => apply(v, end, "start")} />
+      <ThaiDatePicker label={endLabel} stepper={false} hideLabel={hideLabels} min={min} max={max} value={end} onChange={(v) => apply(start, v, "end")} />
     </div>
   );
 }
