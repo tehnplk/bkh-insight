@@ -367,6 +367,12 @@ export function ArLedger() {
           {formatCount(d.lastSync.counts.opd_changed ?? 0)} ราย
         </p>
       ) : null}
+      {d?.lastSync?.counts.arrears_missing ? (
+        <p role="status" className="text-sm text-warning tabular-nums">
+          รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: ค้างชำระของผู้ป่วย {formatCount(d.lastSync.counts.arrears_missing)} รายการ HOSxP ไม่ส่ง VN/AN มา คงยอดเดิมไว้
+          ตรวจใน HOSxP ก่อน ถ้าไม่มีแล้วจริง กด &quot;ดึงใหม่&quot; ในรายละเอียดของรายการเพื่อปรับเป็น 0
+        </p>
+      ) : null}
       {d?.lastSync?.counts.case_register_failed ? (
         <p role="alert" className="text-sm text-warning">
           รอบดึงยอด {thaiDateTime(d.lastSync.started_at)}: {CASE_REGISTER_FAILED}

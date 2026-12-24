@@ -15,7 +15,8 @@ import { LEDGER_START } from "@/app/api/fund/ar-sync/ledger";
 import type { DunningPage, DunningRow } from "@/app/api/fund/ar-dunning/route";
 import type { AgencyPage, AgencyRow } from "@/app/api/fund/ar-dunning/agency/route";
 import type { HistoryPayload } from "@/app/api/fund/ar-dunning/letters/route";
-import type { IssueResult } from "@/app/api/fund/ar-dunning/issue/route";
+import type { IssueResult, Withheld } from "@/app/api/fund/ar-dunning/issue/route";
+import { CaseResync } from "../_components/case-resync";
 import { Money, Skeleton, btn, focusRing, num, useJson, useUrlParams } from "../_components/ui";
 import { Flag, MonthSelect, Status, dash, primary, send } from "../fwf-card/shared";
 import { DunningSettings } from "./settings";
@@ -182,6 +183,7 @@ function IssueForm({ hns, onDone }: { hns: string[]; onDone: (r: IssueResult) =>
     <div className="flex flex-col gap-4 text-base">
       <p>
         ออกหนังสือให้ผู้ป่วย {formatCount(hns.length)} คน ระบบบันทึกครั้งที่ส่ง วันที่ และยอดคงเหลือ ณ ตอนนี้ของทุกรายการที่ถึงรอบ บันทึกแล้วแก้หรือลบไม่ได้
+        คนที่ยอดในสมุดไม่ตรงกับ HOSxP จะยังไม่ออกหนังสือ
       </p>
       {err && <Status result={{ ok: false, text: err }} />}
       <div className="flex justify-end">
@@ -201,6 +203,38 @@ function IssueForm({ hns, onDone }: { hns: string[]; onDone: (r: IssueResult) =>
         </button>
       </div>
     </div>
+  );
+}
+
+const STALE_LABEL: Record<Withheld["debts"][number]["reason"], string> = {
+  mismatch: "ยอดในสมุดไม่ตรงกับ HOSxP",
+  missing: "ไม่พบรายการนี้ใน HOSxP หรือไม่เข้าเงื่อนไขตั้งหนี้แล้ว",
+  changed: "ยอดในสมุดเปลี่ยนระหว่างออกหนังสือ",
+};
+/** คนที่ไม่ออกหนังสือเพราะสมุดไม่ตรงกับ HOSxP */
+function WithheldList({ rows }: { rows: Withheld[] }) {
+  return (
+    <section role="alert" className="flex flex-col gap-2 rounded-md border border-warning-line bg-warning-soft px-3 py-2 text-sm">
+      <h2 className="text-title text-warning">ยังไม่ออกหนังสือ {formatCount(rows.length)} คน</h2>
+      <p>
+        ตรวจรายการใน HOSxP แล้วกด &quot;ดึงใหม่&quot; หรือกด &quot;ดึงยอดล่าสุด&quot; ที่หน้า{" "}
+        <a href="/fund/ar-ledger" target="_blank" rel="noopener" className={`rounded text-accent-text underline underline-offset-2 ${focusRing}`}>ลูกหนี้ตามผังบัญชี</a>{" "}
+        แล้วออกหนังสือใหม่ ถ้ายังไม่ตรงให้การเงินตรวจ
+      </p>
+      <ul className="flex max-h-80 flex-col divide-y divide-line overflow-y-auto rounded-md border border-line bg-surface">
+        {rows.flatMap((w) => w.debts.map((x) => (
+          <li key={`${x.patient_type}|${x.ref}`} className="flex flex-col px-3 py-2">
+            <span className="tabular-nums">
+              HN {w.hn} · {x.vn ? `VN ${x.vn}` : `AN ${x.an}`} · {formatThaiDate(x.ref_date)} · {STALE_LABEL[x.reason]}
+            </span>
+            <span className="text-muted tabular-nums">
+              สมุด {formatBaht(x.ledger)} บาท · HOSxP {x.his === null ? "ไม่พบ" : `${formatBaht(x.his)} บาท`}
+            </span>
+            <CaseResync vn={x.vn} an={x.an} />
+          </li>
+        )))}
+      </ul>
+    </section>
   );
 }
 
@@ -224,7 +258,7 @@ function Patients() {
           }}
         />
       </DetailModal>
-      {issued && (
+      {issued && (issued.ids.length > 0 || issued.skipped.length > 0) && (
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-success-line bg-success-soft px-3 py-2 text-base text-success">
           <span>
             ออกหนังสือแล้ว {formatCount(issued.ids.length)} ฉบับ
@@ -238,6 +272,7 @@ function Patients() {
           )}
         </div>
       )}
+      {issued && issued.withheld.length > 0 && <WithheldList rows={issued.withheld} />}
       <DataGrid<DunningRow, DunningPage>
         endpoint="/api/fund/ar-dunning"
         params={{ v: version ? String(version) : "" }}

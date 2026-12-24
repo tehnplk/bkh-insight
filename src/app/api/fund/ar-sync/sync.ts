@@ -508,7 +508,7 @@ export async function runSync(
         await syncCancels(job, cancels, rules);
       });
       await step("ผู้ป่วยใน", () => syncIpd(job, windows.ipd, rules));
-      await step("ค้างชำระ", () => syncArrears(job, windows, rules));
+      await step("ค้างชำระ", () => syncArrears(job, windows, rules, !m));
     } catch (e) {
       console.error("ar-sync", id, (e as Error).message);
       errors.push((e as Error).message);
@@ -859,6 +859,12 @@ WHERE ab.abort_date BETWEEN ? AND ?`;
 const PA_ROWS_SQL = `SELECT kind, ref, vn, an, patient_type, ref_date, pttype, account_code, amount, rcpno, COALESCE(orig_entry_date, entry_date) AS entry_date FROM ar_ledger
 WHERE source = 'arrears' AND ref IN (SELECT ref FROM ar_ledger WHERE source = 'arrears'
   AND (ref = ANY($1::text[]) OR rcpno = ANY($2::text[]) OR (kind = 'set' AND patient_type = $3 AND ref_date BETWEEN $4::date AND $5::date)))`;
+// หนี้ค้างชำระที่คงเหลือไม่เป็น 0 และวันของหนี้ก่อนช่วงรายวัน ($1 OP, $2 IP)
+const PA_OPEN_SQL = `SELECT s.patient_type, s.ref FROM ar_ledger s
+WHERE s.source = 'arrears' AND s.kind = 'set' AND s.ref LIKE 'PA-%'
+  AND ((s.patient_type = 'OP' AND s.ref_date < $1::date) OR (s.patient_type = 'IP' AND s.ref_date < $2::date))
+  AND (SELECT SUM(x.amount) FROM ar_ledger x WHERE x.source = 'arrears' AND x.patient_type = s.patient_type AND x.ref = s.ref) <> 0
+ORDER BY s.patient_type, s.ref`;
 const PA_COLS = `${COLS}, rcpno`;
 // ON CONFLICT ไม่ระบุ index: set ซ้ำ (ar_ledger_once_uq) และใบเสร็จ/กลับรายการซ้ำต่อ rcpno (ar_ledger_rcpno_uq) ไม่ลงซ้ำ
 const PA_INSERT_SQL = `INSERT INTO ar_ledger (${PA_COLS}, sync_id)
@@ -912,8 +918,14 @@ async function postArrears(db: Ledger, b: PaBatch, rules: AccountRules, today: s
   return { counts, held };
 }
 
-/** ค้างชำระของรอบรายวัน/ย้อนหลัง: OP ตามช่วง opd, IP ตามช่วง ipd (ชุดละ ≤31 วัน), แล้วใบเสร็จ (C) และใบยกเลิก (D) ตามช่วง opd */
-async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: { from: string; to: string }; ipd: { from: string; to: string } }, rules: AccountRules) {
+/**
+ * ค้างชำระของรอบรายวัน/ย้อนหลัง: OP ตามช่วง opd, IP ตามช่วง ipd (ชุดละ ≤31 วัน), แล้วใบเสร็จ (C) และใบยกเลิก (D) ตามช่วง opd
+ * older (รายวัน) = หนี้ที่ยังมียอดแต่วันของหนี้พ้นช่วงแล้ว อ่านซ้ำตาม vn/an พร้อมทุกใบเสร็จแบบรายราย เพราะ HOSxP แก้สิทธิทีหลังได้ (01 → 53 หลัง 20 วัน)
+ * - ต้องอยู่หลัง D: ใบที่ยกเลิกในช่วงกลับรายการลงวันยกเลิกแล้ว เหลือแต่ใบที่ D ไม่เคยเห็น ซึ่งลงวันนี้ (whole)
+ * - vn/an ที่ HOSxP ไม่คืน คงยอดไว้และนับ (arrears_missing) เพราะแยกไม่ได้ว่าลบจริงหรืออ่านได้ไม่ครบ ; "ดึงใหม่" รายรายปรับเป็น 0 ได้
+ * shortcut: หนี้ที่คงเหลือ 0 แล้วไม่อ่านซ้ำ ถ้า HOSxP แก้กลับหลังพ้นช่วงต้องดึงย้อนหลังหรือรายราย ; แก้เมื่อพบจริง
+ */
+async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: { from: string; to: string }; ipd: { from: string; to: string } }, rules: AccountRules, older: boolean) {
   const add = (r: { counts: SyncCounts; held: HeldMap }) => {
     for (const [k, n] of Object.entries(r.counts)) bump(counts, k, n);
     addHeld(held, r.held);
@@ -931,4 +943,78 @@ async function syncArrears({ db, syncId, today, counts, held }: Job, w: { opd: {
     const aborts = await hisQuery<HisAbort>(PA_ABORT_SQL, [c.from, c.to]);
     if (receipts.length || aborts.length) add(await postArrears(db, { his: [], receipts, aborts }, rules, today, syncId));
   }
+  if (!older) return;
+  const open = await db.query<{ patient_type: PatientType; ref: string }>(PA_OPEN_SQL, [w.opd.from, w.ipd.from]);
+  for (const pt of ["OP", "IP"] as const) {
+    const ids = open.flatMap((r) => (r.patient_type === pt ? [idOf(r.ref)] : []));
+    for (let i = 0; i < ids.length; i += HIS_CHUNK) {
+      const part = ids.slice(i, i + HIS_CHUNK);
+      const his = await paHis(pt, part);
+      const found = [...new Set(his.map((r) => r.id))];
+      const receipts = await byChunks<HisReceipt>(found, PA_RCPT_BY);
+      add(await postArrears(db, { his, receipts, whole: new Set(found.map(arrearsRef)) }, rules, today, syncId));
+      if (found.length < part.length) bump(counts, "arrears_missing", part.length - found.length);
+    }
+  }
+}
+
+// ---------- เทียบหนี้ที่จะทวงกับ HOSxP (/api/fund/ar-dunning/issue) อ่านอย่างเดียว ไม่ลงสมุด ----------
+type DunDebt = { source: string; patient_type: PatientType; ref: string; vn: string | null; an: string | null };
+type DebtsHis = { pa: HisArrears[]; receipts: HisReceipt[]; slips: HisDebt[]; cancelled: Set<string>; ipd: HisIpd[] };
+/** ledger/his เป็นบาท ; ค้างชำระ = คงเหลือในสมุด กับยอดที่ต้องจ่ายหักใบเสร็จ OK ทุกใบ, ใบลูกหนี้/หนี้ IP = ยอดตั้งในสมุด กับยอดใน HOSxP ; his null = HOSxP ไม่คืนรายการ */
+export type StaleDebt = { reason: "mismatch" | "missing" | "changed"; ledger: number; his: number | null };
+
+/** อ่าน HOSxP ของหนี้ที่จะทวง (ก่อนถือ lock) ; error = ผู้เรียกห้ามออกหนังสือ */
+export async function readDebts(debts: DunDebt[]): Promise<DebtsHis> {
+  const ids = (source: string, pt: PatientType) =>
+    [...new Set(debts.flatMap((d) => (d.source === source && d.patient_type === pt ? [(pt === "OP" ? d.vn : d.an)!] : [])))];
+  const vns = ids("arrears", "OP"), ans = ids("arrears", "IP"), slipVns = ids("rcpt_debt", "OP");
+  const [op, ip, receipts, slips, cancels, ipd] = await Promise.all([
+    paHis("OP", vns), paHis("IP", ans), byChunks<HisReceipt>([...vns, ...ans], PA_RCPT_BY), slipsOf(slipVns),
+    Promise.all(slipVns.map((vn) => hisQuery<HisCancel>(OPD_CANCEL_SQL(BY_CASE.cancel), [vn]))), ipdByAn(ids("ipt", "IP")),
+  ]);
+  return { pa: [...op, ...ip], receipts, slips, cancelled: new Set(cancels.flat().map((c) => String(c.debt_id))), ipd };
+}
+
+/**
+ * หนี้ (key "OP|ref") ที่ห้ามใส่ในหนังสือ: ยอดที่จะพิมพ์ (balance) ไม่เท่าสมุดตอนนี้ (changed), HOSxP ไม่คืนรายการ (missing) หรือสมุดไม่ตรงกับ HOSxP (mismatch)
+ * - ค้างชำระ: planArrears แบบดึงใหม่รายราย (ทุกใบเสร็จ) แต่ไม่ลง ; มีแถวที่จะลงหรือพัก = ไม่ตรง ; ไม่ส่ง agency จึงเทียบ VN ที่มีหนี้หน่วยงานด้วย
+ *   (sync ข้าม VN เหล่านั้น ถ้าข้ามที่นี่ด้วยจะกลายเป็น "ตรง" ทั้งที่ไม่ได้เทียบ) ; และคงเหลือต้องเท่า paid_money − ใบเสร็จ OK ทุกใบ
+ *   เพราะ planArrears มีใบที่ลงรับซ้ำไม่ได้ (ยกเลิกแล้วกลับเป็น OK, วันของหนี้เลื่อนเร็วขึ้น) ผู้ป่วยจ่ายแล้วแต่สมุดยังค้าง
+ * - ใบลูกหนี้ (16/44 ที่หน่วยงานไม่จ่าย): ใบต้องยังไม่ยกเลิก ไม่ admit และยอดเท่ายอดตั้ง ; IP เทียบ uc_money ที่ยังเข้า ipdDue
+ */
+export async function staleDebts(tx: InsightTx, debts: (DunDebt & { balance: string | number })[], his: DebtsHis, today: string): Promise<Map<string, StaleDebt>> {
+  const out = new Map<string, StaleDebt>();
+  const check = (d: (typeof debts)[number], total: number, ledger: number, amount: number | null, same: boolean) => {
+    const reason = total !== toCents(d.balance) ? "changed" : amount === null ? "missing" : same ? null : "mismatch";
+    if (reason) out.set(`${d.patient_type}|${d.ref}`, { reason, ledger: ledger / 100, his: amount === null ? null : amount / 100 });
+  };
+  const sum = (xs: { ref: string; amount: string | number }[], ref: string) => xs.reduce((n, x) => n + (x.ref === ref ? toCents(x.amount) : 0), 0);
+
+  const pa = debts.filter((d) => d.source === "arrears");
+  const refs = pa.map((d) => d.ref);
+  const rows = refs.length ? await paRows(tx, refs, []) : [];
+  const held: HeldMap = new Map();
+  const plan = planArrears({ his: his.pa, rows, receipts: his.receipts, whole: new Set(refs) }, today, held);
+  const paid = his.receipts.map((r) => ({ ref: arrearsRef(r.ref), amount: r.total_amount }));
+  for (const d of pa) {
+    const total = sum(rows, d.ref);
+    const r = his.pa.find((x) => arrearsRef(x.id) === d.ref);
+    const owed = r ? arrearsOwed({ ...r, rcpt_before: sum(paid, d.ref) / 100 }) : null;
+    check(d, total, total, owed, owed === total && !held.has(familyKey(d)) && !plan.some((e) => e.ref === d.ref));
+  }
+  for (const source of ["rcpt_debt", "ipt"] as const) {
+    const mine = debts.filter((d) => d.source === source);
+    if (!mine.length) continue;
+    const states = await loadStates(tx, source, mine.map((d) => d.ref));
+    for (const d of mine) {
+      const booked = [d.ref, ...subRefs(d.patient_type, d.ref)].reduce((n, ref) => n + (states.get(ref)?.balance ?? 0), 0);
+      const slip = his.slips.find((s) => String(s.debt_id) === d.ref);
+      const admission = his.ipd.find((r) => r.an === d.an);
+      const amount = source === "ipt" ? (admission ? toCents(admission.uc_money) : null)
+        : his.cancelled.has(d.ref) || slip?.an ? 0 : slip ? toCents(slip.amount) : null;
+      check(d, states.get(d.ref)?.total ?? 0, booked, amount, amount === booked);
+    }
+  }
+  return out;
 }

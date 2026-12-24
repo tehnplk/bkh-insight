@@ -62,6 +62,7 @@ const { POST: SYNC } = await import("./route.ts");
 const { POST: CASE_SYNC } = await import("./case/route.ts");
 const { POST: RECOMPUTE } = await import("../../admin/ar-accounts/recompute/route.ts");
 const { GET: LEDGER } = await import("../ar-ledger/route.ts");
+const { POST: ISSUE } = await import("../ar-dunning/issue/route.ts");
 console.error = () => {}; // route/sync บันทึก error ที่เทสต์ตั้งใจให้เกิด
 const unhandled = [];
 for (const name of ["unhandledRejection", "uncaughtException"]) process.on(name, (e) => unhandled.push(e));
@@ -182,6 +183,11 @@ beforeEach(() => {
         const hit = new Set(db.ledger.filter((l) => l.source === "arrears" && (refs.includes(l.ref) || rcpnos.includes(l.rcpno)
           || (l.kind === "set" && l.patient_type === pt && l.ref_date >= from && l.ref_date <= to))).map((l) => l.ref));
         return db.ledger.filter((l) => l.source === "arrears" && hit.has(l.ref));
+      }
+      if (sql.startsWith("SELECT s.patient_type, s.ref FROM ar_ledger s")) {
+        const of = (s) => db.ledger.filter((l) => l.source === "arrears" && l.patient_type === s.patient_type && l.ref === s.ref);
+        return db.ledger.filter((l) => l.source === "arrears" && l.kind === "set" && l.ref.startsWith("PA-") && l.ref_date < params[l.patient_type === "OP" ? 0 : 1] && cents(of(l)))
+          .map(({ patient_type, ref }) => ({ patient_type, ref }));
       }
       if (sql === HELD_RUNS_SQL) return db.heldRuns ?? [];
       if (sql === "REP_SQL") return (db.repSql ??= []).push(params) && (fake.repRows ?? []);
@@ -2684,9 +2690,9 @@ test("ค้างชำระรายวัน: ใบเสร็จที่
   db.pa.abort.push({ rcpno: "10:2", vn: PA_V, abort_date: "2026-09-23" });
   fake.today = "2026-09-24";
   assert.deepEqual(await added(daily), [["settle", `PA-${PA_V}`, "1102050102.106", "150.00", "2026-09-23"]]);
-  db.pa.op[0].paid_money = "300.00"; // 400 → 200 ไม่มีรับชำระคงเหลือ ; วันรับบริการพ้น 14 วันแล้ว ต้องดึงย้อนหลัง
-  assert.deepEqual(await added(daily), []);
-  assert.deepEqual(await added(() => month("2026-09")), [["adjust", `PA-${PA_V}`, "1102050102.106", "-200.00", "2026-09-24"]]);
+  db.pa.op[0].paid_money = "300.00"; // 400 → 200 ไม่มีรับชำระคงเหลือ ; วันรับบริการพ้น 14 วันแล้ว รายวันยังอ่านซ้ำเพราะคงเหลือไม่เป็น 0
+  assert.deepEqual(await added(daily), [["adjust", `PA-${PA_V}`, "1102050102.106", "-200.00", "2026-09-24"]]);
+  assert.deepEqual(await added(() => month("2026-09")), []);
   db.ledger.push({ source: "arrears", kind: "settle", ref: `PA-${PA_V}`, vn: PA_V, an: null, patient_type: "OP", ref_date: "2026-09-10", account_code: "1102050102.106", amount: "-150.00", entry_date: "2026-09-24", rcpno: "10:9" });
   db.pa.op[0].paid_money = "100.00"; // คงเหลือ 50 ลดอีก 200 = −150
   const held = await month("2026-09");
@@ -2702,6 +2708,159 @@ test("ค้างชำระรายวัน: ใบเสร็จที่
   assert.deepEqual(await added(() => runCaseSync({ an: PA_A }, "test")), [["settle", `PA-${PA_A}`, "1102050102.107", "500.00", "2026-10-12"]]);
   assert.deepEqual(await added(() => runCaseSync({ an: PA_A }, "test")), []);
   assert.equal(await runCaseSync({ vn: "690910000099" }, "test"), null);
+});
+
+test("ค้างชำระรายวันอ่านซ้ำหนี้ที่พ้นช่วง: แก้สิทธิหลัง 20 วัน = ปรับเป็น 0 ลงวันนี้ รันซ้ำไม่ลง ; ย้อนหลังเดือนอื่นไม่อ่าน ; ใบเสร็จและใบยกเลิกที่พลาดลงครบ ; จ่ายบางส่วน = พัก ; HOSxP ไม่ส่ง = คงยอดและนับ", async () => {
+  const start = async () => {
+    Object.assign(db, { ledger: [], paSql: [] });
+    paStart();
+    db.pa.rcpt = db.pa.rcpt.filter((r) => ["10:1", "20:1"].includes(r.rcpno));
+    fake.today = "2026-09-25";
+    await month("2026-09");
+    fake.today = "2027-02-10"; // พ้นทั้ง 14 และ 120 วัน
+    db.paSql = [];
+  };
+  const OP = `PA-${PA_V}`, IP = `PA-${PA_A}`;
+  await start();
+  assert.deepEqual(await added(daily), []); // ไม่เปลี่ยน
+  assert.ok(db.paSql.includes(PA_SQL.opBy(1)) && db.paSql.includes(PA_SQL.ipBy(1)));
+  db.pa.op[0].pttype = "53";
+  db.pa.op[0].paid_money = "0.00";
+  db.paSql = [];
+  assert.deepEqual(await added(() => month("2026-10")), []);
+  assert.ok(!db.paSql.includes(PA_SQL.opBy(1)));
+  assert.deepEqual(await added(daily), [["adjust", OP, "1102050102.106", "-400.00", "2027-02-10"]]);
+  assert.deepEqual(await added(daily), []);
+
+  // ใบเสร็จนอกช่วงที่รายวันพลาด ลงวันที่ใบเสร็จ ; ใบที่ลงแล้วถูกยกเลิกนอกช่วง ลงวันนี้ ส่วนที่ยกเลิกในช่วงลงวันยกเลิก
+  await start();
+  const paid = { vn: PA_V, rcpno: "10:2", bill_date: "2026-11-05", total_amount: "150.00", status: "OK" };
+  const paidIp = { vn: PA_A, rcpno: "20:2", bill_date: "2026-11-06", total_amount: "500.00", status: "OK" };
+  db.pa.rcpt.push(paid, paidIp);
+  assert.deepEqual(await added(daily), [["settle", OP, "1102050102.106", "-150.00", "2026-11-05"], ["settle", IP, "1102050102.107", "-500.00", "2026-11-06"]]);
+  paid.status = paidIp.status = "ABORT";
+  db.pa.abort.push({ rcpno: "10:2", abort_date: "2026-12-01" }, { rcpno: "20:2", abort_date: "2027-02-08" });
+  assert.deepEqual(await added(daily), [["settle", IP, "1102050102.107", "500.00", "2027-02-08"], ["settle", OP, "1102050102.106", "150.00", "2027-02-10"]]);
+  assert.deepEqual(await added(daily), []);
+
+  // จ่ายบางส่วนแล้ว HOSxP ลดต่ำกว่าที่รับ = พัก
+  await start();
+  db.pa.rcpt.push({ ...paid, status: "OK" });
+  await daily();
+  db.pa.op[0].paid_money = "200.00"; // ต้องจ่าย 100 หลังใบแรก แต่รับแล้ว 150
+  const held = await daily();
+  assert.deepEqual([held.held.items, left(OP)], [[{ patient_type: "OP", ref: OP, reason: "arrears_negative" }], 250]);
+
+  // HOSxP ไม่ส่ง VN/AN: คงยอด นับ ไม่ลง แม้มีใบเสร็จที่ลงไว้
+  db.pa = { op: [], ip: [], rcpt: [], abort: [] };
+  const n = db.ledger.length;
+  const missing = await daily();
+  assert.deepEqual([missing.counts.arrears_missing, db.ledger.length], [2, n]);
+
+  // อ่านไม่ได้ = รอบไม่สำเร็จ ไม่ลงอะไร
+  const his = fake.his;
+  fake.his = async (sql, params) => { if (sql.startsWith(PA_SQL.ipBy(1))) throw new Error("his down"); return his(sql, params); };
+  const failed = await runSync({ mode: "daily" }, "test");
+  assert.deepEqual([failed.error, db.ledger.length], ["ค้างชำระ: his down", n]);
+});
+
+test("ออกหนังสือทวงถาม: ออกเฉพาะ HN ที่ทุกหนี้ในฉบับตรงกับ HOSxP ; ไม่ตรง ไม่พบ สมุดเปลี่ยนหลังอ่าน หรือใบ 16/44 ที่ยกเลิกแล้ว = ไม่ออกทั้งฉบับ ; อ่าน HOSxP ไม่ได้ = 503", async () => {
+  const V = (i) => `69091000001${i}`;
+  const HN = { [V(1)]: "1001", [V(2)]: "1001", [V(3)]: "1003", [V(4)]: "1004", [V(5)]: "1005", [PA_A]: "1006" };
+  const refused = ["690009"];
+  let letters, down, onRead;
+  const [insight, his] = [fake.insight, fake.his];
+  const bal = (s) => db.ledger.filter((l) => l.ref === s.ref).reduce((n, l) => n + Number(l.amount), 0);
+  fake.his = async (sql, params) => {
+    if (down) throw new Error("his down");
+    if (sql.startsWith("SELECT o.vn, o.hn")) return params.map((vn) => ({ vn, hn: HN[vn], vstdate: "2026-09-10", pttype: "10" }));
+    if (sql.startsWith("SELECT i.an, i.hn")) return params.map((an) => ({ an, hn: HN[an], regdate: "2026-09-20" }));
+    const rows = await his(sql, params);
+    if (sql.includes("FROM rcpt_print r\nLEFT")) onRead?.();
+    return rows;
+  };
+  fake.insight = async (sql, params, client) => {
+    if (sql.includes("AS agency\nFROM ar_ledger s"))
+      return db.ledger.filter((l) => l.kind === "set" && params[0].includes(l.account_code) && bal(l) > 0).map((s) => ({ ...s, balance: bal(s).toFixed(2), agency: s.pttype === "16" }));
+    if (sql.includes("FROM ar_dunning_setting")) return [{ wait_days: 30, interval_months: 1, max_rounds: 3 }];
+    if (sql.includes("FROM ar_agency_status_log")) return refused.map((ref) => ({ patient_type: "OP", ref, status: "refused" }));
+    if (sql.startsWith("INSERT INTO ar_dunning_letter")) return [{ id: String(letters.push({ hn: params[0], total: params[3] })) }];
+    if (sql.startsWith("INSERT INTO ar_dunning_item")) return Object.assign(letters.at(-1), { refs: params[2], balances: params[8] }) && [];
+    if (sql.includes("ar_dunning_item")) return [];
+    return insight(sql, params, client);
+  };
+  const start = async () => {
+    opStart([agencySlip(690009, 700, { vn: V(5), vstdate: "2026-09-10", debt_date: "2026-09-10" })], {});
+    db.agency = [{ pttype: "16", right_code: "SELF_AGENCY" }];
+    db.rights = [{ code: "UCS", main_hcode: null, books_ar: true }, { code: "SELF_AGENCY", main_hcode: null, books_ar: true }];
+    db.rules = [...db.rules, { right_code: "SELF_AGENCY", patient_type: "OP", loc: "any", account_code: AGENCY_OP, cap: null, debt_pct: null }];
+    db.pa = {
+      op: [1, 2, 3, 4].map((i) => ({ vn: V(i), vstdate: "2026-09-10", pttype: "10", paid_money: `${i}00.00`, an: null })),
+      ip: [{ an: PA_A, dchdate: "2026-09-25", pttype: "10", paid_money: "3000.00", finance_lock: "N" }],
+      rcpt: [{ vn: V(4), rcpno: "4:1", bill_date: "2026-09-20", total_amount: "50.00", status: "OK" }], abort: [],
+    };
+    fake.today = "2026-12-01";
+    await month("2026-09");
+    [letters, down, onRead] = [[], false, null];
+  };
+  const issue = async (...hns) => {
+    const n = db.ledger.length;
+    const res = await ISSUE(new Request("http://x", { method: "POST", body: JSON.stringify({ hns }) }));
+    if (!onRead) assert.equal(db.ledger.length, n); // ไม่ลงสมุด
+    return [res.status, await res.json()];
+  };
+  const why = (body) => body.withheld.map((w) => [w.hn, ...w.debts.map((d) => [d.ref, d.reason, d.ledger, d.his])]);
+
+  // ตรงทุกคน (รวมจ่ายบางส่วน, IP และใบ 16 ที่หน่วยงานไม่จ่าย)
+  await start();
+  let [status, body] = await issue("1001", "1003", "1004", "1005", "1006", "9999");
+  assert.deepEqual([status, body.ids.length, body.skipped, body.withheld], [200, 5, ["9999"], []]);
+  assert.deepEqual(letters.map((l) => [l.hn, l.total]).sort(), [["1001", 300], ["1003", 300], ["1004", 350], ["1005", 700], ["1006", 3000]]);
+
+  // เลือกปนกัน: รายการเดียวไม่ตรง = ไม่ออกทั้งฉบับของคนนั้น คนอื่นออกตามปกติ
+  await start();
+  Object.assign(db.pa.op[1], { pttype: "53", paid_money: "0.00" });
+  db.pa.op = db.pa.op.filter((v) => v.vn !== V(3));
+  db.pa.rcpt.push({ vn: PA_A, rcpno: "6:1", bill_date: "2026-11-20", total_amount: "1000.00", status: "OK" });
+  db.opd[0].status = "ABORT";
+  db.cancels.push({ debt_id: 690009, vn: V(5), cancel_datetime: "2026-11-30 09:00:00" });
+  [status, body] = await issue("1001", "1003", "1004", "1005", "1006");
+  assert.deepEqual([status, letters.map((l) => l.hn), why(body).sort()], [200, ["1004"], [
+    ["1001", [`PA-${V(2)}`, "mismatch", 200, 0]],
+    ["1003", [`PA-${V(3)}`, "missing", 300, null]],
+    ["1005", ["690009", "mismatch", 700, 0]],
+    ["1006", [`PA-${PA_A}`, "mismatch", 3000, 2000]],
+  ]]);
+
+  // ใบเสร็จที่ยกเลิกแล้วกลับเป็น OK: sync ลงรับซ้ำไม่ได้ สมุดยังค้าง แต่ผู้ป่วยจ่ายแล้ว
+  await start();
+  const row = db.ledger.find((l) => l.rcpno === "4:1");
+  db.ledger.push({ ...row, amount: "50.00", entry_date: "2026-10-01" });
+  assert.deepEqual(why((await issue("1004"))[1]), [["1004", [`PA-${V(4)}`, "mismatch", 400, 350]]]);
+
+  // สมุดเปลี่ยนหลังอ่าน HOSxP: ลงใบเสร็จที่ยังไม่อยู่ในผลที่อ่าน
+  await start();
+  onRead = () => { onRead = () => {}; db.ledger.push({ ...db.ledger.find((l) => l.ref === `PA-${V(3)}`), kind: "settle", amount: "-100.00", rcpno: "3:1", entry_date: "2026-12-01" }); };
+  [status, body] = await issue("1003", "1004");
+  assert.deepEqual([letters.map((l) => l.hn), why(body)], [["1004"], [["1003", [`PA-${V(3)}`, "mismatch", 200, 300]]]]);
+  // สมุดเปลี่ยนหลังอ่านยอดของหนังสือใน transaction เดียวกัน
+  await start();
+  const inner = fake.insight;
+  fake.insight = async (sql, params, client) => {
+    if (sql.includes("WHERE source = 'arrears' AND ref IN")) db.ledger.push({ ...db.ledger.find((l) => l.ref === `PA-${V(3)}`), kind: "settle", amount: "-100.00", rcpno: "3:2", entry_date: "2026-12-01" });
+    return inner(sql, params, client);
+  };
+  onRead = () => {};
+  assert.deepEqual(why((await issue("1003"))[1]), [["1003", [`PA-${V(3)}`, "changed", 200, 300]]]);
+  fake.insight = inner;
+
+  // HOSxP ล่ม: ไม่ออกเลย และไม่ถือ lock
+  await start();
+  down = true;
+  server.log.length = 0;
+  [status, body] = await issue("1001", "1004");
+  assert.deepEqual([status, letters, server.log.some((l) => l.sql.includes("ar_dunning'"))], [503, [], false]);
+  assert.ok(body.error);
 });
 
 test("ทะเบียนรายที่พัก: รายที่พักของรอบเข้า ar_case ด้วย connection ของคิว ; ล้มไม่ทำให้รอบล้มแต่ผลของรอบบอก ; รายรายใช้ SAVEPOINT ใน transaction เดียวกัน", async () => {
