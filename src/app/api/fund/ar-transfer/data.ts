@@ -244,7 +244,7 @@ SELECT (SELECT count(*) FROM lines)::int AS lines, (SELECT count(*) FROM lines W
   (SELECT count(DISTINCT s.an) FROM ar_ledger s
    JOIN ar_account a ON a.code = s.account_code AND a.settles_by_stm
    CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
-     WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+     WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
    WHERE s.kind = 'set' AND s.source = 'ipt' AND s.patient_type = 'IP' AND s.an IN (SELECT an FROM lines WHERE an IS NOT NULL) AND b.balance > 0)::int AS open`;
 
 /** hold = id -> เหตุที่ยังลงรับไม่ได้ (409) ; late = id ที่ไม่มีหนี้ให้ตัดแล้ว ลงรับด้วย receiveAccount late (lateAccount: .232/.231/3102010102.201) */

@@ -39,7 +39,7 @@ FROM (
 ) q
 LEFT JOIN ar_ledger s ON s.patient_type = q.patient_type AND s.ref = q.ref AND s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt')
 LEFT JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x WHERE x.patient_type = q.patient_type AND x.ref = q.ref
-  AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b ON true
+  AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b ON true
 ORDER BY q.status = 'pending' DESC, COALESCE(q.decided_at, q.requested_at) DESC`;
 const SET_ROW_SQL = `SELECT s.source, s.ref, s.vn, s.an, s.patient_type, s.ref_date, s.pttype, s.hipdata_code, s.hospmain, s.hospmain_chwpart, s.account_code,
   a.diff_under_code, a.clear_code

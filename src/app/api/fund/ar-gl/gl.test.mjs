@@ -132,15 +132,16 @@ test("สมุดทั่วไป (ข้อ 5, 5 ธ.ค. 2569): โอน�
   assert.match(u.error, /ยังไม่กำหนดบัญชี.*ยังไม่กำหนดสัดส่วน OP\) -1500\.00/);
 });
 
-test("แต่ละแถวอยู่ได้ไม่เกินหนึ่งช่วงของหนึ่งสมุด ; settle/diff ของ stm/manual (สมุดเงินรับ) และรับชำระค้างชำระไม่อยู่ในสมุดใดเลย", () => {
+test("แต่ละแถวอยู่ได้ไม่เกินหนึ่งช่วงของหนึ่งสมุด ; settle/diff ของ stm/manual (สมุดเงินรับ) ไม่อยู่ในสมุดใดเลย ; รับชำระจากใบเสร็จ HOSxP อยู่สมุดกลับรายการค้างชำระเท่านั้น", () => {
   for (const source of ["rcpt_debt", "ipt", "stm", "manual", "fwf", "capitation", "arrears"])
     for (const patient_type of ["OP", "IP"])
       for (const kind of ["set", "adjust", "cancel", "reverse", "diff", "settle"]) {
         const row = { entry_date: "2026-10-01", patient_type, ...g(UC, kind, "1", { source }) };
         const hits = Object.keys(GL_BOOKS).flatMap((b) => GL_BOOKS[b].blocks.filter((pick) => pick(row)).map(() => b));
         assert.ok(hits.length <= 1, `${source} ${patient_type} ${kind}: ${hits}`);
-        // ค้างชำระมีแค่ set/adjust/settle (constraint) ; รับชำระค้างชำระการเงินลงจากสมุดเงินสดของห้องเก็บเงินเอง
-        if ((source === "stm" || source === "manual" || source === "arrears") && kind === "settle") assert.deepEqual(hits, [], `${source} ${kind}`);
+        // ค้างชำระมีแค่ set/adjust/settle (constraint)
+        if (source === "arrears" && kind === "settle") assert.deepEqual(hits, ["arrears"]);
+        if ((source === "stm" || source === "manual") && kind === "settle") assert.deepEqual(hits, [], `${source} ${kind}`);
         if ((source === "stm" || source === "manual") && kind === "diff") assert.deepEqual(hits, [], `${source} ${kind}`);
         if (source === "manual" && kind === "adjust") assert.deepEqual(hits, ["general"]);
         if (source === "arrears" && kind === "set") assert.deepEqual(hits, ["sales"]);
@@ -187,4 +188,25 @@ test("หนี้ก่อน 1 ต.ค. 2569 ไม่อยู่ในไฟ
 test("รหัสบัญชีผิดรูปแบบ = ใบใช้ไม่ได้", () => {
   const bad = glVoucher("2026-10-31", [{ ...g(UC, "settle", "-5"), source: "capitation", clear_code: "4301-214", clear_short_code: null }]);
   assert.match(bad.error, /4301-214/);
+});
+
+test("กลับรายการค้างชำระ: ใบเดียววันสิ้นเดือน Dr รายได้ / Cr ลูกหนี้ แยก .106/.107 สุทธิใบเสร็จที่ยกเลิก รวมหนี้ก่อน 1 ต.ค. 2569 ไม่มีบรรทัดเงินสด ; สมดุล", () => {
+  const acc = (n, name) => ({ account_code: `1102050102.${n}`, account_name: name, revenue_code: `4301020104.${n}`, diff_under_code: null, diff_over_code: null });
+  const r = (date, patient_type, amount, o = {}) => ({ entry_date: date, patient_type, ...g(patient_type === "OP" ? acc(106, "ค้างชำระ OP") : acc(107, "ค้างชำระ IP"), "settle", amount, { source: "arrears", ...o }) });
+  const rows = [
+    r("2026-12-03", "OP", "-27800.00", { prior_ref: true }),
+    r("2026-12-15", "OP", "-3079.00", { prior_ref: true }), // หน่วยงาน 16/44
+    r("2026-12-20", "OP", "62.50"),
+    r("2026-12-22", "IP", "-330.00"),
+    r("2026-12-22", "OP", "500", { kind: "set" }),
+    r("2026-12-22", "OP", "-40", { source: "manual" }),
+  ];
+  const [v, ...rest] = glBook(rows, "arrears");
+  assert.deepEqual([rest.length, v.date, v.error, v.prior, v.dr, v.cr], [0, "2026-12-31", null, null, 31146.5, 31146.5]);
+  assert.deepEqual(v.lines.map(pick), [["1102050102.106", 0, 30816.5], ["1102050102.107", 0, 330], ["4301020104.106", 30816.5, 0], ["4301020104.107", 330, 0]]);
+  // แถวเดียวกันไม่อยู่ในสมุดอื่น
+  assert.deepEqual([glBook(rows, "sales").flatMap((x) => x.lines.map(pick)), glBook(rows, "general")], [[["1102050102.106", 500, 0], ["4301020104.106", 0, 500]], []]);
+  // ยอดเปลี่ยนหลังส่งออก (ใบเสร็จถูกเลื่อนหรือยกเลิกเข้าเดือนเดิม) = ไม่ปล่อย
+  const rec = { id: "1", kind: "arrears", key: v.date, smt_batch: null, doc_date: v.date, hash: glHash(v.lines), lines: v.lines, exported_by: "ก", exported_at: "2027-01-03 09:00", confirmed_by: null, confirmed_at: null };
+  assert.deepEqual([rows, rows.slice(1)].map((x) => bookExports("arrears", glBook(x, "arrears"), [rec])[0].state), ["again", "held"]);
 });

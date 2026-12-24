@@ -75,6 +75,8 @@ export type RefState = Omit<Entry, "kind" | "entry_date" | "amount" | "note"> & 
   touched?: boolean;
   /** คงเหลือทางบัญชีทุก source รวม diff (สตางค์) */
   total: number;
+  /** มีรับชำระจากใบเสร็จของหน่วยงาน (planAgencyPaid: source arrears ที่ ref เป็นเลขที่ลูกหนี้) รวมที่ใบเสร็จถูกยกเลิกแล้ว */
+  agency_paid?: boolean;
 };
 
 /** ผลจาก query A (rcpt_debt) */
@@ -214,6 +216,7 @@ export const HOLD_LABEL = {
   negative: "ยอดที่ลดจะทำให้คงเหลือติดลบ",
   admit: "visit นี้ admit แล้ว",
   arrears_negative: "ค้างชำระ: ยอดที่ผู้ป่วยต้องจ่ายใน HOSxP ลดลงต่ำกว่าเงินที่รับแล้ว",
+  agency_receipt: "ใบเสร็จของหน่วยงานไม่ตรงกับหนี้ หรือถูกยกเลิก",
 };
 export type HoldReason = keyof typeof HOLD_LABEL;
 /** รายที่พัก: ref = หนี้หลัก (เลขที่ลูกหนี้ OP หรือ AN) ; เก็บลง ar_sync_log จึงห้ามเพิ่ม HN ชื่อ เลขบัตร หรือยอดเงิน */
@@ -237,7 +240,9 @@ const FIX_HIS = "ตรวจข้อมูลใน HOSxP ก่อน ถ้�
 /** วิธีแก้รายที่พัก ทีละข้อ */
 /** ค้างชำระที่พัก (arrears_negative) ไม่ใช่หนี้ที่ตัดหรือปรับด้วยมือ */
 export const ARREARS_HELD_ADVICE = "ค้างชำระของผู้ป่วยที่พักไว้: ยอดที่ผู้ป่วยต้องจ่ายใน HOSxP ลดลงต่ำกว่าเงินที่รับแล้ว ให้การเงินตรวจใบเสร็จและการคืนเงิน";
-export const HELD_ADVICE = [`${FIX_HIS} หนี้ที่ปรับด้วยมือแต่ยังไม่ตัดใช้ "ดึงใหม่" ได้`, SETTLED_SYNC, ADJUST_ADVICE, ARREARS_HELD_ADVICE];
+/** เรียกเก็บหน่วยงาน (AGENCY_RIGHT) ที่พัก: ใบลูกหนี้ถูกยกเลิกแล้วแต่ลงรับชำระหรือลดหนี้เองไม่ได้ */
+export const AGENCY_HELD_ADVICE = "เรียกเก็บหน่วยงานที่พักไว้: ใบลูกหนี้ใน HOSxP ถูกยกเลิกแล้ว แต่ใบเสร็จยอดไม่เท่าหนี้ ใบเดียวตรงกับหลายหนี้ หรือใบเสร็จถูกยกเลิกภายหลัง หนี้ยังคงเดิมในสมุด ให้การเงินเทียบใบเสร็จกับใบลูกหนี้ก่อนแก้";
+export const HELD_ADVICE = [`${FIX_HIS} หนี้ที่ปรับด้วยมือแต่ยังไม่ตัดใช้ "ดึงใหม่" ได้`, SETTLED_SYNC, ADJUST_ADVICE, ARREARS_HELD_ADVICE, AGENCY_HELD_ADVICE];
 /** ป้ายของรายที่พัก: ค้างชำระแสดง VN/AN จริง */
 export const heldRefLabel = (h: { patient_type: PatientType; ref: string }) =>
   isArrearsRef(h.ref) ? `${h.patient_type === "IP" ? "AN" : "VN"} ${h.ref.slice(3)} (ค้างชำระ)` : `${h.patient_type === "IP" ? "AN" : "OP"} ${h.ref}`;
@@ -267,7 +272,8 @@ export function checkCase(
   for (const s of states) families.set(s.ref.split(":")[0], [...(families.get(s.ref.split(":")[0]) ?? []), s]);
   const of = (ref: string) => families.get(ref) ?? [];
   const found = new Set(c.rows.map((r) => r.ref));
-  const open = [...families.keys()].filter((ref) => of(ref).some((s) => s.balance || s.total));
+  // หน่วยงานจ่ายครบแล้ว (agency_paid คงเหลือ 0) HOSxP ยกเลิกใบ จึงไม่มียอดให้เทียบ
+  const open = [...families.keys()].filter((ref) => of(ref).some((s) => (s.balance && !s.agency_paid) || s.total));
   const moved = new Set([...open, ...found].filter((ref) => of(ref).some((s) => otherVn(s, c.id))));
   const missing = open.filter((ref) => !found.has(ref) && !c.cancelled.has(ref) && !moved.has(ref));
   const left = new Set(open.filter((ref) => c.cancelled.has(ref) && !moved.has(ref)));
@@ -320,7 +326,7 @@ export function caseOutcome(
 ): { warn: boolean; text: string } {
   const fmt = money ?? ((n: number) => n.toFixed(2));
   const pa = r.arrears ?? null;
-  const held = r.held.filter((h) => h !== "arrears_negative");
+  const held = r.held.filter((h) => h !== "arrears_negative" && h !== "agency_receipt");
   const entries = r.entries - (pa?.entries ?? 0);
   const gone = (key: "opd" | "ipd") => {
     const zero = r.counts[`${key}_missing_zero`] ?? 0;
@@ -331,7 +337,8 @@ export function caseOutcome(
     ...(r.counts.opd_cancel_touched ? ["ใบลูกหนี้ที่ยกเลิกใน HOSxP ลดหนี้ที่ปรับด้วยมือแล้ว ตรวจว่าคงเหลือติดลบหรือไม่ก่อนตัดหนี้"] : []),
     ...(r.counts.opd_split_kept || r.counts.ipd_split_kept ? ["การแยกหนี้ย่อยไม่ตรงกับ HOSxP แต่คงไว้ เพราะหนี้ตัดหรือปรับด้วยมือแล้ว ตรวจหนี้หลักและหนี้ย่อยก่อนตัดหนี้"] : []),
     ...(held.length ? [`พักรายการไว้ (${held.map((h) => HOLD_LABEL[h]).join(", ")}) เพราะหนี้ตัดหรือปรับด้วยมือแล้ว ${FIX_HIS} ${ADJUST_ADVICE}`] : []),
-    ...(held.length < r.held.length ? [`พักการปรับไว้ (${HOLD_LABEL.arrears_negative}) ให้การเงินตรวจใบเสร็จและการคืนเงิน`] : []),
+    ...(r.held.includes("agency_receipt") ? [`พักรายการไว้ (${HOLD_LABEL.agency_receipt}) ${AGENCY_HELD_ADVICE}`] : []),
+    ...(r.held.includes("arrears_negative") ? [`พักการปรับไว้ (${HOLD_LABEL.arrears_negative}) ให้การเงินตรวจใบเสร็จและการคืนเงิน`] : []),
     ...(r.counts.opd_differs ? [`ยอดในสมุดของใบลูกหนี้ ${r.counts.opd_differs} ใบไม่เป็นไปตาม HOSxP และกติกา ระบบไม่ได้แก้ให้ ห้ามตัดหนี้หรือขอปรับปรุงลูกหนี้จนกว่าการเงินจะตรวจใบใน HOSxP และทุกรายการของใบนั้นในสมุด`] : []),
     ...(r.counts.ipd_differs ? ["ยอดในสมุดของ AN นี้ไม่เป็นไปตาม HOSxP และกติกา ระบบไม่ได้แก้ให้ ห้ามตัดหนี้หรือขอปรับปรุงลูกหนี้จนกว่าการเงินจะตรวจ AN ใน HOSxP และทุกรายการของ AN ในสมุด"] : []),
     ...(r.counts.opd_moved ? [movedText(String(r.counts.opd_moved))] : []),
@@ -913,7 +920,7 @@ export const ARREARS_ACCOUNT: Record<PatientType, string> = { OP: "1102050102.10
 /** ร่วมจ่าย 30 บาท ไม่ตั้งค้างชำระ (เหมือน Claim) */
 export const ARREARS_SKIP_PTTYPE = "89";
 export const arrearsRef = (id: string) => `PA-${id}`;
-/** ref ของหนี้ค้างชำระ (ไม่มีฟอร์มบันทึกรับเงิน/ขอปรับปรุง เพราะรับชำระมาจากใบเสร็จ HOSxP) */
+/** ref ของหนี้ค้างชำระ ไม่รวมรับชำระของหน่วยงานที่อยู่ source เดียวกันแต่ ref เป็นเลขที่ลูกหนี้ (ไม่มีฟอร์มบันทึกรับเงิน/ขอปรับปรุง เพราะรับชำระมาจากใบเสร็จ HOSxP) */
 export const isArrearsRef = (ref: string) => ref.startsWith("PA-");
 /** ผลจาก query A/A2 (OP) หรือ B/B2 (IP) ของ sync.ts ; id = vn (OP) หรือ an (IP) */
 export type HisArrears = {
@@ -926,6 +933,12 @@ export type HisArrears = {
 };
 /** ผลจาก query C/C2: ref = rcpt_print.vn (VN หรือ AN), side = OP/IP */
 export type HisReceipt = { ref: string; rcpno: string; bill_date: string; total_amount: string | number; side: PatientType };
+/** กลุ่มสิทธิเรียกเก็บหน่วยงาน (สิทธิ 16/44) ลูกหนี้ .106/.107 */
+export const AGENCY_RIGHT = "SELF_AGENCY";
+/** ผลจาก AGENCY_PAY_SQL: ใบลูกหนี้ที่ยกเลิกคู่กับใบเสร็จ OK ของ vn/สิทธิเดียวกันที่ออกหลังยกเลิกในวันเดียวกัน (แถวซ้ำได้ เพราะ rcpt_debt_cancel มี debt_id ซ้ำ) */
+export type HisAgencyPay = { debt_id: string | number; pttype: string | null; rcpno: string; bill_date: string; total_amount: string | number };
+/** แถว ar_ledger ที่ planAgencyPaid ใช้ (AGENCY_ROWS_SQL): settle ของ source arrears ของหนี้หรือใบเสร็จนั้น และ cancel ของหนี้ */
+export type AgencyRow = { kind: string; ref: string; amount: string | number; rcpno: string | null; entry_date: string };
 /** ผลจาก query D */
 export type HisAbort = { rcpno: string; abort_date: string | null };
 /** แถว ar_ledger source arrears ของ ref ; entry_date = วันเดิมก่อนถูกเลื่อนจากงวดปิด (รับชำระ = วันที่ใบเสร็จ) */
@@ -943,10 +956,57 @@ export function arrearsOwed(r: HisArrears, counted = 0): number {
   return Math.max(toCents(r.paid_money) - toCents(r.rcpt_before) + counted, 0);
 }
 
+/**
+ * หน่วยงานจ่ายหนี้เรียกเก็บ (AGENCY_RIGHT): HOSxP ยกเลิกใบลูกหนี้แล้วออกใบเสร็จ จึงลงรับชำระวันที่ใบเสร็จ ไม่ใช่ยกเลิกหนี้ (การเงิน 24 ธ.ค. 2569)
+ * ลงเป็น source arrears kind settle ref = เลขที่ลูกหนี้ (ไม่ใช่ PA-) + rcpno ; ใบเสร็จที่ยกเลิกภายหลัง planArrears กลับรายการแบบเดียวกับค้างชำระ
+ * เรียกใต้ lock ก่อน planCancels ; handled = หนี้ที่ห้ามส่งให้ planCancels ; ไม่พบใบเสร็จ = ไม่อยู่ใน handled จึงยกเลิกตามเดิม
+ * - ตรง = มีใบเดียวที่ยอดเท่าคงเหลือ และใบนั้นไม่ตรงกับหนี้อื่น ; ไม่ตรง = พัก (agency_receipt) ไม่ลงอะไร
+ * - ลงยกเลิกไปก่อนพบใบเสร็จ (รอบที่อ่านระหว่างยกเลิกกับออกใบเสร็จ) = reopen กลับรายการวันเดียวกับแถวยกเลิก แล้วลงรับชำระ
+ * - ใบเสร็จที่ลงกับค้างชำระ PA- แล้วไม่ใช้ซ้ำ
+ */
+export function planAgencyPaid(cancels: HisCancel[], pays: HisAgencyPay[], states: Map<string, RefState>, rows: AgencyRow[], held: HeldMap = new Map()) {
+  const entries: ArrearsEntry[] = [];
+  const reopen: Entry[] = [];
+  const handled = new Set<string>();
+  const hold = (s: RefState) => held.set(familyKey(s), { patient_type: s.patient_type, ref: s.ref, reason: "agency_receipt" });
+  const posted = new Map(rows.flatMap((r) => (r.rcpno ? [[r.rcpno, r.ref] as const] : [])));
+  const found: { s: RefState; owed: number; cancel?: AgencyRow; equal: HisAgencyPay[] }[] = [];
+  for (const ref of new Set(cancels.map((c) => String(c.debt_id)))) {
+    const s = states.get(ref);
+    if (!s) continue;
+    if (s.agency_paid) handled.add(ref); // เคยลงรับชำระแล้ว ไม่ลงยกเลิกทับ แม้ใบเสร็จถูกยกเลิก
+    if (s.agency_paid && !s.total) continue;
+    const mine = new Map(pays.filter((p) => String(p.debt_id) === ref && blank(p.pttype) === blank(s.pttype) && posted.get(p.rcpno) !== ref && !isArrearsRef(posted.get(p.rcpno) ?? ""))
+      .map((p) => [p.rcpno, p]));
+    const cancel = s.cancelled && !s.total ? rows.find((r) => r.kind === "cancel" && r.ref === ref) : undefined;
+    const owed = s.total - (cancel ? toCents(cancel.amount) : 0);
+    if (!mine.size || !owed) {
+      if (s.agency_paid) hold(s);
+      else if (mine.size && s.settled) handled.add(ref); // บันทึกรับเงินเองครบแล้ว
+      continue;
+    }
+    handled.add(ref);
+    found.push({ s, owed, cancel, equal: [...mine.values()].filter((p) => toCents(p.total_amount) === owed) });
+  }
+  const claims = new Map<string, number>();
+  for (const f of found) for (const p of f.equal) claims.set(p.rcpno, (claims.get(p.rcpno) ?? 0) + 1);
+  for (const { s, owed, cancel, equal } of found) {
+    const [p] = equal;
+    if (equal.length !== 1 || claims.get(p.rcpno)! > 1 || posted.has(p.rcpno) || states.get(crRef(s.ref))?.total) {
+      hold(s);
+      continue;
+    }
+    if (cancel) reopen.push(follow(s, "reverse", day(cancel.entry_date), owed, "พบใบเสร็จของหน่วยงาน ลงเป็นรับชำระแทนยกเลิก"));
+    entries.push({ ...follow(s, "adjust", day(p.bill_date), -owed, "หน่วยงานชำระหนี้"), source: "arrears", kind: "settle", rcpno: p.rcpno });
+  }
+  return { entries, reopen, handled };
+}
+
 type ArrearsState = { set: ArrearsRow; booked: number; total: number; posted: Map<string, { cents: number; date: string }>; voided: Set<string> };
 function arrearsStates(rows: ArrearsRow[]) {
   const out = new Map<string, ArrearsState>();
-  for (const r of rows) if (r.kind === "set") out.set(r.ref, { set: r, booked: 0, total: 0, posted: new Map(), voided: new Set() });
+  // รับชำระของหน่วยงาน (ref = เลขที่ลูกหนี้) ไม่มีแถว set ใน source นี้ ใช้แถวรับชำระเป็นต้นแบบของการกลับรายการ
+  for (const r of rows) if (r.kind === "set" || !isArrearsRef(r.ref)) out.set(r.ref, { set: r, booked: 0, total: 0, posted: new Map(), voided: new Set() });
   for (const r of rows) {
     const s = out.get(r.ref);
     if (!s) continue;
@@ -965,11 +1025,14 @@ function arrearsStates(rows: ArrearsRow[]) {
  * - receipts: ลงรับชำระเฉพาะ ref ที่มีหนี้ในสมุดหรือตั้งในรอบนี้ และออกหลังวันของหนี้ ; ref ที่ไม่มีหนี้ข้าม (ตั้งภายหลังจะอ่านใบของ ref นั้นใหม่)
  * - aborts: กลับรายการใบที่ลงไว้ ; whole = ref ที่ receipts มีทุกใบ OK ของ ref (ดึงรายราย) ใบที่ลงไว้แต่ไม่อยู่ใน receipts = ถูกยกเลิก ลงวันนี้
  * ลดหนี้ที่รับชำระแล้วจนคงเหลือ (รวมรับชำระในรอบนี้) ติดลบ = ไม่ลงการปรับนั้น พักไว้ใน held (reason negative) ; รับชำระและกลับรายการลงเสมอเพราะเป็นเงินจริง
+ * ใบเสร็จของหน่วยงาน (planAgencyPaid) ที่ถูกยกเลิก: กลับรายการใน ref เดียวกัน หนี้กลับมาค้าง และพักให้คนตรวจ (agency_receipt)
+ * agency = VN ที่ยังมีหนี้เรียกเก็บหน่วยงานในสมุด (AGENCY_VN_SQL): จ่ายแล้ว HOSxP ย้ายยอดไป paid_money จึงข้ามทั้ง VN ไม่ตั้งและรับชำระซ้ำ
+ *   shortcut: VN ที่มีทั้งหนี้หน่วยงานและค้างชำระของผู้ป่วยเอง ส่วนของผู้ป่วยไม่ถูกตั้ง ปรับ หรือรับชำระ ; แก้เมื่อพบจริง
  * วันของหนี้ใน HOSxP เลื่อนช้ากว่าวันที่ตั้งไว้: ใบเสร็จที่ลงรับชำระแล้วแต่ตอนนี้ออกถึงวันของหนี้ (อยู่ใน rcpt_before) บวกกลับเข้ายอดตั้ง เงินจึงไม่ถูกหักสองครั้ง
  * shortcut: วันของหนี้ที่เลื่อนเร็วขึ้น ใบเสร็จระหว่างวันใหม่กับวันเดิมไม่ลงรับชำระ (ยอดค้างสูงเกิน) เพราะรับชำระเทียบวันในสมุด ; แก้เมื่อพบจริง
  */
 export function planArrears(
-  p: { his: HisArrears[]; rows: ArrearsRow[]; receipts?: HisReceipt[]; aborts?: HisAbort[]; window?: { patient_type: PatientType; from: string; to: string }; whole?: Set<string> },
+  p: { his: HisArrears[]; rows: ArrearsRow[]; receipts?: HisReceipt[]; aborts?: HisAbort[]; window?: { patient_type: PatientType; from: string; to: string }; whole?: Set<string>; agency?: Set<string> },
   today: string, held: HeldMap = new Map(),
 ): ArrearsEntry[] {
   const states = arrearsStates(p.rows);
@@ -986,6 +1049,7 @@ export function planArrears(
     const ref = arrearsRef(r.id);
     if (seen.has(ref)) continue;
     seen.add(ref);
+    if (p.agency?.has(r.id)) continue;
     const s = states.get(ref);
     const counted = s && r.ref_date ? sumOf([...s.posted].filter(([n, x]) => !s.voided.has(n) && x.date <= day(r.ref_date!)).map(([, x]) => x.cents)) : 0;
     const target = arrearsOwed(r, counted);
@@ -1007,6 +1071,7 @@ export function planArrears(
   for (const r of p.receipts ?? []) {
     const ref = arrearsRef(r.ref);
     ok.set(ref, (ok.get(ref) ?? new Set()).add(r.rcpno));
+    if (p.agency?.has(r.ref)) continue;
     const base = states.get(ref)?.set ?? born.get(ref);
     const s = states.get(ref);
     const cents = toCents(r.total_amount);
@@ -1021,6 +1086,7 @@ export function planArrears(
     if (voided.has(rcpno) || s.voided.has(rcpno) || !s.posted.has(rcpno)) return;
     voided.add(rcpno);
     money.push(entry(s.set, "settle", date, s.posted.get(rcpno)!.cents, "ยกเลิกใบเสร็จ", rcpno));
+    if (!isArrearsRef(s.set.ref)) held.set(familyKey(s.set), { patient_type: s.set.patient_type, ref: s.set.ref, reason: "agency_receipt" });
   };
   for (const a of p.aborts ?? []) for (const s of states.values()) if (s.posted.has(a.rcpno)) unpost(s, a.rcpno, a.abort_date ?? today);
   for (const ref of p.whole ?? []) {

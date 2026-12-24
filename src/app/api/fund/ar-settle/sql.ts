@@ -51,7 +51,7 @@ CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance, bool_or(x.source <> s.sourc
     COALESCE(bool_or(x.kind = 'cancel'), false) AS cancelled,
     COALESCE(bool_or(x.source = s.source AND x.kind = 'reverse' AND x.note = $3), false) AS admit_reversed
   FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt')
   AND ((s.patient_type = 'OP' AND s.vn = ANY($1::text[])) OR (s.patient_type = 'IP' AND s.an = ANY($2::text[])))`;
 // S4 หนี้ใน REP ที่ STM ไฟล์นี้จ่าย (stm_summary.rep_no) REP ผ่านแล้ว แต่ไม่มีบรรทัดในไฟล์ และยังคงเหลือ ($1 = stm_file_id) แยก OP/IP ให้ใช้ index vn/an
@@ -68,7 +68,7 @@ FROM rep_row rr
 JOIN ar_ledger s ON s.kind = 'set' AND ${src} = ${rep}
 JOIN ar_account a ON a.code = s.account_code AND a.settles_by_stm
 CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
 WHERE rr.scheme = (SELECT scheme FROM f)
   AND rr.rep_no IN (SELECT rep_no FROM stm_summary WHERE stm_file_id = $1)
   AND rr.patient_type = '${pt}' AND cardinality(rr.error_codes) = 0

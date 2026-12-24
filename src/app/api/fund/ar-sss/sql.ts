@@ -9,7 +9,7 @@ export const SSS_DEBTS_SQL = `SELECT s.patient_type, s.ref, s.vn, s.an, s.ref_da
 FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT
   COALESCE(SUM(x.amount) FILTER (WHERE x.source = s.source AND x.kind <> 'diff'), 0) AS charge,
-  SUM(x.amount) FILTER (WHERE x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) AS balance,
+  SUM(x.amount) FILTER (WHERE x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) AS balance,
   COALESCE(bool_or(x.source <> s.source AND x.kind IN ('settle', 'diff')), false) AS settled
   FROM ar_ledger x WHERE x.patient_type = s.patient_type AND x.ref = s.ref) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt') AND s.account_code = ANY($1::text[])

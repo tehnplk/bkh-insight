@@ -4,9 +4,9 @@ import { insightTransaction } from "@/lib/db";
 import { formatBaht } from "@/lib/number-format";
 import { formatThaiDate, todayIso } from "@/lib/thai-date";
 import { badRequest, unauthorized } from "../_lib/fund";
-import { monthRange } from "../ar-sync/ledger";
+import { isArrearsRef, monthRange } from "../ar-sync/ledger";
 import { bookExports, bookMissing, type GlBookExport } from "./books";
-import { GL_BOOKS, GL_START, glBook, type GlBook, type GlRow } from "./gl";
+import { GL_ARREARS_WARN, GL_BOOKS, GL_START, glBook, type GlBook, type GlRow } from "./gl";
 import { thaiTime, type GlExport } from "./receipt/history";
 import { HISTORY_SQL, INSERT_SQL, beginSnapshot, lockHistory, receiptError } from "./receipt/sql";
 import { filePath, statusText } from "./receipt/summary";
@@ -25,12 +25,18 @@ SELECT r.released_on::text, '', NULL, NULL, 'release', 'fwf', NULL, NULL, NULL, 
 FROM fwf_card_release r JOIN fwf_card c ON c.id = r.card_id JOIN fwf_card_type t ON t.id = c.card_type_id
 WHERE r.released_on BETWEEN $1 AND $2 GROUP BY r.released_on, t.op_pct`;
 
+// ใบเสร็จที่รวมอยู่ในใบกลับรายการค้างชำระ (แถวเดียวกับที่สมุด arrears เลือก) ให้บัญชีเทียบกับรายงานลูกหนี้ค้างชำระ ; ไม่มีชื่อ HN หรือเลขบัตร
+const RECEIPTS_SQL = `SELECT rcpno, entry_date::text AS entry_date, patient_type, vn, an, ref, account_code, -amount AS amount
+FROM ar_ledger WHERE source = 'arrears' AND kind = 'settle' AND entry_date BETWEEN $1 AND $2 ORDER BY entry_date, id`;
+type Receipt = { rcpno: string; entry_date: string; patient_type: string; vn: string | null; an: string | null; ref: string; account_code: string; amount: string };
+
 type SummaryRow = { thai: string; date: string; book: string; status: string; budget?: string; note?: string; n?: number; dr?: number; cr?: number; file?: string; prior?: string };
 const lineText = (v: GlBookExport["prior"]) =>
   v ? [...v.lines.map((l) => `${l.code} ${l.dr ? `Dr ${formatBaht(l.dr)}` : `Cr ${formatBaht(l.cr)}`}`), v.error].filter(Boolean).join(", ") : "";
 
 /**
- * POST { month: "YYYY-MM", book: "sales" | "general" } → zip ของ Excel ใบละวัน (หัว AccCode1/AccName1/Dr1/Cr1 ตรงตาราง TB1 ของโปรแกรม GL) + summary.xlsx
+ * POST { month: "YYYY-MM", book: "sales" | "general" | "arrears" } → zip ของ Excel ใบละวัน (หัว AccCode1/AccName1/Dr1/Cr1 ตรงตาราง TB1 ของโปรแกรม GL) + summary.xlsx
+ * arrears = ใบเดียววันสิ้นเดือน (เดือนที่จบแล้วเท่านั้น) และแนบรายการใบเสร็จ receipts.xlsx
  * กันนำเข้าซ้ำแบบสมุดเงินรับ (gl_receipt_export kind = book, key = วันที่): ใบใหม่อยู่ new/ และบันทึกประวัติ, เคยส่งออกยอดเดิมยังไม่ยืนยันอยู่ already-exported/,
  * นำเข้าแล้ว/ยอดเปลี่ยน/ใช้ไม่ได้อยู่ใน summary เท่านั้น ; REPEATABLE READ + lock ประวัติก่อน SELECT แรก แล้วบันทึกก่อน COMMIT (ไม่ได้ zip = ส่งออกใหม่ได้ไฟล์เดิม)
  */
@@ -42,16 +48,19 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const month = typeof body?.month === "string" ? body.month : "";
   const book = body?.book as GlBook;
-  if (typeof book !== "string" || !Object.hasOwn(GL_BOOKS, book)) return badRequest("book ต้องเป็น sales หรือ general");
+  if (typeof book !== "string" || !Object.hasOwn(GL_BOOKS, book)) return badRequest("book ต้องเป็น sales, general หรือ arrears");
   const range = monthRange(month, todayIso());
   if (!range) return badRequest("month ต้องเป็น YYYY-MM ตั้งแต่ 2025-10 ถึงเดือนปัจจุบัน");
   if (month < GL_START.slice(0, 7)) return badRequest(`ส่งออก GL ได้ตั้งแต่งวด ${formatThaiDate(GL_START)} เพราะก่อนนั้นการเงินลง GL ด้วยวิธีเดิมแล้ว`);
+  const arrears = book === "arrears";
+  if (arrears && month >= todayIso().slice(0, 7)) return badRequest("กลับรายการค้างชำระได้เมื่อจบเดือนแล้ว เพราะรวมใบเสร็จทั้งเดือนเป็นใบเดียว");
   const { label, book: bookNo, note, file } = GL_BOOKS[book];
   try {
     return await insightTransaction(async (tx) => {
       await beginSnapshot(tx);
       await lockHistory(tx);
       const rows = await tx<GlRow>(SQL, [range.from, range.to, GL_START]);
+      const receipts = arrears ? await tx<Receipt>(RECEIPTS_SQL, [range.from, range.to]) : [];
       const history = await tx<GlExport>(HISTORY_SQL);
       const vouchers = glBook(rows, book);
       const exports = bookExports(book, vouchers, history);
@@ -64,7 +73,7 @@ export async function POST(request: Request) {
         ...exports.map((v) => ({
           thai: formatThaiDate(v.date), date: v.date, book: bookNo, budget: "4 เงินบำรุง", note,
           n: v.lines.length, dr: v.dr, cr: v.cr, file: filePath(v),
-          status: `${statusText(v, "ใบสำคัญของวันนี้")}${v.prior ? " · มีรายการหนี้ก่อน 1 ต.ค. 2569 ที่ไม่อยู่ในไฟล์ ให้การเงินตรวจ" : ""}`,
+          status: `${statusText(v, "ใบสำคัญของวันนี้")}${v.prior ? " · มีรายการหนี้ก่อน 1 ต.ค. 2569 ที่ไม่อยู่ในไฟล์ ให้การเงินตรวจ" : ""}${arrears ? ` · ${GL_ARREARS_WARN}` : ""}`,
           prior: lineText(v.prior),
         })),
         ...missing.map((h) => ({
@@ -76,6 +85,20 @@ export async function POST(request: Request) {
       const response = await buildInTime((async () => {
         const zip = new JSZip();
         for (const v of [...fresh, ...again]) await addVoucher(zip, filePath(v), v.lines);
+        if (arrears)
+          zip.file("receipts.xlsx", await xlsxBuffer("receipts.xlsx", [
+            { key: "no", header: "ใบเสร็จ (เล่ม/เลขที่)", width: 18 },
+            { key: "thai", header: "วันที่ลงบัญชี", width: 14 },
+            { key: "type", header: "ประเภท", width: 22 },
+            { key: "side", header: "OP/IP", width: 8 },
+            { key: "id", header: "VN/AN", width: 16 },
+            { key: "account_code", header: "บัญชีลูกหนี้", width: 18 },
+            { key: "amount", header: "รับชำระ (บาท)", width: 16, type: "money" },
+            { key: "note", header: "หมายเหตุ", width: 18 },
+          ], receipts.map((x) => ({
+            no: x.rcpno.replace(":", "/"), thai: formatThaiDate(x.entry_date), type: isArrearsRef(x.ref) ? "ค้างชำระของผู้ป่วย" : "เรียกเก็บหน่วยงาน",
+            side: x.patient_type, id: x.vn ?? x.an, account_code: x.account_code, amount: x.amount, note: Number(x.amount) < 0 ? "ยกเลิกใบเสร็จ" : "",
+          }))));
         zip.file("summary.xlsx", await xlsxBuffer<SummaryRow>("summary.xlsx", [
           { key: "thai", header: "วันที่ (พ.ศ.)", width: 14 },
           { key: "date", header: "วันที่บัญชี", width: 12 },

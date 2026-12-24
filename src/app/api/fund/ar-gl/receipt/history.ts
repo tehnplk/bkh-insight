@@ -8,9 +8,9 @@ import type { GlLine } from "../gl";
 
 /**
  * receipt = ใบเสร็จเงินโอน, diff = ไฟล์ปิดส่วนต่าง, manual = รับเงินที่บันทึกเอง (สมุดเงินรับทั้งสามชนิด) ; sales/general = สมุดขาย/สมุดทั่วไป (GlBook)
- * (migration 202612041200 เพิ่ม manual/sales/general)
+ * (migration 202612041200 เพิ่ม manual/sales/general, 202612241010 เพิ่ม arrears = กลับรายการค้างชำระสิ้นเดือน)
  */
-export type GlExportKind = "receipt" | "diff" | "manual" | "sales" | "general";
+export type GlExportKind = "receipt" | "diff" | "manual" | "sales" | "general" | "arrears";
 /** new = ปล่อยครั้งแรก, again = เคยส่งออกยอดเดิมและยังไม่ยืนยันนำเข้า (โหลดซ้ำได้), imported = ยืนยันนำเข้าแล้ว, held = ไม่ปล่อย */
 export type GlState = "new" | "again" | "imported" | "held";
 /** record ที่ยังไม่ยกเลิก ; key = เลขที่ใบเสร็จ หรือวันที่ของไฟล์ปิดส่วนต่าง/สมุดขาย/สมุดทั่วไป ; smt_batch = ชุดโอนเดิมของ SMT (เฉพาะใบเสร็จ) ; เวลาเป็น "YYYY-MM-DD HH24:MI" เวลาไทย */

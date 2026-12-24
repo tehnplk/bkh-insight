@@ -30,7 +30,7 @@ const DEBTS_SQL = `SELECT s.ref, s.vn, s.an, s.patient_type, s.ref_date::text AS
   s.hospmain_type, s.account_code, b.balance
 FROM ar_ledger s
 CROSS JOIN LATERAL (SELECT SUM(x.amount) AS balance FROM ar_ledger x
-  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation')) b
+  WHERE x.patient_type = s.patient_type AND x.ref = s.ref AND x.source IN (s.source, 'stm', 'manual', 'fwf', 'capitation', 'arrears')) b
 WHERE s.kind = 'set' AND s.source IN ('rcpt_debt', 'ipt') AND s.account_code = ANY($1::text[]) AND s.ref_date BETWEEN $2::date AND $3::date AND b.balance > 0
 ORDER BY s.ref_date, s.ref`;
 // pool ของบัญชีรายได้ $1: รับโอนที่ลงรับแล้ว (ไม่ยกเลิก) ตามวันที่ใบเสร็จ ต้นปีงบ $2 ถึงสิ้นเดือน $3 ; ใช้แล้ว = settle ของทุกชุดในปีงบที่ตัดกับบัญชีนี้

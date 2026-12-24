@@ -53,7 +53,7 @@ function groupByFiscalYear(months: string[]) {
 function syncResult(log: SyncLog) {
   const c = log.counts;
   const n = (k: string) => formatCount(c[k] ?? 0);
-  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกช่วงที่ดึง ${n("opd_outside_set")} ใบ (รวมในตั้งหนี้ใหม่ OPD แล้ว)` : ""}${arrearsSummary(c, formatCount)}${log.held ? ` · พักไว้ ${formatCount(log.held.total)} ราย` : ""}`;
+  return `ตั้งหนี้ใหม่ OPD ${n("opd_set")} IPD ${n("ipd_set")} · ปรับปรุง ${formatCount((c.opd_adjust ?? 0) + (c.ipd_adjust ?? 0))} · ยกเลิก ${n("opd_cancel")}${c.opd_agency_paid ? ` · หน่วยงานชำระ ${n("opd_agency_paid")}` : ""} · กลับรายการ ${formatCount((c.opd_reverse ?? 0) + (c.ipd_reverse ?? 0))}${c.stm_settle ? ` · รับชำระตาม STM ${n("stm_settle")}` : ""}${c.stm_unmatched ? ` (STM ที่ไม่พบลูกหนี้ที่ตัดได้ ${n("stm_unmatched")})` : ""}${c.opd_outside_set ? ` · ตั้งใหม่จากใบนอกช่วงที่ดึง ${n("opd_outside_set")} ใบ (รวมในตั้งหนี้ใหม่ OPD แล้ว)` : ""}${arrearsSummary(c, formatCount)}${log.held ? ` · พักไว้ ${formatCount(log.held.total)} ราย` : ""}`;
 }
 
 function SyncButton({ onDone }: { onDone: (log: SyncLog | null, error?: string) => void }) {
