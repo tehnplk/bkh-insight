@@ -248,7 +248,7 @@ export const heldRefLabel = (h: { patient_type: PatientType; ref: string }) =>
   isArrearsRef(h.ref) ? `${h.patient_type === "IP" ? "AN" : "VN"} ${h.ref.slice(3)} (ค้างชำระ)` : `${h.patient_type === "IP" ? "AN" : "OP"} ${h.ref}`;
 /** ตัวนับค้างชำระของรอบดึงยอด (ต่อท้ายสรุปผล) ; ไม่มีค่า = "" */
 export function arrearsSummary(c: Record<string, number>, n: (v: number) => string): string {
-  const parts = ([["set", "ตั้ง"], ["adjust", "ปรับ"], ["receipt", "รับชำระ"], ["receipt_void", "กลับรายการ"]] as const).filter(([k]) => c[`arrears_${k}`]);
+  const parts = ([["set", "ตั้ง"], ["adjust", "ปรับ"], ["receipt", "รับชำระ"], ["receipt_void", "กลับรายการ"], ["missing", "HOSxP ไม่ส่งมา (คงยอดเดิม)"]] as const).filter(([k]) => c[`arrears_${k}`]);
   return parts.length ? ` · ค้างชำระ ${parts.map(([k, t]) => `${t} ${n(c[`arrears_${k}`])}`).join(" ")}` : "";
 }
 /** แถวจาก HOSxP ที่ checkCase ใช้เทียบ: amount = ยอดเป็นสตางค์, admit = visit admit แล้ว (OP) */
