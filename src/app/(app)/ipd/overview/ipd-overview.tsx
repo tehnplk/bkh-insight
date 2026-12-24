@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Chart } from "chart.js";
 import { ArrowDown, ArrowUp, BedDouble, CalendarDays, CalendarX, CircleAlert, Gauge, HeartPulse, Hourglass, Minus, Printer, Scale } from "lucide-react";
 import { DataTableToggle, MultiTrendChart, RankedBarChart, type RankedItem, type TrendSeries } from "@/components/charts/charts";
 import { MultiSelect } from "@/components/multi-select/multi-select";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
+import { printCss, usePrint } from "@/components/print-report/print-report";
 import { StackedBarChart } from "@/components/stacked-bar-chart/stacked-bar-chart";
 import { formatCount } from "@/lib/number-format";
 import { storageUser, usePersistedFilter } from "@/lib/persisted-filter";
@@ -27,24 +27,6 @@ const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const btn = `inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover ${focusRing}`;
 /** การ์ดลอยบนพื้น bg-background แบบหน้าแรก */
 const card = "rounded-2xl bg-surface shadow-sm ring-1 ring-line/60";
-
-// ตอนพิมพ์: ซ่อน sidebar/topbar ของ AppShell (แบบ /fund/ar-report) ให้เหลือ <main> ; สีพิมพ์ตามจอ ; การ์ด/แถวไม่ขาดกลางหน้า
-// ปุ่ม ตัวเลือกมุมมอง และปุ่มตารางข้อมูลของกราฟไม่พิมพ์ ; กราฟแท่งซ้อนปลดความกว้างขั้นต่ำ (เลื่อนแนวนอนบนจอ) ให้พอดีกระดาษ
-const PRINT_CSS = `@media print {
-  @page { size: A4 portrait; margin: 12mm; }
-  html { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  html, body { height: auto !important; background: var(--surface) !important; }
-  :has(> #main) > :not(#main), :has(> aside + div > #main) > aside { display: none !important; }
-  :has(> #main), :has(> aside + div > #main) { display: block !important; height: auto !important; overflow: visible !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
-  #main { overflow: visible !important; padding: 0 !important; }
-  #ipd-report section, #ipd-report dl > div, #ipd-report tr { break-inside: avoid; }
-  #ipd-report button, #ipd-report [role="radiogroup"], #ipd-report a[download] { display: none !important; }
-  #ipd-report .overflow-x-auto { overflow: visible !important; }
-  #ipd-report .overflow-x-auto > [style*="min-width"] { min-width: 0 !important; }
-  #ipd-report canvas { max-width: 100% !important; height: auto !important; }
-}`;
-/** ความกว้างกราฟตอนพิมพ์: A4 ขอบ 12 มม. เหลือ 186 มม. (96 px/นิ้ว) ลบ padding การ์ด p-5 สองข้าง ; ทุกการ์ดเต็มความกว้างเพราะกระดาษแคบกว่า breakpoint md */
-const PRINT_CHART_W = Math.floor((186 / 25.4) * 96) - 40;
 
 const adjrwText = (n: number) => f2.format(n);
 const cmiText = (n: number | null) => (n === null ? "–" : f4.format(n));
@@ -737,41 +719,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
     },
     [sp, pathname, wards, allWards],
   );
-  // พิมพ์: กระดาษเป็นธีมสว่างเสมอ (ปุ่มพิมพ์สลับก่อนเปิดหน้าพิมพ์ ให้กราฟวาดใหม่ด้วยสีสว่างทัน ; Ctrl+P สลับตอน beforeprint ซึ่ง HTML ทันแต่กราฟอาจยังเป็นสีธีมมืด)
-  // canvas ไม่ resize เองตอนพิมพ์ จึงตั้งขนาดกราฟเป็นความกว้างกระดาษใน beforeprint แล้วคืนขนาดอัตโนมัติใน afterprint (แนวทาง chart.js)
-  const wasDark = useRef(false);
-  const toLight = useCallback(() => {
-    const html = document.documentElement;
-    if (html.dataset.theme !== "dark") return;
-    wasDark.current = true;
-    html.dataset.theme = "light";
-  }, []);
-  useEffect(() => {
-    const before = () => {
-      toLight();
-      for (const c of Object.values(Chart.instances)) {
-        c.stop();
-        c.resize(PRINT_CHART_W, c.height);
-        c.update("none");
-      }
-    };
-    const after = () => {
-      for (const c of Object.values(Chart.instances)) c.resize();
-      if (wasDark.current) document.documentElement.dataset.theme = "dark";
-      wasDark.current = false;
-    };
-    window.addEventListener("beforeprint", before);
-    window.addEventListener("afterprint", after);
-    return () => {
-      window.removeEventListener("beforeprint", before);
-      window.removeEventListener("afterprint", after);
-    };
-  }, [toLight]);
-  const print = async () => {
-    toLight();
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    window.print();
-  };
+  const print = usePrint();
   const filters = data
     ? [
         funds.length ? `กองทุน: ${funds.map((c) => data.funds.find((f) => f.code === c)?.name ?? c).join(", ")}` : "",
@@ -844,7 +792,7 @@ export function IpdOverview({ title }: { title: ReactNode }) {
 
   return (
     <>
-      <style>{PRINT_CSS}</style>
+      <style>{printCss("ipd-report")}</style>
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         {title}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">

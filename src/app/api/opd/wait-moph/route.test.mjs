@@ -1006,5 +1006,5 @@ autoTest("GET ตั้งค่า: ทุกคนที่ login เห็น
   assert.deepEqual([g.status, g.body.schedule, g.body.next, g.body.last], [200, null, null, null]);
   assert.match(g.body.error, /202612221800_opd_wait_moph_schedule\.sql/);
   t.his = () => t.rows;
-  assert.equal((await get()).status, 200);
+  assert.equal((await get(dayBefore(D))).status, 200);
 });

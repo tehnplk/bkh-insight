@@ -651,13 +651,14 @@ export function RankedBarChart({
 }: {
   items: RankedItem[];
   ariaLabel: string;
-  onSelect: (item: RankedItem) => void;
+  /** คลิก/Enter ที่แท่งซึ่งมี href ; ไม่ส่ง = กราฟอ่านอย่างเดียว */
+  onSelect?: (item: RankedItem) => void;
 }) {
   const theme = useChartTheme();
   const select = useCallback(
     (i: number) => {
       const it = items[i];
-      if (it?.href) onSelect(it);
+      if (it?.href) onSelect?.(it);
     },
     [items, onSelect],
   );
@@ -768,7 +769,7 @@ export function RankedBarChart({
     <div
       tabIndex={0}
       role="group"
-      aria-label={`${ariaLabel} ใช้ลูกศรขึ้นลงเพื่ออ่านค่า กด Enter เพื่อดูรายการ`}
+      aria-label={`${ariaLabel} ใช้ลูกศรขึ้นลงเพื่ออ่านค่า${onSelect ? " กด Enter เพื่อดูรายการ" : ""}`}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
       className={`relative ${focusRing}`}

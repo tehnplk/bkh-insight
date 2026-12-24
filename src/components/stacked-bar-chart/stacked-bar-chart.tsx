@@ -3,10 +3,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BarController, BarElement, CategoryScale, Chart, LinearScale, Tooltip, type ScriptableContext } from "chart.js";
+import { BarController, BarElement, CategoryScale, Chart, LinearScale, LineController, LineElement, PointElement, Tooltip, type ScriptableContext } from "chart.js";
 
 // legend เป็น HTML ของเราเอง (ขึ้นบรรทัดใหม่ได้ มีข้อความรอง) จึงไม่ register Legend ของ chart.js
-Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip);
+Chart.register(BarController, BarElement, CategoryScale, LinearScale, LineController, LineElement, PointElement, Tooltip);
 
 export type StackedBarSeries = {
   key: string;
@@ -33,8 +33,8 @@ export type StackedBarChartProps = {
   categories: StackedBarCategory[];
   /** เรียงจากล่างขึ้นบนของแท่ง หรือซ้ายไปขวาเมื่อ stacked = false (ลำดับเดียวกับ legend) */
   series: StackedBarSeries[];
-  /** values[category][series] ค่าไม่ติดลบ */
-  values: number[][];
+  /** values[category][series] ค่าไม่ติดลบ ; null = ไม่มีข้อมูล (ไม่วาด ตารางแสดงขีด) */
+  values: (number | null)[][];
   /** รูปแบบตัวเลขใน tooltip และตาราง */
   format: (n: number) => string;
   /** ค่าเป็นจำนวนนับ: tick แกน y เป็นจำนวนเต็ม */
@@ -45,6 +45,12 @@ export type StackedBarChartProps = {
   stacked?: boolean;
   /** ความสูงของพื้นที่กราฟ (px) ค่าเริ่มต้น 260 */
   height?: number;
+  /** เส้นทับแท่ง หน่วยเดียวกับแท่ง ค่าต่อ category (null = เว้นช่วง) มีคอลัมน์ในตารางด้วย ; ผู้เรียกต้อง memo */
+  line?: { label: string; color: string; values: (number | null)[] };
+  /** เส้นประเป้าหมายค่าเดียวทั้งกราฟ ; ผู้เรียกต้อง memo */
+  target?: { label: string; value: number };
+  /** ผลรวมของ series ไม่มีความหมาย (เช่น ค่าเฉลี่ย หรือมี series เดียว): ไม่แสดง "รวม", 0 เป็นค่าจริง ไม่ใช่ขีด และแกน y แสดงเลขเต็มไม่ใช้ K */
+  noTotal?: boolean;
 };
 
 const DEFAULT_HEIGHT = 260;
@@ -94,6 +100,9 @@ export function StackedBarChart({
   hrefFor,
   stacked = true,
   height = DEFAULT_HEIGHT,
+  line,
+  target,
+  noTotal = false,
 }: StackedBarChartProps) {
   const router = useRouter();
   const id = useId();
@@ -106,7 +115,7 @@ export function StackedBarChart({
     fns.current = { format, hrefFor, push: router.push };
   });
 
-  const totals = values.map((row) => row.reduce((a, b) => a + b, 0));
+  const totals = values.map((row) => row.reduce<number>((a, b) => a + (b ?? 0), 0));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -116,17 +125,18 @@ export function StackedBarChart({
     const surface = token("--surface");
     const font = { family: getComputedStyle(document.body).fontFamily, size: 12 };
     // segment บนสุดของแต่ละแท่ง: ปลายมนและไม่มีช่องว่างด้านบน (grouped: ทุกแท่งเป็นแท่งเดี่ยว มนน้อยลงเพราะแท่งแคบ)
-    const topOf = values.map((row) => row.findLastIndex((v) => v > 0));
+    const topOf = values.map((row) => row.findLastIndex((v) => (v ?? 0) > 0));
     const isTop = (c: ScriptableContext<"bar">) => !stacked || topOf[c.dataIndex] === c.datasetIndex;
     const radius = stacked ? RADIUS : 2;
-    const max = Math.max(0, ...values.map((row) => (stacked ? row.reduce((a, b) => a + b, 0) : Math.max(0, ...row))));
+    const max = Math.max(0, ...values.map((row) => (stacked ? row.reduce<number>((a, b) => a + (b ?? 0), 0) : Math.max(0, ...row.map((v) => v ?? 0)))));
     const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const chart = new Chart(canvas, {
+    const chart = new Chart<"bar" | "line", (number | null)[], string>(canvas, {
       type: "bar",
       data: {
         labels: categories.map((c) => c.label),
-        datasets: series.map((s, i) => ({
+        datasets: [...series.map((s, i) => ({
+          type: "bar" as const,
           label: s.label,
           data: values.map((row) => row[i]),
           backgroundColor: resolve(s.color, css),
@@ -143,6 +153,37 @@ export function StackedBarChart({
             ? { maxBarThickness: 24, barPercentage: 0.64, categoryPercentage: 1 }
             : { maxBarThickness: 28, barPercentage: 0.9, categoryPercentage: 0.85 }),
         })),
+        // order ติดลบ = วาดทับแท่ง ; stack คนละชื่อ เส้นจึงไม่ถูกซ้อนบวกกันเมื่อแกน y เป็น stacked
+        ...(line
+          ? [{
+              type: "line" as const,
+              label: line.label,
+              data: line.values,
+              stack: "line",
+              order: -1,
+              borderColor: resolve(line.color, css),
+              backgroundColor: resolve(line.color, css),
+              borderWidth: 2,
+              pointRadius: 3,
+              pointHoverRadius: 5,
+              pointBorderColor: surface,
+              pointBorderWidth: 1,
+            }]
+          : []),
+        ...(target
+          ? [{
+              type: "line" as const,
+              label: target.label,
+              data: categories.map(() => target.value),
+              stack: "target",
+              order: -2,
+              borderColor: token("--foreground"),
+              borderWidth: 1.5,
+              borderDash: [5, 4],
+              pointRadius: 0,
+              pointHoverRadius: 0,
+            }]
+          : [])],
       },
       options: {
         responsive: true,
@@ -169,7 +210,7 @@ export function StackedBarChart({
               font,
               maxTicksLimit: 6,
               precision: integer ? 0 : undefined,
-              callback: (v) => (max >= 10_000 ? compact : full).format(Number(v)),
+              callback: (v) => (max >= 10_000 && !noTotal ? compact : full).format(Number(v)),
             },
           },
         },
@@ -189,12 +230,14 @@ export function StackedBarChart({
             boxHeight: 2,
             boxPadding: 6,
             caretSize: 0,
+            // ไม่มีข้อมูล = ไม่มีบรรทัด ; เส้นเป้าหมายคงที่อยู่ใน legend แล้ว
+            filter: (item) => item.raw !== null && item.datasetIndex < series.length + (line ? 1 : 0),
             // ลำดับตรงกับที่เห็น: stacked บนสุดของแท่งขึ้นก่อน, grouped ซ้ายไปขวา
             itemSort: (a, b) => (stacked ? b.datasetIndex - a.datasetIndex : a.datasetIndex - b.datasetIndex),
             callbacks: {
               title: (items) => (items[0] ? categories[items[0].dataIndex].title : ""),
               label: (item) => `${fns.current.format(Number(item.raw))}  ${item.dataset.label}`,
-              footer: (items) => (items[0] ? `รวม ${fns.current.format(totals[items[0].dataIndex])}` : ""),
+              footer: (items) => (items[0] && !noTotal ? `รวม ${fns.current.format(totals[items[0].dataIndex])}` : ""),
               labelColor: (item) => {
                 const c = String(item.dataset.backgroundColor);
                 return { borderColor: c, backgroundColor: c, borderWidth: 0 };
@@ -204,11 +247,11 @@ export function StackedBarChart({
         },
         onHover: (e, _els, ch) => {
           const hit = e.native ? ch.getElementsAtEventForMode(e.native, "nearest", { intersect: true }, true)[0] : undefined;
-          ch.canvas.style.cursor = hit && fns.current.hrefFor?.(hit.index, hit.datasetIndex) ? "pointer" : "";
+          ch.canvas.style.cursor = hit && hit.datasetIndex < series.length && fns.current.hrefFor?.(hit.index, hit.datasetIndex) ? "pointer" : "";
         },
         onClick: (e, _els, ch) => {
           const hit = e.native ? ch.getElementsAtEventForMode(e.native, "nearest", { intersect: true }, true)[0] : undefined;
-          const href = hit && fns.current.hrefFor?.(hit.index, hit.datasetIndex);
+          const href = hit && hit.datasetIndex < series.length && fns.current.hrefFor?.(hit.index, hit.datasetIndex);
           if (href) fns.current.push(href);
         },
       },
@@ -216,7 +259,7 @@ export function StackedBarChart({
     return () => chart.destroy();
     // totals มาจาก values
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categories, series, values, integer, stacked, theme]);
+  }, [categories, series, values, integer, stacked, theme, line, target, noTotal]);
 
   return (
     <div>
@@ -228,6 +271,18 @@ export function StackedBarChart({
             {s.note && <span className="text-muted">{s.note}</span>}
           </li>
         ))}
+        {line && (
+          <li className="flex items-center gap-1.5">
+            <span aria-hidden="true" className="w-4 shrink-0 border-t-2" style={{ borderColor: line.color }} />
+            {line.label}
+          </li>
+        )}
+        {target && (
+          <li className="flex items-center gap-1.5">
+            <span aria-hidden="true" className="w-4 shrink-0 border-t-2 border-dashed border-foreground" />
+            {target.label}
+          </li>
+        )}
       </ul>
 
       <div className="mt-3 overflow-x-auto">
@@ -258,9 +313,16 @@ export function StackedBarChart({
                   {s.short ?? s.label}
                 </th>
               ))}
-              <th scope="col" className="px-3 py-2 text-right font-medium">
-                รวม
-              </th>
+              {line && (
+                <th scope="col" className="px-3 py-2 text-right font-medium whitespace-nowrap">
+                  {line.label}
+                </th>
+              )}
+              {!noTotal && (
+                <th scope="col" className="px-3 py-2 text-right font-medium">
+                  รวม
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -271,17 +333,18 @@ export function StackedBarChart({
                 </th>
                 {series.map((s, i) => {
                   const v = values[c][i];
-                  const href = v > 0 ? hrefFor?.(c, i) : undefined;
+                  const shown = v !== null && (v > 0 || noTotal);
+                  const href = v ? hrefFor?.(c, i) : undefined;
                   return (
-                    <td key={s.key} className={`px-3 py-1.5 text-right tabular-nums whitespace-nowrap ${v > 0 ? "" : "text-muted"}`}>
-                      {href ? (
+                    <td key={s.key} className={`px-3 py-1.5 text-right tabular-nums whitespace-nowrap ${shown ? "" : "text-muted"}`}>
+                      {href && shown ? (
                         <Link
                           href={href}
                           className="underline-offset-2 hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                         >
                           {format(v)}
                         </Link>
-                      ) : v > 0 ? (
+                      ) : shown ? (
                         format(v)
                       ) : (
                         "–"
@@ -289,7 +352,8 @@ export function StackedBarChart({
                     </td>
                   );
                 })}
-                <td className="px-3 py-1.5 text-right font-medium tabular-nums whitespace-nowrap">{format(totals[c])}</td>
+                {line && <td className="px-3 py-1.5 text-right font-medium tabular-nums whitespace-nowrap">{line.values[c] === null ? <span className="text-muted">–</span> : format(line.values[c]!)}</td>}
+                {!noTotal && <td className="px-3 py-1.5 text-right font-medium tabular-nums whitespace-nowrap">{format(totals[c])}</td>}
               </tr>
             ))}
           </tbody>
