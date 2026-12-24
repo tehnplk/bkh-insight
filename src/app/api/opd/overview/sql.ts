@@ -11,11 +11,8 @@
 // คัดกรอง/พบแพทย์ = ผลรวม service_time_second ทุกแถว (sc, dc) ค่าที่ HOSxP จับเอง ตรงกับหน้าจอ "ตรวจแล้ววันนี้" ; ห้ามกลับไปใช้ end − begin เพราะแถวที่เปิดหน้าค้างไว้ยาวเกินจริง (เห็นชัดตั้งแต่ HOSxP อัปเดต 11 ธ.ค. 2569) ; แถวที่ยังไม่จบ (end ว่าง) ไม่นับ ไม่ใช่ 0
 // แผนกใช้ ovst.main_dep ตรงๆ (ไม่ใช้ SVC_OVERRIDE_DEP) เพราะวัดเวลาตามแผนกที่ลงทะเบียน
 export const STAGE_EXPR = `CASE st.stage WHEN 'WAIT_SCREEN' THEN x.ws WHEN 'SCREEN' THEN x.sc WHEN 'WAIT_DOCTOR' THEN x.wd WHEN 'DOCTOR' THEN x.dc WHEN 'LAB' THEN x.lab WHEN 'XRAY' THEN x.xr WHEN 'WAIT_DRUG' THEN x.wdr WHEN 'DRUG' THEN x.drug WHEN 'TOTAL' THEN x.tot ELSE 0 END`;
-export const MONTH_SQL = `SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, x.carrier, st.stage,
-  COUNT(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, 1, NULL)) AS n,
-  COALESCE(SUM(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, ${STAGE_EXPR}, NULL)), 0) AS sum_sec
-FROM (
-  SELECT y.vstdate, y.main_dep, y.appt, y.has_lab, y.has_rx, y.carrier,
+/** หนึ่งแถวต่อ visit เป็นวินาที (ยังไม่ตัดค่าสุดโต่ง) ใช้ร่วมกันโดย MONTH_SQL และ WAIT_TIME_SQL นิยามเวลาจึงแก้ที่เดียว ; y, o = คอลัมน์เพิ่มของชั้นนอก/ชั้นใน */
+const visitSql = (y = "", o = "") => `  SELECT y.vstdate,${y} y.main_dep, y.appt, y.has_lab, y.has_rx, y.carrier,
     TIMESTAMPDIFF(SECOND, y.reg_end, y.scr_beg) AS ws,
     y.scr_sec AS sc,
     TIMESTAMPDIFF(SECOND, y.scr_end1, y.doc_beg) AS wd,
@@ -26,7 +23,7 @@ FROM (
     IF(y.carrier <> '', 0, TIMESTAMPDIFF(SECOND, (SELECT MAX(t5.service_end_datetime) FROM ovst_service_time t5 WHERE t5.vn = y.vn AND t5.ovst_service_time_type_code = 'OPD-DOCTOR' AND t5.service_end_datetime <= y.rx_finish), y.rx_finish)) AS wdr,
     TIMESTAMPDIFF(SECOND, y.new_visit, y.rx_finish) AS tot
   FROM (
-    SELECT o.vn, o.vstdate, o.main_dep,
+    SELECT o.vn, o.vstdate, o.main_dep,${o}
       IF(EXISTS (SELECT 1 FROM oapp a WHERE a.visit_vn = o.vn AND a.oapp_status_id <> 4), 1, 0) AS appt,
       IF(l.lab_beg IS NOT NULL, 1, 0) AS has_lab, IF(r.rx1 IS NOT NULL OR r.rx4 IS NOT NULL, 1, 0) AS has_rx,
       CASE WHEN pd.vn IS NULL THEN '' WHEN pd.prscrpt_delivery_company_id IN (1, 5) THEN 'post' WHEN pd.prscrpt_delivery_company_id IN (88, 99) THEN 'rider' WHEN pc.prscrpt_delivery_company_id IS NOT NULL THEN 'other' ELSE 'unknown' END AS carrier,
@@ -76,9 +73,21 @@ FROM (
     ) r ON r.vn = o.vn
     WHERE o.vstdate BETWEEN ? AND ? AND o.an IS NULL
   ) y
-) x
+`;
+export const MONTH_SQL = `SELECT x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, x.carrier, st.stage,
+  COUNT(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, 1, NULL)) AS n,
+  COALESCE(SUM(IF(${STAGE_EXPR} BETWEEN 0 AND 28800, ${STAGE_EXPR}, NULL)), 0) AS sum_sec
+FROM (
+${visitSql()}) x
 JOIN (SELECT 'VISITS' AS stage UNION ALL SELECT 'WAIT_SCREEN' UNION ALL SELECT 'SCREEN' UNION ALL SELECT 'WAIT_DOCTOR' UNION ALL SELECT 'DOCTOR' UNION ALL SELECT 'LAB' UNION ALL SELECT 'XRAY' UNION ALL SELECT 'WAIT_DRUG' UNION ALL SELECT 'DRUG' UNION ALL SELECT 'TOTAL') st
 GROUP BY x.vstdate, x.main_dep, x.appt, x.has_lab, x.has_rx, x.carrier, st.stage`;
+
+// รายครั้งของ /opd/wait-time (ไม่มี VN) ; NULL = วัดไม่ได้ ห้ามแปลงเป็น 0 ; รวมผลในโค้ด ห้ามครอบ GROUP BY (~21 วินาที แทน 3–4 วินาทีต่อเดือน)
+const WAIT_COLS = [["ws", "wait_screen"], ["sc", "screen"], ["wd", "wait_doctor"], ["dc", "doctor"], ["lab", "lab"], ["xr", "xray"], ["wdr", "wait_drug"], ["drug", "drug"], ["tot", "total"]];
+export const WAIT_TIME_SQL = `SELECT x.vstdate, x.hr, x.main_dep, x.appt, x.is_er, x.has_lab, x.has_xray, x.has_rx,
+  ${WAIT_COLS.map(([col, name]) => `IF(x.${col} BETWEEN 0 AND 28800, x.${col}, NULL) AS ${name}`).join(",\n  ")}
+FROM (
+${visitSql(" y.hr, y.is_er, y.has_xray,", " HOUR(o.vsttime) AS hr, IF(er.vn IS NOT NULL, 1, 0) AS is_er, IF(xr.vn IS NOT NULL, 1, 0) AS has_xray,")}) x`;
 
 /* ---------- SQL ของแต่ละการ์ด (ปุ่ม "ดู SQL" ในหัวการ์ด) ----------
  * ไม่ได้รันในแอป: หน้าเว็บรวมผลของ MONTH_SQL ในหน่วยความจำ ส่วนนี้สร้าง SQL เดี่ยวที่ได้ตัวเลขเท่าการ์ดนั้น ให้คัดลอกไปรันเอง

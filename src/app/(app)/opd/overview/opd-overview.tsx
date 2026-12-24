@@ -24,19 +24,19 @@ import { useJson, useUrlParams } from "@/app/(app)/fund/_components/ui";
 const PARAMS = ["fy", "start", "end", "gby", "gdeps", "gview"] as const;
 
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const btn = `inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover ${focusRing}`;
+export const btn = `inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-sm hover:bg-hover ${focusRing}`;
 /** การ์ดลอยบนพื้น bg-background แบบ /ipd/overview */
-const card = "rounded-2xl bg-surface shadow-sm ring-1 ring-line/60";
+export const card = "rounded-2xl bg-surface shadow-sm ring-1 ring-line/60";
 
-const f1 = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const minText = (n: number | null) => (n === null ? "–" : f1.format(n));
+export const f1 = new Intl.NumberFormat("th-TH", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+export const minText = (n: number | null) => (n === null ? "–" : f1.format(n));
 const pctText = (p: number | null) => (p === null ? "–" : p > 0 && p < 0.005 ? "<1%" : `${Math.round(p * 100)}%`);
 
 const beYear = (m: string) => +m.slice(0, 4) + 543;
-const monthShort = (m: string) => THAI_MONTHS_SHORT[+m.slice(5, 7) - 1];
-const monthLong = (m: string) => `${THAI_MONTHS[+m.slice(5, 7) - 1]} ${beYear(m)}`;
-const monthMid = (m: string) => `${monthShort(m)} ${String(beYear(m)).slice(2)}`;
-const range = (a: string, b: string) => `${formatThaiDate(a)}–${formatThaiDate(b)}`;
+export const monthShort = (m: string) => THAI_MONTHS_SHORT[+m.slice(5, 7) - 1];
+export const monthLong = (m: string) => `${THAI_MONTHS[+m.slice(5, 7) - 1]} ${beYear(m)}`;
+export const monthMid = (m: string) => `${monthShort(m)} ${String(beYear(m)).slice(2)}`;
+export const range = (a: string, b: string) => `${formatThaiDate(a)}–${formatThaiDate(b)}`;
 
 /** "14:05 น." ถ้าเป็นวันนี้ ไม่งั้นนำหน้าด้วยวันที่ พ.ศ. (เวลาไทย UTC+7) */
 function thaiTime(iso: string) {
@@ -52,7 +52,7 @@ const BAR_STAGES = MEASURES.filter((s) => s !== "TOTAL");
 
 /* ---------- layout ---------- */
 
-function Card({ id, title, aside, sql, className = "", children }: { id: string; title: string; aside?: ReactNode; sql?: ReactNode; className?: string; children: ReactNode }) {
+export function Card({ id, title, aside, sql, className = "", children }: { id: string; title: string; aside?: ReactNode; sql?: ReactNode; className?: string; children: ReactNode }) {
   return (
     <section aria-labelledby={id} className={`${card} min-w-0 p-5 ${className}`}>
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -69,7 +69,7 @@ function Card({ id, title, aside, sql, className = "", children }: { id: string;
   );
 }
 
-function Notice({ icon, title, detail, action }: { icon: ReactNode; title: string; detail?: string; action?: ReactNode }) {
+export function Notice({ icon, title, detail, action }: { icon: ReactNode; title: string; detail?: string; action?: ReactNode }) {
   return (
     <div className={`${card} flex flex-col items-center justify-center px-4 py-12 text-center text-sm`}>
       <span className="text-muted">{icon}</span>
@@ -80,7 +80,7 @@ function Notice({ icon, title, detail, action }: { icon: ReactNode; title: strin
   );
 }
 
-const pulse = "animate-pulse rounded-2xl bg-surface motion-reduce:animate-none";
+export const pulse = "animate-pulse rounded-2xl bg-surface motion-reduce:animate-none";
 
 export function OpdOverviewSkeleton() {
   return (
@@ -599,7 +599,7 @@ function Daily({ url, res, opts }: { url: string; res: DailyRes; opts: CardSqlOp
 /* ---------- เวลารวมแยก Lab / จ่ายยา ---------- */
 
 // เหมือน Segmented ของ /ipd/overview (ไฟล์นั้นยังไม่ export)
-function Segmented<T extends string>({ label, options, labels, value, onChange }: { label: string; options: readonly T[]; labels: Record<T, string>; value: T; onChange: (v: T) => void }) {
+export function Segmented<T extends string>({ label, options, labels, value, onChange }: { label: string; options: readonly T[]; labels: Record<T, string>; value: T; onChange: (v: T) => void }) {
   return (
     <div role="radiogroup" aria-label={label} className="flex rounded-md border border-line p-0.5 text-sm">
       {options.map((o) => (
@@ -842,7 +842,7 @@ function CardSql({ card, name, opts }: { card: CardId; name: string; opts: CardS
 /* ---------- หน้า ---------- */
 
 /** เวลาที่ดึงจาก HOSxP + ปุ่มดึงใหม่ (ล้าง cache เดือนนี้/เดือนก่อน แล้วโหลดใหม่) ปีงบที่จบแล้วไม่มีปุ่ม */
-function Freshness({ data, onRefreshed }: { data: OverviewResponse; onRefreshed: () => void }) {
+export function Freshness({ data, onRefreshed, endpoint = "/api/opd/overview" }: { data: Pick<OverviewResponse, "computed_at" | "through" | "live">; onRefreshed: () => void; endpoint?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -850,7 +850,7 @@ function Freshness({ data, onRefreshed }: { data: OverviewResponse; onRefreshed:
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/opd/overview", { method: "POST" });
+      const res = await fetch(endpoint, { method: "POST" });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error ?? `ดึงข้อมูลไม่สำเร็จ (HTTP ${res.status})`);
       onRefreshed();
