@@ -69,7 +69,7 @@ const settings = await import("./schedule/route.ts");
 const { tick } = await import("./runner.ts");
 const { REFUSED, TOO_LONG } = await import("./job.ts");
 const { safeMessage, tokenConfig } = await import("./send.ts");
-const { CASES_SQL, dueRun, missingOf, nextRun, overwrites, payloadOf, settingsError, tooLong, windowOf } = await import("./accident.ts");
+const { CASES_SQL, MISSING_V_SQL, dueRun, missingOf, nextRun, overwrites, payloadOf, settingsError, tooLong, windowOf } = await import("./accident.ts");
 
 const CID = "1650100123456";
 const row = (i, o = {}) => ({
@@ -89,10 +89,14 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["Date"], now: at("2026-12-23T10:20") });
   t = globalThis.t = {
     session: { user: { name: "ผู้ดูแล", role: "admin" } }, // super user: ไม่มี userId
-    rows: [row(0), row(1), row(2)], sent: [], sync: [], runs: [], db: [], locked: false, busy: false,
+    rows: [row(0), row(1), row(2)], noV: () => [], noVReads: [], sent: [], sync: [], runs: [], db: [], locked: false, busy: false,
     onSend: created, onSync: created,
     schedule: { enabled: true, start_date: "2026-12-22", end_date: null, off_reason: null, updated_by: null, updated_at: "2026-12-22 09:00:00.123456+07", last_at: null, last_ms: null },
     his(sql, params) {
+      if (sql === MISSING_V_SQL) {
+        t.noVReads.push(params);
+        return t.noV();
+      }
       if (sql.includes("FROM ovst v")) {
         assert.equal(sql, CASES_SQL);
         t.range = params;
@@ -141,6 +145,7 @@ test("SQL: ช่วงวันที่ 2 param และ \\r\\n ถึง HOS
   assert.equal(CASES_SQL.split("?").length - 1, 2);
   assert.ok(CASES_SQL.includes(String.raw`'[\r\n]'`));
   assert.ok(!CASES_SQL.includes(";"));
+  assert.equal(MISSING_V_SQL.split("?").length - 1, 2);
 });
 
 test("ช่วงของรอบ: ทั้งช่วงตั้งแต่วันเริ่มถึงวันนี้หรือวันสิ้นสุด และ 7 วันหลังวันสิ้นสุด", () => {
@@ -367,7 +372,7 @@ test("ตาราง: ไม่มีเลขบัตรและอากา
   const text = await (await get()).text();
   for (const x of [CID, "หัวแตก", '"cid"', '"cc"']) assert.ok(!text.includes(x), x);
   const page = JSON.parse(text);
-  assert.deepEqual(page.summary, { start: "2026-12-22", end: "2026-12-23", total: 3, missing: 1, overwritten: 1, send: { reason: null }, history_error: null });
+  assert.deepEqual(page.summary, { start: "2026-12-22", end: "2026-12-23", total: 3, missing: 1, overwritten: 1, send: { reason: null }, history_error: null, missing_v: [] });
   assert.equal(page.rows[0].overwritten_by, row(1).vn);
   const cf = (o) => `&cf=${encodeURIComponent(JSON.stringify(o))}`;
   assert.deepEqual((await (await get(cf({ result: ["failed"] }))).json()).rows.map((r) => r.vn), [row(0).vn]);
@@ -376,4 +381,27 @@ test("ตาราง: ไม่มีเลขบัตรและอากา
   assert.deepEqual((await (await get("&facet=result")).json()).values.map((v) => [v.label, v.count]), [["ยังไม่ส่ง", 2], ["ไม่สำเร็จ", 1]]);
   assert.equal((await get("&sort=cid")).status, 400);
   assert.equal((await get("&format=xlsx")).status, 200);
+});
+
+test("ยังไม่มีรหัส V: อยู่ใน summary เท่านั้น ไม่นับ ไม่ส่ง ; อ่านไม่ได้ = null และตารางยังใช้ได้", async () => {
+  const noV = { vn: "691222999999", hn: "0009999", patient_name: "นางไม่มี รหัสวี", visit_date: "2026-12-22", visit_time: "09:00:00", cc: "รถล้ม", status: "กลับบ้าน", dx_list: "S010" };
+  t.noV = () => [noV];
+  const page = await (await get()).json();
+  assert.deepEqual([page.total, page.summary.total, page.summary.missing_v], [3, 3, [noV]]);
+  assert.ok(page.rows.every((r) => r.vn !== noV.vn));
+  assert.deepEqual(t.noVReads, [["2026-12-22", "2026-12-23"]]);
+
+  // facet, Excel และการส่งไม่อ่านรายเหล่านี้เลย
+  assert.equal((await get("&facet=result")).status, 200);
+  assert.equal((await get("&format=xlsx")).status, 200);
+  await post();
+  await tick();
+  assert.equal(t.noVReads.length, 1);
+  assert.deepEqual(t.sent, [...t.rows, ...t.rows].map(payloadOf));
+  assert.deepEqual(t.sync.map((s) => s.num_pt_case), [3, 3]);
+
+  t.noV = () => { throw new Error("ETIMEDOUT"); };
+  const res = await get();
+  const body = await res.json();
+  assert.deepEqual([res.status, body.total, body.summary.missing_v], [200, 3, null]);
 });

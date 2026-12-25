@@ -57,6 +57,23 @@ WHERE v.vstdate >= ? AND v.vstdate <= ?
  AND EXISTS (SELECT 1 FROM ovstdiag d0 FORCE INDEX (ix_vn_icd_unique) WHERE d0.vn = v.vn AND d0.icd10 LIKE 'V%')
 ORDER BY v.vstdate, v.vsttime, v.vn`;
 
+/** visit ที่ ER ลงประเภท "อุบัติเหตุการขนส่ง (V01-V89)" แต่ไม่มีรหัส V จึงไม่อยู่ใน CASES_SQL ; แสดงให้ไปแก้ใน HOSxP เท่านั้น ห้ามส่ง ; ไม่ครบทุกรายที่ตกหล่น (ER ลงประเภทนี้ราว 2 ใน 3) ; dx_list ตัดรหัสหัตถการ ICD-9 ; params เดียวกับ CASES_SQL */
+export const MISSING_V_SQL = `SELECT v.vn, v.hn,
+ CONCAT(p.pname, p.fname, ' ', p.lname) AS patient_name,
+ DATE_FORMAT(v.vstdate, '%Y-%m-%d') AS visit_date,
+ TIME_FORMAT(v.vsttime, '%H:%i:%s') AS visit_time,
+ os.cc, ost.name AS status,
+ (SELECT GROUP_CONCAT(DISTINCT dx.icd10 ORDER BY dx.diagtype, dx.icd10 SEPARATOR ', ')
+   FROM ovstdiag dx WHERE dx.vn = v.vn AND dx.icd10 REGEXP '^[A-Za-z]') AS dx_list
+FROM ovst v
+JOIN er_nursing_detail nd ON nd.vn = v.vn AND nd.er_accident_type_id = 1
+JOIN patient p ON p.hn = v.hn
+LEFT JOIN opdscreen os ON os.vn = v.vn
+LEFT JOIN ovstost ost ON ost.ovstost = v.ovstost
+WHERE v.vstdate >= ? AND v.vstdate <= ?
+ AND NOT EXISTS (SELECT 1 FROM ovstdiag d0 FORCE INDEX (ix_vn_icd_unique) WHERE d0.vn = v.vn AND d0.icd10 LIKE 'V%')
+ORDER BY v.vstdate, v.vsttime, v.vn`;
+
 type Text = string | null;
 /** แถวจาก CASES_SQL = payload ของ POST /api/patient */
 export type Case = Record<
@@ -156,6 +173,8 @@ export type CaseRow = Pick<Case, "vn" | "hn" | "patient_name" | "sex" | "age" | 
   overwritten_by: string | null;
   last: (SendRow & { sent_at: string }) | null;
 };
+/** แถวจาก MISSING_V_SQL */
+export type MissingV = Pick<Case, "vn" | "hn" | "patient_name" | "visit_date" | "visit_time" | "cc" | "status" | "dx_list">;
 /** ของตัวกรองหัวคอลัมน์ "ผลส่งล่าสุด" ; none = ยังไม่เคยส่ง */
 export const RESULT_LABEL = { none: "ยังไม่ส่ง", sent: "สำเร็จ", failed: "ไม่สำเร็จ", skipped: "ข้าม" };
 export const failText = (r: Pick<SendRow, "http_status">) => (r.http_status ? `HTTP ${r.http_status}` : "ไม่ได้รับคำตอบ");
@@ -173,6 +192,8 @@ export type CasePage = GridPage<CaseRow> & {
     send: { reason: string | null } | null;
     /** อ่านผลส่งล่าสุดไม่ได้ */
     history_error: string | null;
+    /** ไม่นับใน total และไม่ส่ง ; null = อ่านไม่ได้ */
+    missing_v: MissingV[] | null;
   };
 };
 
