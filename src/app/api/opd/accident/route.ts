@@ -1,11 +1,11 @@
 import type { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { InsightBusyError, insightQuery } from "@/lib/db";
+import { hisQuery, InsightBusyError, insightQuery } from "@/lib/db";
 import { facetRows, filterRows, parseColumnFilters, parseGridQuery, type RowGetters } from "@/lib/grid-query";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { badRequest, parseRange, unauthorized } from "@/app/api/fund/_lib/fund";
 import { isMissingTable } from "../wait-board/job";
-import { MAX_DAYS, missingOf, overwrites, RESULT_LABEL, resultText, START_MIN, type CasePage, type CaseRow, type Range } from "./accident";
+import { MAX_DAYS, MISSING_V_SQL, missingOf, overwrites, RESULT_LABEL, resultText, START_MIN, type CasePage, type CaseRow, type MissingV, type Range } from "./accident";
 import { loadCases, MIGRATION, runSend } from "./job";
 import { tokenConfig } from "./send";
 
@@ -25,6 +25,12 @@ async function loadLast(r: Range) {
     return { last: null, error: "อ่านผลการส่งไม่สำเร็จ จึงส่งไม่ได้" };
   }
 }
+
+const loadMissingV = (r: Range) =>
+  hisQuery<MissingV>(MISSING_V_SQL, [r.start, r.end]).catch((e) => {
+    console.error("opd/accident missing V", e);
+    return null;
+  });
 
 const SORTABLE = ["visit_date", "vn", "hn", "patient_name", "triage", "status", "pdx"] as const;
 const FILTER_GET = {
@@ -65,8 +71,14 @@ export async function GET(request: NextRequest) {
 
   let rows: CaseRow[];
   let error: string | null;
+  let missing_v: MissingV[] | null;
   try {
-    const [cases, history] = await Promise.all([loadCases({ start, end }), loadLast({ start, end })]);
+    const [cases, history, noV] = await Promise.all([
+      loadCases({ start, end }),
+      loadLast({ start, end }),
+      cf.query.facet || format === "xlsx" ? null : loadMissingV({ start, end }), // สองแบบนี้ไม่ส่ง summary
+    ]);
+    missing_v = noV;
     const over = overwrites(cases);
     error = history.error;
     rows = cases.map((c) => ({
@@ -89,6 +101,7 @@ export async function GET(request: NextRequest) {
     overwritten: rows.filter((r) => r.overwritten_by).length,
     send: session.user.role === "admin" ? { reason: tokenConfig().error ?? (start < START_MIN ? TOO_EARLY : error) } : null,
     history_error: error,
+    missing_v,
   };
   const needle = q.toLowerCase();
   const searched = needle ? rows.filter((r) => [r.vn, r.hn, r.patient_name, r.pdx].some((v) => v?.toLowerCase().includes(needle))) : rows;

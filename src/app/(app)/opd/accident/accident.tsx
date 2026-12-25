@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AuthNotice } from "@/components/auth-card/auth-card";
+import { copyable } from "@/components/copy-button/copy-button";
 import { DataGrid, gridColumnHelper } from "@/components/data-grid/data-grid";
 import { DateRangeFilter, useDateRange } from "@/components/date-range-filter/date-range-filter";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
@@ -9,7 +10,7 @@ import { PatientName } from "@/components/patient-name/patient-name";
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { Panel, btn, focusRing, num } from "@/app/(app)/fund/_components/ui";
-import { failText, HOST, RESULT_LABEL, type CasePage, type CaseRow, type RunLog, type ScheduleResponse, type SendReply } from "@/app/api/opd/accident/accident";
+import { failText, HOST, RESULT_LABEL, type CasePage, type CaseRow, type MissingV, type RunLog, type ScheduleResponse, type SendReply } from "@/app/api/opd/accident/accident";
 import { primary, thaiTime } from "../wait-board/shared";
 import { SCHEDULE_API, ScheduleBar } from "./schedule-bar";
 
@@ -175,6 +176,37 @@ function Runs({ runs }: { runs: RunLog[] }) {
   );
 }
 
+function MissingVTable({ rows }: { rows: MissingV[] }) {
+  return (
+    <div className="space-y-4 text-sm">
+      <AuthNotice tone="warning">ER ลงว่าเป็นอุบัติเหตุการขนส่ง แต่ไม่มีรหัส V รายเหล่านี้จะไม่ถูกส่งให้ สสจ. จนกว่าจะลงรหัส V ใน HOSxP และรายการนี้ไม่รวมรายที่ ER ไม่ได้ลงประเภทอุบัติเหตุนี้</AuthNotice>
+      <div className="overflow-x-auto rounded-lg border border-line">
+        <table className="w-full">
+          <caption className="sr-only">ER ลงอุบัติเหตุการขนส่ง แต่ไม่มีรหัส V</caption>
+          <thead className="text-muted">
+            <tr>
+              {["วันเวลา", "VN", "HN", "ชื่อ-สกุล", "อาการสำคัญ", "รหัสโรคที่ลงแล้ว", "สถานะ"].map((h) => <th key={h} scope="col" className={th}>{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.vn} className="border-t border-line">
+                <td className={`${td} ${nowrap}`}>{formatThaiDate(r.visit_date)} {r.visit_time?.slice(0, 5)}</td>
+                <td className={`${td} ${nowrap}`}>{copyable(r.vn, "VN")}</td>
+                <td className={`${td} ${nowrap}`}>{copyable(r.hn, "HN")}</td>
+                <td className={`${td} whitespace-nowrap`}>{r.patient_name || dash}</td>
+                <td className={`${td} min-w-48 wrap-anywhere`}>{r.cc?.trim() || dash}</td>
+                <td className={`${td} min-w-32`}>{r.dx_list || dash}</td>
+                <td className={`${td} whitespace-nowrap`}>{r.status || dash}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const renderFooter = () => (
   <ul className="list-disc space-y-1 pl-4 text-xs text-muted">
     <li>แอลกอฮอล์ 1 = ดื่ม ส่วน 0 รวมไม่ดื่ม ไม่ทราบ และไม่ได้บันทึก</li>
@@ -187,6 +219,7 @@ export function Accident() {
   // ไม่ใช้ useJson: ค่าเดิมต้องแสดงอยู่ระหว่างโหลดซ้ำทุก 10 วินาที
   const [schedule, setSchedule] = useState<{ data?: ScheduleResponse; error?: string }>({});
   const [confirm, setConfirm] = useState<Summary | null>(null);
+  const [noV, setNoV] = useState<MissingV[] | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const [version, setVersion] = useState(0); // เพิ่ม = ตารางโหลดใหม่
@@ -233,6 +266,17 @@ export function Accident() {
           {s.missing > 0 && <span className="text-warning"> · ขาดช่องบังคับ {formatCount(s.missing)} ราย จะไม่ส่ง</span>}
           {s.overwritten > 0 && <span className="text-warning"> · {formatCount(s.overwritten)} รายจะถูก visit หลังของคนเดียวกันในวันเดียวกันเขียนทับที่ สสจ.</span>}
         </p>
+        {s.missing_v === null && <p className="text-danger">ตรวจรายที่ยังไม่มีรหัส V ไม่สำเร็จ</p>}
+        {!!s.missing_v?.length && (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            className={`inline-flex h-9 items-center rounded-md border border-warning-line bg-warning-soft px-3 text-sm font-medium text-warning tabular-nums hover:underline ${focusRing}`}
+            onClick={() => setNoV(s.missing_v)}
+          >
+            ยังไม่มีรหัส V ({formatCount(s.missing_v.length)})
+          </button>
+        )}
         {s.send && (
           <button type="button" className={primary} disabled={!!reason || running} aria-describedby={reason ? "accident-reason" : undefined} onClick={() => setConfirm(s)}>
             {running ? "กำลังส่ง…" : "ส่งให้ สสจ."}
@@ -268,6 +312,9 @@ export function Accident() {
 
       <DetailModal open={!!confirm} onClose={() => setConfirm(null)} title="ส่งผู้บาดเจ็บให้ สสจ.พิษณุโลก">
         {confirm && <SendForm summary={confirm} sending={sending} onSend={() => onSend(confirm)} onClose={() => setConfirm(null)} />}
+      </DetailModal>
+      <DetailModal open={!!noV} onClose={() => setNoV(null)} title="ER ลงอุบัติเหตุการขนส่ง แต่ไม่มีรหัส V" size="medium">
+        {noV && <MissingVTable rows={noV} />}
       </DetailModal>
     </>
   );
