@@ -912,7 +912,7 @@ export function ledgerMonths(today: string): string[] {
 /**
  * ลูกหนี้ค้างชำระของผู้ป่วย (แบบโปรแกรม Claim): source "arrears" ref = "PA-<vn>" (OP) / "PA-<an>" (IP) ไม่มี ":" จึงไม่ปนครอบครัวหนี้ (isSubRef/familyKey)
  * และไม่ชน ref ตัวเลขล้วนของ rcpt_debt/ipt ; บัญชีตายตัว (ไม่ผ่านกติกาบัญชี และ recompute ไม่แตะ) รายได้คู่ = revenue_code ของบัญชี
- * ยอดตั้ง = paid_money − ใบเสร็จที่ไม่ยกเลิกถึงวันของหนี้ (OP vstdate / IP dchdate) ตั้งเมื่อ > 0 ทุกสิทธิยกเว้น ARREARS_SKIP_PTTYPE ไม่ตั้ง visit ที่ admit
+ * ยอดตั้ง = paid_money (ผลรวมรายการที่ผู้ป่วยต้องจ่ายใน opitemrece ดู PA_OP_SQL/PA_IP_SQL) − ใบเสร็จที่ไม่ยกเลิกถึงวันของหนี้ (OP vstdate / IP dchdate) ตั้งเมื่อ > 0 ทุกสิทธิยกเว้น ARREARS_SKIP_PTTYPE ไม่ตั้ง visit ที่ admit
  * IP ใช้ ipdDue เหมือนหนี้ IP เดิม ; ยอดใน HOSxP เปลี่ยน = ปรับตาม (ลดเป็น 0 ได้) ลงวันที่ sync
  * ใบเสร็จที่ออกหลังวันของหนี้ = kind settle ติดลบ ลงวันที่ใบเสร็จ (Dr เงินฝาก) หนึ่งแถวต่อ rcpno ; ใบที่ยกเลิกภายหลัง = settle บวกเท่ายอดที่ลงไว้
  */

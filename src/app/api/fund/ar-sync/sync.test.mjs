@@ -2589,14 +2589,18 @@ test("ข้อความรายราย: มีรายการปรั
 });
 
 // ---------- ลูกหนี้ค้างชำระของผู้ป่วย (source arrears) ----------
-// SQL ที่ prove-query ผ่านแล้ว (3 ธ.ค. 2569) ตัดคอลัมน์ที่ไม่ใช้ ; B/B2 เพิ่ม i.finance_lock (ต้อง prove ซ้ำ)
-const PA_OP = (where, admitted = "") => `SELECT v.vn, v.vstdate, v.pttype, v.paid_money,${admitted}
+// SQL ที่ prove-query ผ่านแล้ว (3 ธ.ค. 2569 ; ยอดจากรายการ opitemrece prove ใหม่ ธ.ค. 2569)
+const PA_OP = (where, admitted = "") => `SELECT v.vn, v.vstdate, v.pttype,
+       ROUND(COALESCE((SELECT SUM(IF(x.paidst IN ('00','01','03'), x.sum_price, 0))
+                       FROM opitemrece x FORCE INDEX (ix_vn) WHERE x.vn = v.vn), v.paid_money, 0), 2) AS paid_money,${admitted}
        COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
                  WHERE r.vn = v.vn AND r.status = 'OK' AND r.bill_date <= v.vstdate), 0) AS rcpt_before
 FROM vn_stat v
 JOIN ovst o ON o.vn = v.vn
 WHERE ${where}`;
-const PA_IP = (where) => `SELECT a.an, a.dchdate, a.pttype, a.paid_money, i.finance_lock,
+const PA_IP = (where) => `SELECT a.an, a.dchdate, a.pttype,
+       ROUND(COALESCE((SELECT SUM(IF(x.paidst IN ('00','01','03'), x.sum_price, 0))
+                       FROM opitemrece x FORCE INDEX (ix_an) WHERE x.an = a.an), a.paid_money, 0), 2) AS paid_money, i.finance_lock,
        COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
                  WHERE r.vn = a.an AND r.status = 'OK' AND r.bill_date <= a.dchdate), 0) AS rcpt_before
 FROM an_stat a
@@ -2610,9 +2614,9 @@ LEFT JOIN an_stat a ON a.an = r.vn AND v.vn IS NULL
 WHERE ${where}`;
 const qs = (n) => Array(n).fill("?").join(", ");
 const PA_SQL = {
-  opRange: PA_OP("v.vstdate BETWEEN ? AND ?\n  AND v.paid_money > 0\n  AND v.pttype <> '89'\n  AND (o.an IS NULL OR o.an = '')"),
+  opRange: PA_OP("v.vstdate BETWEEN ? AND ?\n  AND v.pttype <> '89'\n  AND (o.an IS NULL OR o.an = '')\nHAVING paid_money > 0"),
   opBy: (n) => PA_OP(`v.vn IN (${qs(n)})`, "\n       (o.an IS NOT NULL AND o.an <> '') AS admitted,"),
-  ipRange: PA_IP("a.dchdate BETWEEN ? AND ?\n  AND a.paid_money > 0\n  AND a.pttype <> '89'"),
+  ipRange: PA_IP("a.dchdate BETWEEN ? AND ?\n  AND a.pttype <> '89'\nHAVING paid_money > 0"),
   ipBy: (n) => PA_IP(`a.an IN (${qs(n)})`),
   rcptRange: PA_RCPT("r.bill_date BETWEEN ? AND ?\n  AND r.status = 'OK'\n  AND r.bill_date > COALESCE(v.vstdate, a.dchdate)\nORDER BY r.bill_date, r.finance_number"),
   rcptBy: (n) => PA_RCPT(`r.vn IN (${qs(n)}) AND r.status = 'OK'`),
@@ -2626,14 +2630,16 @@ function paHis(sql, p) {
   const pa = db.pa ?? { op: [], ip: [], rcpt: [], abort: [] };
   const n = (v) => Number(v);
   const before = (ref, date) => pa.rcpt.filter((r) => r.vn === ref && r.status === "OK" && r.bill_date <= date).reduce((s, r) => s + n(r.total_amount), 0).toFixed(2);
-  const opRow = (v, admitted) => ({ vn: v.vn, vstdate: v.vstdate, pttype: v.pttype, paid_money: v.paid_money, ...(admitted && { admitted: v.an ? 1 : 0 }), rcpt_before: before(v.vn, v.vstdate) });
-  const ipRow = (a) => ({ an: a.an, dchdate: a.dchdate, pttype: a.pttype, paid_money: a.paid_money, finance_lock: a.finance_lock, rcpt_before: before(a.an, a.dchdate) });
+  // items = [paidst, ยอด][] ของ opitemrece ; ไม่มีรายการ = paid_money ของ vn_stat/an_stat
+  const due = (v) => (v.items?.length ? Math.round(v.items.reduce((s, [st, x]) => s + (["00", "01", "03"].includes(st) ? x : 0), 0) * 100) / 100 : n(v.paid_money));
+  const opRow = (v, admitted) => ({ vn: v.vn, vstdate: v.vstdate, pttype: v.pttype, paid_money: due(v), ...(admitted && { admitted: v.an ? 1 : 0 }), rcpt_before: before(v.vn, v.vstdate) });
+  const ipRow = (a) => ({ an: a.an, dchdate: a.dchdate, pttype: a.pttype, paid_money: due(a), finance_lock: a.finance_lock, rcpt_before: before(a.an, a.dchdate) });
   const dateOf = (ref) => pa.op.find((v) => v.vn === ref)?.vstdate ?? pa.ip.find((a) => a.an === ref)?.dchdate;
   const rcptRow = (r) => ({ ref: r.vn, rcpno: r.rcpno, bill_date: r.bill_date, total_amount: r.total_amount, side: pa.op.some((v) => v.vn === r.vn) ? "OP" : "IP" });
   (db.paSql ??= []).push(sql);
-  if (sql === PA_SQL.opRange) return pa.op.filter((v) => v.vstdate >= p[0] && v.vstdate <= p[1] && n(v.paid_money) > 0 && v.pttype !== "89" && !v.an).map((v) => opRow(v));
+  if (sql === PA_SQL.opRange) return pa.op.filter((v) => v.vstdate >= p[0] && v.vstdate <= p[1] && due(v) > 0 && v.pttype !== "89" && !v.an).map((v) => opRow(v));
   if (sql === PA_SQL.opBy(p.length)) return pa.op.filter((v) => p.includes(v.vn)).map((v) => opRow(v, true));
-  if (sql === PA_SQL.ipRange) return pa.ip.filter((a) => a.dchdate >= p[0] && a.dchdate <= p[1] && n(a.paid_money) > 0 && a.pttype !== "89").map(ipRow);
+  if (sql === PA_SQL.ipRange) return pa.ip.filter((a) => a.dchdate >= p[0] && a.dchdate <= p[1] && due(a) > 0 && a.pttype !== "89").map(ipRow);
   if (sql === PA_SQL.ipBy(p.length)) return pa.ip.filter((a) => p.includes(a.an)).map(ipRow);
   if (sql === PA_SQL.rcptRange) return pa.rcpt.filter((r) => r.status === "OK" && r.bill_date >= p[0] && r.bill_date <= p[1] && dateOf(r.vn) && r.bill_date > dateOf(r.vn)).map(rcptRow);
   if (sql === PA_SQL.rcptBy(p.length)) return pa.rcpt.filter((r) => r.status === "OK" && p.includes(r.vn)).map(rcptRow);
@@ -2764,6 +2770,57 @@ test("ค้างชำระรายวันอ่านซ้ำหนี�
   assert.deepEqual([failed.error, db.ledger.length], ["ค้างชำระ: his down", n]);
 });
 
+test("ค้างชำระคิดจากรายการ opitemrece ไม่ใช่ paid_money ที่ค้างค่าเก่า: เอารายการออก/เปลี่ยนสิทธิ = 0, เพิ่มรายการ = ปรับเพิ่ม ทั้งในช่วง นอกช่วง ย้อนหลัง และรายราย ; รันซ้ำไม่ลง ; ต่ำกว่าที่รับแล้ว = พัก", async () => {
+  const [V30, V170, VNO] = ["690910000011", "690910000012", "690910000013"];
+  const runs = {
+    "ในช่วงรายวัน": ["2026-09-26", daily],
+    "นอกช่วงรายวัน": ["2027-02-10", daily],
+    "ย้อนหลัง": ["2027-02-10", () => month("2026-09")],
+    "รายราย": ["2027-02-10", async () => { for (const c of [{ vn: V30 }, { vn: V170 }, { an: PA_A }]) await runCaseSync(c, "test"); }],
+  };
+  const start = async (on) => {
+    Object.assign(db, { ledger: [], paSql: [] });
+    db.pa = {
+      op: [{ vn: V30, vstdate: "2026-09-20", pttype: "10", paid_money: "30.00", an: null, items: [["01", 30], ["02", 445]] },
+        { vn: V170, vstdate: "2026-09-20", pttype: "10", paid_money: "170.00", an: null, items: [["00", 100], ["03", 70]] },
+        { vn: VNO, vstdate: "2026-09-20", pttype: "10", paid_money: "55.00", an: null }],
+      ip: [{ an: PA_A, dchdate: "2026-09-21", pttype: "10", paid_money: "2200.50", finance_lock: "N", items: [["01", 2200.5]] }],
+      rcpt: [], abort: [],
+    };
+    fake.today = "2026-09-25";
+    await daily();
+    assert.deepEqual([V30, V170, VNO, PA_A].map((x) => left(`PA-${x}`)), [30, 170, 55, 2200.5]);
+    // งานประกันแก้ใน HOSxP ทีหลัง: paid_money ไม่เปลี่ยน
+    db.pa.op[0].items = [["02", 445]];
+    db.pa.op[1].items.push(["01", 250]);
+    Object.assign(db.pa.ip[0], { pttype: "53", items: [["02", 2200.5]] });
+    fake.today = on;
+    db.paSql = [];
+  };
+  for (const [name, [on, run]] of Object.entries(runs)) {
+    await start(on);
+    assert.deepEqual((await added(run)).sort((a, b) => a[1].localeCompare(b[1])), [
+      ["adjust", `PA-${PA_A}`, "1102050102.107", "-2200.50", on],
+      ["adjust", `PA-${V30}`, "1102050102.106", "-30.00", on],
+      ["adjust", `PA-${V170}`, "1102050102.106", "250.00", on],
+    ], name);
+    assert.deepEqual([V30, V170, VNO, PA_A].map((x) => left(`PA-${x}`)), [0, 420, 55, 0], name);
+    // ผลไม่ขึ้นกับวิธีอ่าน: รันทุกแบบต่อกันไม่ลงเพิ่ม
+    for (const [again, [, rerun]] of Object.entries(runs)) assert.deepEqual(await added(rerun), [], `${name} → ${again}`);
+  }
+  for (const on of ["2026-09-26", "2027-02-10"]) {
+    // อ่านซ้ำพบว่าเป็น 0 ไม่ใช่ HOSxP ไม่ส่ง
+    await start(on);
+    assert.equal((await daily()).counts.arrears_missing, undefined);
+    assert.ok(db.paSql.some((s) => s.includes("v.vn IN (")) && db.paSql.some((s) => s.includes("a.an IN (")));
+    // รับเงินแล้ว 20 จาก 30 แล้วรายการถูกเอาออก: กติกาพักเดิม
+    await start(on);
+    db.ledger.push({ ...db.ledger.find((l) => l.ref === `PA-${V30}`), kind: "settle", amount: "-20.00", rcpno: "30:1", entry_date: "2026-09-22" });
+    db.pa.rcpt.push({ vn: V30, rcpno: "30:1", bill_date: "2026-09-22", total_amount: "20.00", status: "OK" });
+    assert.deepEqual([(await daily()).held.items, left(`PA-${V30}`)], [[{ patient_type: "OP", ref: `PA-${V30}`, reason: "arrears_negative" }], 10], on);
+  }
+});
+
 test("ออกหนังสือทวงถาม: ออกเฉพาะ HN ที่ทุกหนี้ในฉบับตรงกับ HOSxP ; ไม่ตรง ไม่พบ สมุดเปลี่ยนหลังอ่าน หรือใบ 16/44 ที่ยกเลิกแล้ว = ไม่ออกทั้งฉบับ ; อ่าน HOSxP ไม่ได้ = 503", async () => {
   const V = (i) => `69091000001${i}`;
   const HN = { [V(1)]: "1001", [V(2)]: "1001", [V(3)]: "1003", [V(4)]: "1004", [V(5)]: "1005", [PA_A]: "1006" };
@@ -2831,6 +2888,12 @@ test("ออกหนังสือทวงถาม: ออกเฉพาะ
     ["1005", ["690009", "mismatch", 700, 0]],
     ["1006", [`PA-${PA_A}`, "mismatch", 3000, 2000]],
   ]]);
+
+  // รายการถูกเอาออกแต่ paid_money ยังค้างยอดเดิม = ไม่ออกหนังสือ
+  await start();
+  db.pa.op[2].items = [["02", 300]];
+  [status, body] = await issue("1003", "1004");
+  assert.deepEqual([letters.map((l) => l.hn), why(body)], [["1004"], [["1003", [`PA-${V(3)}`, "mismatch", 300, 0]]]]);
 
   // ใบเสร็จที่ยกเลิกแล้วกลับเป็น OK: sync ลงรับซ้ำไม่ได้ สมุดยังค้าง แต่ผู้ป่วยจ่ายแล้ว
   await start();

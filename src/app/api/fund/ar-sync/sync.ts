@@ -815,28 +815,34 @@ async function recompute(db: Ledger, apply: boolean): Promise<RecomputeResult> {
 
 // ---------- ลูกหนี้ค้างชำระของผู้ป่วย (planArrears ใน ledger.ts) ----------
 // SQL ฝั่ง his ผ่าน prove-query แล้ว (3 ธ.ค. 2569) ห้ามเปลี่ยนโครงถ้าไม่ได้ prove ใหม่ ; rcpt_print.vn = VN (OP) หรือ AN (IP), ยกเลิก = status ABORT
+// ยอดที่ต้องจ่าย (paid_money) = ผลรวมรายการ paidst 00/01/03 ใน opitemrece เพราะ vn_stat/an_stat.paid_money ค้างค่าเก่าเมื่อแก้รายการหรือสิทธิทีหลัง ; ไม่มีรายการเลยจึงใช้ paid_money (prove ใหม่ ธ.ค. 2569)
+//   ช่วงวัน (A/B) ตัดรายที่ยอดเป็น 0 ออก หนี้เดิมในสมุดที่ยอดกลายเป็น 0 postArrears อ่านซ้ำด้วย A2/B2
 // A ตั้งหนี้ OP ตามช่วง vstdate (≤ 1 เดือน) ; A2 ตาม vn ไม่กรอง (planArrears ตัดสิน admit/สิทธิ/ยอด)
-const PA_OP_SQL = (where: string, admitted: string) => `SELECT v.vn, v.vstdate, v.pttype, v.paid_money,${admitted}
+const PA_OP_SQL = (where: string, admitted: string) => `SELECT v.vn, v.vstdate, v.pttype,
+       ROUND(COALESCE((SELECT SUM(IF(x.paidst IN ('00','01','03'), x.sum_price, 0))
+                       FROM opitemrece x FORCE INDEX (ix_vn) WHERE x.vn = v.vn), v.paid_money, 0), 2) AS paid_money,${admitted}
        COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
                  WHERE r.vn = v.vn AND r.status = 'OK' AND r.bill_date <= v.vstdate), 0) AS rcpt_before
 FROM vn_stat v
 JOIN ovst o ON o.vn = v.vn
 WHERE ${where}`;
 const PA_OP_RANGE = PA_OP_SQL(`v.vstdate BETWEEN ? AND ?
-  AND v.paid_money > 0
   AND v.pttype <> '89'
-  AND (o.an IS NULL OR o.an = '')`, "");
+  AND (o.an IS NULL OR o.an = '')
+HAVING paid_money > 0`, "");
 const PA_OP_BY = (n: number) => PA_OP_SQL(`v.vn IN (${Array(n).fill("?").join(", ")})`, "\n       (o.an IS NOT NULL AND o.an <> '') AS admitted,");
 // B ตั้งหนี้ IP ตามช่วง dchdate (≤ 31 วัน) + i.finance_lock ให้ ipdDue ตัดสิน ; B2 ตาม an ไม่กรอง
-const PA_IP_SQL = (where: string) => `SELECT a.an, a.dchdate, a.pttype, a.paid_money, i.finance_lock,
+const PA_IP_SQL = (where: string) => `SELECT a.an, a.dchdate, a.pttype,
+       ROUND(COALESCE((SELECT SUM(IF(x.paidst IN ('00','01','03'), x.sum_price, 0))
+                       FROM opitemrece x FORCE INDEX (ix_an) WHERE x.an = a.an), a.paid_money, 0), 2) AS paid_money, i.finance_lock,
        COALESCE((SELECT SUM(r.total_amount) FROM rcpt_print r
                  WHERE r.vn = a.an AND r.status = 'OK' AND r.bill_date <= a.dchdate), 0) AS rcpt_before
 FROM an_stat a
 JOIN ipt i ON i.an = a.an
 WHERE ${where}`;
 const PA_IP_RANGE = PA_IP_SQL(`a.dchdate BETWEEN ? AND ?
-  AND a.paid_money > 0
-  AND a.pttype <> '89'`);
+  AND a.pttype <> '89'
+HAVING paid_money > 0`);
 const PA_IP_BY = (n: number) => PA_IP_SQL(`a.an IN (${Array(n).fill("?").join(", ")})`);
 // C ใบเสร็จที่ออกหลังวันของหนี้ตามช่วง bill_date ; C2 ทุกใบ OK ของ vn/an (planArrears กรองวันเอง)
 const PA_RCPT_SQL = (where: string, order: string) => `SELECT r.vn AS ref, r.rcpno, r.bill_date, r.total_amount,
@@ -884,8 +890,8 @@ async function insertArrears(tx: InsightTx, entries: ArrearsEntry[], syncId: str
   return n;
 }
 
-type PaOp = { vn: string; vstdate: string; pttype: string | null; paid_money: string; rcpt_before: string; admitted?: number };
-type PaIp = { an: string; dchdate: string | null; pttype: string | null; paid_money: string; rcpt_before: string; finance_lock: string | null };
+type PaOp = { vn: string; vstdate: string; pttype: string | null; paid_money: number; rcpt_before: string; admitted?: number };
+type PaIp = { an: string; dchdate: string | null; pttype: string | null; paid_money: number; rcpt_before: string; finance_lock: string | null };
 const paOp = (r: PaOp): HisArrears => ({ patient_type: "OP", id: String(r.vn), ref_date: r.vstdate, pttype: r.pttype, paid_money: r.paid_money, rcpt_before: r.rcpt_before, admitted: r.admitted });
 const paIp = (r: PaIp): HisArrears => ({ patient_type: "IP", id: String(r.an), ref_date: r.dchdate, pttype: r.pttype, paid_money: r.paid_money, rcpt_before: r.rcpt_before, finance_lock: r.finance_lock });
 const paHis = (pt: PatientType, ids: string[]) =>
@@ -979,7 +985,7 @@ export async function readDebts(debts: DunDebt[]): Promise<DebtsHis> {
 /**
  * หนี้ (key "OP|ref") ที่ห้ามใส่ในหนังสือ: ยอดที่จะพิมพ์ (balance) ไม่เท่าสมุดตอนนี้ (changed), HOSxP ไม่คืนรายการ (missing) หรือสมุดไม่ตรงกับ HOSxP (mismatch)
  * - ค้างชำระ: planArrears แบบดึงใหม่รายราย (ทุกใบเสร็จ) แต่ไม่ลง ; มีแถวที่จะลงหรือพัก = ไม่ตรง ; ไม่ส่ง agency จึงเทียบ VN ที่มีหนี้หน่วยงานด้วย
- *   (sync ข้าม VN เหล่านั้น ถ้าข้ามที่นี่ด้วยจะกลายเป็น "ตรง" ทั้งที่ไม่ได้เทียบ) ; และคงเหลือต้องเท่า paid_money − ใบเสร็จ OK ทุกใบ
+ *   (sync ข้าม VN เหล่านั้น ถ้าข้ามที่นี่ด้วยจะกลายเป็น "ตรง" ทั้งที่ไม่ได้เทียบ) ; และคงเหลือต้องเท่ายอดที่ต้องจ่าย − ใบเสร็จ OK ทุกใบ
  *   เพราะ planArrears มีใบที่ลงรับซ้ำไม่ได้ (ยกเลิกแล้วกลับเป็น OK, วันของหนี้เลื่อนเร็วขึ้น) ผู้ป่วยจ่ายแล้วแต่สมุดยังค้าง
  * - ใบลูกหนี้ (16/44 ที่หน่วยงานไม่จ่าย): ใบต้องยังไม่ยกเลิก ไม่ admit และยอดเท่ายอดตั้ง ; IP เทียบ uc_money ที่ยังเข้า ipdDue
  */
