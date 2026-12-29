@@ -5,7 +5,7 @@ import { loadNames } from "../../fwf-card/data";
 import { dunningUser, fail, loadMonthDebts, loadPttypeNames } from "../data";
 import { DEBT_KIND_LABEL, PAY_LABEL, cents, debtKind, keyOf, monthBounds, payStatus, type DebtKind, type PatientType, type PayStatus } from "../dunning";
 
-/** หนี้หนึ่งรายการที่ ref_date อยู่ในเดือนที่เลือก (รวมที่จ่ายครบแล้ว) */
+/** หนี้หนึ่งรายการที่ ref_date อยู่ในเดือนที่เลือก (รวมที่จ่ายครบแล้ว ไม่รวมที่ยอดเป็น 0) */
 export type MonthRow = {
   key: string; ref: string; vn: string | null; an: string | null; patient_type: PatientType; ref_date: string; service_date: string | null;
   hn: string | null; name: string | null; pttype: string | null; pttype_name: string | null; kind: DebtKind;
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
     debt: Number(d.debt), paid: Number(d.paid), balance: Number(d.balance), status: payStatus(d.balance, d.paid),
     paid_on: cents(d.paid) > 0 ? d.paid_on : null, rcpno: cents(d.paid) > 0 ? d.rcpno : null,
     letter_round: d.sent?.round_no ?? null, letter_on: d.sent?.issued_on ?? null,
-  }));
+  })).filter((r) => r.status !== "zero"); // หนี้ที่ปรับเป็น 0 โดยไม่เคยรับเงินไม่แสดง (ผู้ใช้สั่ง) ; จ่ายครบยังแสดง
 
   const needle = q.toLowerCase();
   const searched = needle ? all.filter((r) => [r.hn, r.name, r.vn, r.an].some((v) => v?.toLowerCase().includes(needle))) : all;

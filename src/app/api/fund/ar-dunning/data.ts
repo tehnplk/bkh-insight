@@ -62,13 +62,18 @@ export const loadImageKinds = async () => (await insightQuery<{ kind: string }>(
 
 type DebtRow = Omit<Debt, "hn" | "service_date">;
 
-/** หนี้ .106/.107 พร้อม HN/วันรับบริการจาก HOSxP (ar_ledger ไม่มี HN) ; หนี้ที่ไม่พบใน HOSxP ได้ hn null */
+/** หนี้ .106/.107 พร้อม HN/วันรับบริการ/สิทธิปัจจุบันจาก HOSxP (ar_ledger ไม่มี HN) ; หนี้ที่ไม่พบใน HOSxP ได้ hn null */
 export const loadDebtRows = (q: InsightTx = insightQuery) => q<DebtRow>(DEBTS_SQL, [DUNNING_ACCOUNTS]);
 export const loadDebts = async (q: InsightTx = insightQuery): Promise<Debt[]> => withHn(await loadDebtRows(q));
 async function withHn<T extends DebtRow>(rows: T[]): Promise<(T & Pick<Debt, "hn" | "service_date">)[]> {
-  // attachPatients อ่าน vn/an/patient_type และคงลำดับ ; คืน hn + service_date (OP วันรับบริการ, IP วัน admit)
-  const found = await attachPatients(rows as unknown as Parameters<typeof attachPatients>[0]);
-  return rows.map((r, i) => ({ ...r, hn: found[i].hn, service_date: found[i].service_date }));
+  // attachPatients อ่าน vn/an/patient_type และคงลำดับ ; คืน hn + service_date (OP วันรับบริการ, IP วัน admit) และ his_pttype เฉพาะ OP
+  const [found, admits] = await Promise.all([
+    attachPatients(rows as unknown as Parameters<typeof attachPatients>[0]),
+    byChunks<{ an: string; pttype: string | null }>(rows.flatMap((r) => (r.patient_type === "IP" && r.an ? [r.an] : [])), IPT_PTTYPE_SQL),
+  ]);
+  const ip = new Map(admits.map((a) => [a.an, a.pttype]));
+  // pttype = สิทธิปัจจุบันใน HOSxP ใช้แสดงเท่านั้น (ประเภทหนี้มาจาก agency ที่คิดจากสิทธิตอนตั้งหนี้ใน SQL) ; ไม่พบ/ว่าง = สิทธิในสมุด
+  return rows.map((r, i) => ({ ...r, pttype: (r.patient_type === "IP" ? ip.get(r.an!) : found[i].his_pttype) || r.pttype, hn: found[i].hn, service_date: found[i].service_date }));
 }
 
 export type MonthDebt = Debt & { debt: string; paid: string; paid_on: string | null; rcpno: string | null; sent: Sent | null };
@@ -116,6 +121,9 @@ export type HisAddress = {
   hn: string; display_name: string; addrpart: string | null; addr_soi: string | null; moopart: string | null; road: string | null; po_code: string | null; area: string | null;
 };
 export const loadAddresses = async (hns: string[]) => new Map((await byChunks<HisAddress>(hns, ADDRESS_SQL)).map((a) => [a.hn, a]));
+
+// ผ่าน db-cli แล้ว: สิทธิปัจจุบันของผู้ป่วยใน ; ไม่เพิ่มใน attachPatients เพราะ his_pttype ของ IP จะเปลี่ยนผลของ planMonthEnd (fwf.ts)
+const IPT_PTTYPE_SQL = (n: number) => `SELECT an, pttype FROM ipt WHERE an IN (${inList(n)})`;
 
 // ผ่าน prove-query แล้ว (3 ธ.ค. 2569): ชื่อสิทธิ (pttype.name ใช้แล้วใน fwf-card Q2B)
 export const PTTYPE_SQL = (n: number) => `SELECT pttype, name FROM pttype WHERE pttype IN (${inList(n)})`;
