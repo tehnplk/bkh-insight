@@ -1,7 +1,7 @@
 // รัน: node --test src/components/app-shell/nav-items.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminSection, filterNav, navItems, pushRecent, RECENT_MAX } from "./nav-items.ts";
+import { adminSection, filterNav, navItems, pushRecent, RECENT_MAX, searchMenu } from "./nav-items.ts";
 
 const links = [...navItems, adminSection].flatMap((i) => ("children" in i ? i.children : [i]));
 const hrefsOf = (items) => items.flatMap((i) => ("children" in i ? i.children.map((c) => c.href) : [i.href]));
@@ -31,6 +31,15 @@ test("ค้นหาด้วยคำอธิบาย ป้าย keywords 
   assert.ok(!hrefsOf(filterNav(navItems, "")).includes("/quality/pending"));
   assert.ok(!hrefsOf(filterNav(navItems, "ค้างใน HIS")).includes("/quality/pending"));
   assert.deepEqual(filterNav(navItems, "ไม่มีเมนูนี้แน่นอน"), []);
+});
+
+test("ช่องสั่งงาน: หาเมนูใกล้เคียงจากทั้งประโยค ไม่รวมหน้าผู้ดูแลระบบและหน้าที่ซ่อน", () => {
+  const top = (t) => searchMenu(t).map((l) => l.href);
+  assert.equal(top("ตัดลูกหนี้ OFC เลขที่ 11252_OP202512_01")[0], "/fund/ar-settle");
+  assert.equal(top("เปิดหน้านำเข้า STM")[0], "/fund/stm-import");
+  assert.equal(top("ช่วยเปิดปิดสิทธิให้หน่อย")[0], "/fund/close-privilege"); // ไม่เว้นวรรค: ชื่อเมนูอยู่ในประโยค
+  assert.ok(top("หนี้ rep stm").length <= 5);
+  assert.deepEqual([top(""), top("  "), top("zzzz"), top("สำรองข้อมูล"), top("รายการค้างใน HIS").includes("/quality/pending")], [[], [], [], [], false]);
 });
 
 test("ใช้ล่าสุด: ใหม่ก่อน ไม่ซ้ำ ไม่เกิน 6 และรับเฉพาะ path ในเมนู", () => {
