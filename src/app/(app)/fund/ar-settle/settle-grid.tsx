@@ -100,7 +100,9 @@ const tab = (on: boolean) =>
   `inline-flex h-8 items-center rounded px-3 text-sm font-medium ${focusRing} ${on ? "bg-accent-soft text-accent-text" : "text-muted hover:bg-hover"}`;
 
 export function SettleGrid() {
-  const docParam = useSearchParams().get("doc");
+  const sp = useSearchParams();
+  const docParam = sp.get("doc");
+  const openQuery = sp.get("open") ?? undefined; // จากช่องสั่งงาน: ค้นเลขเอกสารแล้วพบรายการเดียว = เปิดตัวอย่างให้
   const doc = REP_SETTLE_ENABLED && docParam === "rep" ? "rep" : "stm";
   // เปลี่ยนค่านี้เพื่อให้ DataGrid โหลดใหม่หลังตัดหนี้ (route ไม่อ่าน param นี้)
   const [version, setVersion] = useState(0);
@@ -126,6 +128,7 @@ export function SettleGrid() {
           getRowId={(r) => `${r.scheme}:${r.rep_no}`}
           renderDetail={(r) => <SettleFile doc="rep" id={r.rep_no} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ REP ${r.rep_no}`}
+          openQuery={openQuery}
           detailSize="wide"
         />
       ) : (
@@ -137,6 +140,7 @@ export function SettleGrid() {
           getRowId={(r) => r.id}
           renderDetail={(r) => <SettleFile doc="stm" id={r.id} scheme={r.scheme} patientType={r.patient_type} onChanged={onChanged} />}
           detailTitle={(r) => `ตัดลูกหนี้ ${r.doc_no}`}
+          openQuery={openQuery}
           detailSize="wide"
         />
       )}

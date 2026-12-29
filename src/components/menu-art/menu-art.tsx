@@ -435,6 +435,13 @@ const ARTS = {
       <circle className={T} cx="27" cy="34" r="4"/>
     </>
   ),
+  ai: (
+    <>
+      <path d="M8 9h26a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H20l-9 8v-8H8a4 4 0 0 1-4-4V13a4 4 0 0 1 4-4z"/>
+      <path d="m12 16 5 4-5 4M21 25h8"/>
+      <circle className={A} cx="38" cy="35" r="6"/>
+    </>
+  ),
   backup: (
     <>
       <ellipse cx="18" cy="10" rx="12" ry="4.5"/>

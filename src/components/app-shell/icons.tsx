@@ -30,6 +30,7 @@ const paths = {
     </>
   ),
   check: <path d="M9 6h11M9 12h11M9 18h11M3.5 6l1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2" />,
+  command: <path d="M5 7l5 5-5 5M12 18h7" />,
   send: <path d="M21 3 10 14M21 3l-7 18-4-7-7-4z" />,
   result: <path d="M4 13h5l1.5 3h3L15 13h5M4 13l2.5-8h11L20 13v6H4z" />,
   debt: <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11M9 8h6" />,

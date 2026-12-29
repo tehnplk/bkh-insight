@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { CommandBox } from "./command-box";
 import { Icon } from "./icons";
 import { adminSection, filterNav, navItems, TRACK_COLOR, type NavLink, type NavSection } from "./nav-items";
 import { recordRecent } from "./recent";
@@ -106,6 +107,7 @@ function Tip({ children, always = false }: { children: ReactNode; always?: boole
 // `account` is pinned to the bottom of the sidebar (rail and mobile drawer), below the nav.
 export function AppShell({ children, account }: { children: ReactNode; account?: ReactNode }) {
   const collapsed = useSyncExternalStore(subscribe, getCollapsed, () => false);
+  const mod = useModKey();
   const railId = useId();
   const drawerRef = useRef<HTMLDialogElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -171,7 +173,8 @@ export function AppShell({ children, account }: { children: ReactNode; account?:
               <Breadcrumb />
               <RecordRecent />
             </Suspense>
-            <div className="ml-auto">
+            <div className="ml-auto flex items-center gap-2">
+              <CommandBox mod={mod} />
               <ThemeSwitch />
             </div>
           </header>

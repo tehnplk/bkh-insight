@@ -191,6 +191,7 @@ export const adminSection: NavSection = {
     { label: "ปิดงวดลูกหนี้", href: "/admin/ar-periods", art: "periods", desc: "ปิดงวดรายเดือนและเก็บงบทดลอง", tags: ["admin"] },
     { label: "หน่วยบริการใน CUP", href: "/admin/cup", art: "cup", desc: "เพิ่มหรือนำหน่วยบริการออกจาก CUP", tags: ["admin"] },
     { label: "บันทึกการเข้าถึง", href: "/admin/access-log", art: "accessLog", desc: "ใครเรียกดูข้อมูลใดเมื่อไร", tags: ["admin", "PDPA"] },
+    { label: "ตั้งค่า AI", href: "/admin/ai", art: "ai", desc: "ค่าย AI และ API key ของช่องสั่งงาน", tags: ["admin", "AI"], keywords: "deepseek openai gemini anthropic claude โมเดล" },
     { label: "สำรองข้อมูล", href: "/admin/backup", art: "backup", desc: "สำรองฐานข้อมูลและผลทดสอบกู้คืน", tags: ["admin"] },
   ],
 };
@@ -208,6 +209,26 @@ export function filterNav<T extends NavItem>(items: T[], query: string): T[] {
     const children = item.children.filter((c) => !c.hidden && (!q || haystack(item, c).includes(q)));
     return children.length ? [{ ...item, children }] : [];
   });
+}
+
+/** เมนูที่ใกล้เคียงกับประโยค (ช่องสั่งงาน): ให้คะแนนทีละคำ คำที่อยู่ในชื่อเมนูนับสองเท่า ; ไม่รวมหน้าผู้ดูแลระบบ เหมือน sidebar */
+export function searchMenu(text: string, limit = 5): NavSubLink[] {
+  const t = text.trim().toLowerCase();
+  const words = [...new Set(t.split(/\s+/).filter((w) => w.length > 1))];
+  return filterNav(navItems, "")
+    .flatMap((s) =>
+      "children" in s
+        ? s.children.map((link) => {
+            const label = link.label.toLowerCase();
+            const hits = words.reduce((n, w) => n + (label.includes(w) ? w.length * 2 : haystack(s, link).includes(w) ? w.length : 0), 0);
+            return { link, score: hits + (t.includes(label) ? label.length * 2 : 0) };
+          })
+        : [],
+    )
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.link);
 }
 
 export const RECENT_MAX = 6;

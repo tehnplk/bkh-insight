@@ -105,6 +105,8 @@ export type DataGridProps<T extends RowData, R extends GridPage<T> = GridPage<T>
   /** เก็บ state (page, pageSize, sort, dir, q, cf, filterKeys, ช่วงของ meta.range) ใน React state เริ่มจากค่านี้ แทน URL
    *  ใช้กับ grid ใน modal ที่มี DataGrid อีกตัวในหน้าเดียวกัน เช่น { pageSize: "100", cf: '{"fund":["UCS"]}' } ไม่ส่ง = ใช้ URL */
   localState?: Record<string, string>;
+  /** เปิดรายละเอียด (detailMode="modal") ให้เองหนึ่งครั้ง เมื่อ q ใน URL ตรงกับค่านี้และพบแถวเดียว ไม่ส่ง = ไม่เปิดเอง */
+  openQuery?: string;
 };
 
 const API_KEYS = ["page", "pageSize", "sort", "dir", "q", "cf"] as const;
@@ -206,6 +208,7 @@ export function DataGrid<T extends RowData, R extends GridPage<T> = GridPage<T>>
   fitScreen = false,
   pinColumns = 0,
   localState,
+  openQuery,
 }: DataGridProps<T, R>) {
   const router = useRouter();
   const pathname = usePathname();
@@ -288,6 +291,11 @@ export function DataGrid<T extends RowData, R extends GridPage<T> = GridPage<T>>
   const total = data?.total ?? 0;
 
   const [selected, setSelected] = useState<T | null>(null);
+  const [openedFor, setOpenedFor] = useState<string>();
+  if (openQuery && openQuery === q && openQuery !== openedFor && !loading && !error && data) {
+    setOpenedFor(openQuery);
+    if (total === 1) setSelected(data.rows[0]);
+  }
 
   // ช่องค้นหาเป็น controlled ไม่ remount ตาม URL (เคอร์เซอร์และข้อความที่พิมพ์ค้างอยู่ไม่หาย)
   // sync จาก URL เฉพาะเมื่อ q เปลี่ยนจากภายนอก เช่น ปุ่มล้างการค้นหา หรือ back/forward
