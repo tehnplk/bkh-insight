@@ -177,6 +177,7 @@ test("วันที่ เดือน ปีงบ: พ.ศ. เป็น ค
   assert.deepEqual(at(go("x", "/fund/uc-debtor", { start: "2026-10-01", end: "2026-12-29" }))[1], { start: "2026-10-01", end: "2026-10-31" });
   assert.deepEqual(at(go("x", "/ipd/admissions", { start: "2026-12-01", end: "2026-12-31" }))[1], { start: "2026-12-01", end: TODAY });
   assert.equal(at(go("x", "/fund/ar-dunning", { month: "2026-11" }))[1].tab, "month");
+  assert.deepEqual(at(go("x", "/fund/settle-report", { month: "2026-09", scheme: "UCS", view: "fund" }))[1], { view: "fund", month: "2026-09", scheme: "UCS", fy: "2569" });
   assert.deepEqual(at(go("x", "/fund/stm-import", { month: "2026-10", scheme: "UCS" }))[1], { cf: '{"period_month":["2026-10-01"],"scheme":["UCS"]}' });
 });
 

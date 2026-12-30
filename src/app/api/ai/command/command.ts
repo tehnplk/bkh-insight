@@ -189,6 +189,20 @@ export const SPECS: Record<string, Spec> = {
       if (digits(v.q ?? "") >= 5) v.open = v.q; // พบเอกสารเดียว = เปิดตัวอย่างการตัดให้ (อ่านอย่างเดียว)
     },
   },
+  "/fund/settle-report": {
+    params: {
+      view: oneOf({ rep: "แยกตาม REP", fund: "แยกตามประเภทการจ่าย เช่น AE, INST" }),
+      q: find("เลขที่ REP, เลขที่เอกสาร STM, VN, AN"),
+      fy,
+      month: month("เดือนของใบเสร็จ", LEDGER_MONTH),
+      scheme: oneOf({ ...STM_SCHEMES, LGO: "อปท. ท้องถิ่น" }),
+      type: oneOf(SIDE),
+    },
+    fix: (v) => {
+      stmDocQuery(v);
+      if (v.month) v.fy = String(fiscalYearOf(`${v.month}-01`)); // หน้านี้รับเดือนเฉพาะที่อยู่ในปีงบที่เลือก
+    },
+  },
   "/fund/ar-ledger": {
     params: {
       month: month("เดือน", LEDGER_MONTH),
