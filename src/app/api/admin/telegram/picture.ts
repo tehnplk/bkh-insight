@@ -3,7 +3,7 @@ import { formatThaiDate } from "@/lib/thai-date";
 import { slotsNear, thaiIso, timingError, type TelegramLog, type Timing } from "@/app/api/opd/_lib/telegram";
 import { addDays, thaiDay } from "@/app/api/opd/wait-moph/schedule/schedule";
 
-// ภาพและ caption สรุปผู้รับบริการรายวัน และรอบส่ง (pure, หน้า import ได้) ; มีได้แค่ยอดรวม ห้ามมีข้อมูลรายคน
+// ภาพสรุปผู้รับบริการรายวัน และรอบส่ง (pure, หน้า import ได้) ; มีได้แค่ยอดรวม ห้ามมีข้อมูลรายคน
 
 export type Day = "today" | "yesterday";
 export const DAY_LABEL: Record<Day, string> = { today: "วันนี้", yesterday: "เมื่อวาน" };
@@ -70,30 +70,6 @@ const LEVELS = [
 ] as const;
 
 const REFER_NOTE = "รวม OPD และผู้ป่วยใน";
-
-/** ข้อความใต้ภาพ (ไม่ใช้ parse_mode) ; ชื่อโรงพยาบาลเป็นส่วนเดียวที่ความยาวไม่คงที่ จึงไม่ถึง 1,024 ตัวอักษรที่ Telegram รับ */
-export function captionOf(b: Board): string {
-  const { title, when, ward } = headOf(b);
-  const c = b.counts;
-  return [
-    title,
-    `${b.hosname.slice(0, 100)} · ${when}`,
-    "",
-    `ผู้ป่วยนอก ${formatCount(c.total)}`,
-    `ห้องฉุกเฉิน ${formatCount(c.er)}`,
-    `ผู้ป่วยใน ${ward} ${formatCount(c.ip_ward)} (Home ward อีก ${formatCount(c.ip_home)})`,
-    `รับไว้รักษา ${formatCount(c.admitted)}`,
-    `ใบส่งต่อ ${formatCount(c.refer)} (${REFER_NOTE})`,
-    "",
-    `อุบัติเหตุที่ ER ${formatCount(c.acc)}`,
-    `จราจร ${formatCount(c.road)}`,
-    `อื่นๆ ${formatCount(c.acc - c.road)}`,
-    "",
-    "ผู้ป่วย ER ตามระดับคัดแยก",
-    ...LEVELS.map((l, i) => `${i + 1} ${l.name} ${formatCount(c[l.key])}`),
-    `ยังไม่ลงระดับ ${formatCount(c.er_nolevel)} ราย`,
-  ].join("\n");
-}
 
 export const WIDTH = 1080;
 export const HEIGHT = 1642;
