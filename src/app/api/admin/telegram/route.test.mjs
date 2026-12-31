@@ -55,7 +55,7 @@ registerHooks({
 });
 const route = await import("./route.ts");
 const { DAY_SQL, tick, WARD_SQL } = await import("./job.ts");
-const { captionOf, dateOf, HEIGHT, nextRound, roundsError, svgOf, toCounts, WIDTH } = await import("./picture.ts");
+const { dateOf, HEIGHT, nextRound, roundsError, svgOf, toCounts, WIDTH } = await import("./picture.ts");
 const { accidentSvg, provinceOf } = await import("./accident-picture.ts");
 const { renderPng } = await import("./render.ts");
 const { CASES_SQL, MISSING_V_SQL } = await import("../../opd/accident/accident.ts");
@@ -147,8 +147,8 @@ const sizeOf = async (png) => {
 };
 const board = (o = {}) => ({ counts: COUNTS, hosname: "รพ.ทดสอบ", date: "2026-12-31", now: at("2026-12-31T18:00"), ...o });
 const report = (o = {}) => ({ hosname: "รพ.ทดสอบ", range: { start: "2026-12-22", end: "2026-12-31" }, now: at("2026-12-31T18:01"), since: { from: at("2026-12-30T18:01"), to: at("2026-12-31T18:01") }, cases: t.cases, missingV: 2, schedule: t.schedule, runs: t.runs, ...o });
-/** FormData เปลี่ยน \n เป็น \r\n ตามมาตรฐาน multipart */
-const captionAt = (i) => t.sent.at(i).form.get("caption").replaceAll("\r\n", "\n");
+/** ภาพที่ส่งจริงครั้งที่ i ตรงกับภาพของวันและเวลานี้ (ชื่อเรื่อง ชื่อโรงพยาบาล และยอดครบ) */
+const sentPicture = async (i, o) => assert.ok(Buffer.from(await t.sent[i].form.get("photo").arrayBuffer()).equals(await renderPng(svgOf(board({ hosname: "รพ.<ทดสอบ>&", ...o })))));
 /** ข้อความในภาพ ตามลำดับ */
 const texts = (svg) => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
 
@@ -160,6 +160,9 @@ test("ยอด: SUM เป็นข้อความได้ ; ค่าว�
 test("ภาพ: วันนี้กับเมื่อวาน เลขครบ คั่นหลักพัน ศูนย์แสดง 0 และ escape ชื่อโรงพยาบาล", () => {
   const today = texts(svgOf(board()));
   for (const s of ["ผู้รับบริการวันนี้", "รพ.ทดสอบ · 31 ธ.ค. 2569 18:00 น.", "495", "ณ 18:00 น.", "Home ward อีก 6", "ใบส่งต่อ", "รวม OPD และผู้ป่วยใน", "ยังไม่ลงระดับ 4 ราย"]) assert.ok(today.includes(s), s);
+  const after = (label) => today[today.indexOf(label) + 1];
+  assert.deepEqual(["ผู้ป่วยนอก", "ห้องฉุกเฉิน", "ผู้ป่วยใน", "รับไว้รักษา", "ใบส่งต่อ"].map(after), ["495", "126", "88", "20", "23"]);
+  assert.deepEqual(["Resuscitation", "Emergency", "Urgent", "Semi-Urgent", "Non-Urgent"].map((n) => today[today.indexOf(n) + 2]), ["3", "11", "43", "38", "27"]);
   const i = today.indexOf("อุบัติเหตุที่ ER");
   assert.deepEqual(today.slice(i + 1, i + 7), ["ทั้งหมด", "21", "จราจร", "10", "อื่นๆ", "11"]);
   const y = texts(svgOf(board({ date: "2026-12-30", now: at("2026-12-31T06:00") })));
@@ -168,13 +171,6 @@ test("ภาพ: วันนี้กับเมื่อวาน เลข�
   assert.ok(texts(svgOf(board({ counts: all(99999) }))).includes("99,999"));
   assert.equal(texts(svgOf(board({ counts: all(0) }))).filter((s) => s === "0").length, 13);
   assert.ok(svgOf(board({ hosname: "<b>\u0007A&B" })).includes("&lt;b&gt; A&amp;B"));
-});
-
-test("ข้อความใต้ภาพ: เลขเดียวกับภาพ ไม่ถึง 1,024 ตัวอักษร", () => {
-  const text = captionOf(board());
-  for (const s of ["ผู้ป่วยนอก 495", "ผู้ป่วยใน ณ 18:00 น. 88 (Home ward อีก 6)", "ใบส่งต่อ 23 (รวม OPD และผู้ป่วยใน)", "อุบัติเหตุที่ ER 21", "จราจร 10", "อื่นๆ 11", "1 Resuscitation 3", "ยังไม่ลงระดับ 4 ราย"]) assert.ok(text.split("\n").includes(s), s);
-  const big = Object.fromEntries(Object.keys(COUNTS).map((k) => [k, 9_999_999]));
-  assert.ok(captionOf(board({ hosname: "ก".repeat(500), counts: big, date: "2026-12-30" })).length < 900);
 });
 
 test("วันของรอบ: ใช้เวลาของรอบ ไม่ใช่เวลาที่ส่ง รวมข้ามปี", () => {
@@ -207,9 +203,9 @@ test("รอบอัตโนมัติ: 18:00 ส่งยอดวันน
   assert.equal(t.sent.length, 1);
   const { method, form } = t.sent[0];
   assert.equal(method, "sendPhoto");
-  assert.deepEqual([...form.keys()].sort(), ["caption", "chat_id", "photo"]);
+  assert.deepEqual([...form.keys()].sort(), ["chat_id", "photo"]);
   assert.equal(form.get("chat_id"), CHAT);
-  assert.match(captionAt(0), /^ผู้รับบริการวันนี้\nรพ\.<ทดสอบ>& · 31 ธ\.ค\. 2569 18:00 น\./);
+  await sentPicture(0);
   assert.deepEqual(await sizeOf(Buffer.from(await form.get("photo").arrayBuffer())), ["png", WIDTH, HEIGHT]);
   assert.deepEqual(t.days, [["2026-12-31", "2026-12-31"]]);
   assert.equal(t.rows[0].status, "sent");
@@ -222,7 +218,7 @@ test("รอบอัตโนมัติ: 06:00 ส่งเมื่อวา
   setNow("2027-01-01T00:05");
   await tick();
   assert.deepEqual(t.days.map((d) => d[0]), ["2026-12-30", "2026-12-31"]);
-  assert.match(captionAt(1), /^สรุปผู้รับบริการเมื่อวาน\n.* 31 ธ\.ค\. 2569 ทั้งวัน/);
+  await sentPicture(1, { now: at("2027-01-01T00:05") });
   setNow("2027-01-01T00:50");
   await tick();
   t.set.updated_ms = at("2027-01-01T23:51");
@@ -266,16 +262,14 @@ test("Telegram: 429 และ 500 ลองใหม่ ; 400 และไม่
   }
 });
 
-test("อัลบั้ม: ในช่วงและติ๊กแนบ = sendMediaGroup สองภาพ ข้อความอยู่ภาพแรก ; นอกช่วง = ภาพเดียว", async () => {
+test("อัลบั้ม: ในช่วงและติ๊กแนบ = sendMediaGroup สองภาพ ไม่มีข้อความใต้ภาพ ; นอกช่วง = ภาพเดียว", async () => {
   t.set.accident = true;
   t.onTelegram = () => Response.json({ ok: true, result: [{ message_id: 1 }, { message_id: 2 }] });
   await tick();
   const { method, form, bytes } = t.sent[0];
   assert.equal(method, "sendMediaGroup");
   assert.deepEqual([...form.keys()].sort(), ["accident", "chat_id", "media", "photo"]);
-  const [a, b] = JSON.parse(form.get("media"));
-  assert.deepEqual([a.type, a.media, b], ["photo", "attach://photo", { type: "photo", media: "attach://accident" }]);
-  assert.match(a.caption, /^ผู้รับบริการวันนี้/);
+  assert.deepEqual(JSON.parse(form.get("media")), [{ type: "photo", media: "attach://photo" }, { type: "photo", media: "attach://accident" }]);
   for (const k of ["photo", "accident"]) assert.equal((await sizeOf(Buffer.from(await form.get(k).arrayBuffer())))[0], "png");
   for (const s of ["1650100123456", "000123", "69122210000"]) assert.ok(!bytes.includes(s));
   assert.equal(t.rows[0].status, "sent");
@@ -290,7 +284,7 @@ test("อัลบั้ม: ในช่วงและติ๊กแนบ = 
   t.schedule = { ...SCHEDULE, end_date: "2026-12-23" }; // ส่งถึง 30 ธ.ค.
   await tick();
   assert.equal(t.sent.at(-1).method, "sendPhoto");
-  assert.doesNotMatch(captionAt(-1), /ไม่สำเร็จ/);
+  assert.deepEqual([...t.sent.at(-1).form.keys()].sort(), ["chat_id", "photo"]);
 });
 
 test("อ่านข้อมูลอุบัติเหตุไม่ได้: ลองใหม่ทั้งรอบ ครั้งสุดท้ายส่งภาพแรกพร้อมบอกว่าขาด", async () => {
@@ -310,7 +304,7 @@ test("อ่านข้อมูลอุบัติเหตุไม่ไ�
     await tick();
     assert.equal(t.sent.length, 1);
     assert.equal(t.sent[0].method, "sendPhoto");
-    assert.match(captionAt(0), /\n\nสร้างภาพอุบัติเหตุช่วงปีใหม่ไม่สำเร็จ$/);
+    assert.equal(t.sent[0].form.get("caption"), "สร้างภาพอุบัติเหตุช่วงปีใหม่ไม่สำเร็จ");
     assert.equal(t.rows[0].status, "sent");
   }
   // เหลือเวลาไม่พอลองอีก = ครั้งสุดท้าย แม้เป็นครั้งแรก

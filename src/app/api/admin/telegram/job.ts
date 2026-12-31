@@ -5,7 +5,7 @@ import { callTelegram, canRetry, claimSql, finish, hisInTime, manualSql, MAX_TRI
 import { isMissingTable } from "@/app/api/opd/wait-board/job";
 import { loadReport } from "@/app/api/opd/accident/telegram/job";
 import { accidentSvg } from "./accident-picture";
-import { captionOf, dateOf, roundAt, svgOf, timingOf, toCounts, type Day, type Settings } from "./picture";
+import { dateOf, roundAt, svgOf, timingOf, toCounts, type Day, type Settings } from "./picture";
 import { renderPng } from "./render";
 
 // ภาพสรุปผู้รับบริการรายวันเข้ากลุ่ม Telegram ; แยกจากสรุปอุบัติเหตุของ /opd/accident ใช้แค่ bot กลุ่ม และกติกาจองรอบร่วมกัน
@@ -54,14 +54,14 @@ async function read(date: string) {
   return { counts: toCounts({ ...day, ...ward }), hosname: hosp?.hosname ?? "", date, now };
 }
 
-type Picture = { png: Buffer; caption: string; error: null };
+type Picture = { png: Buffer; error: null };
 /** ภาพของวันรับบริการ date ; อ่าน HOSxP หรือสร้างภาพไม่ได้ = ไม่มีภาพ */
 export async function picture(date: string): Promise<Picture | { error: string }> {
   let error = "อ่านข้อมูลจาก HOSxP ไม่สำเร็จ";
   try {
     const board = await read(date);
     error = "สร้างภาพไม่สำเร็จ";
-    return { png: await renderPng(svgOf(board)), caption: captionOf(board), error: null };
+    return { png: await renderPng(svgOf(board)), error: null };
   } catch (e) {
     console.error("admin/telegram", e);
     return { error };
@@ -80,13 +80,12 @@ export async function accidentPicture(at: number): Promise<{ png: Buffer | null;
   }
 }
 
-/** at = เวลาของรอบ ; again = ยังลองใหม่ได้ไหม: ภาพอุบัติเหตุไม่สำเร็จในครั้งสุดท้าย = ส่งภาพแรกภาพเดียวและบอกในข้อความ */
+/** at = เวลาของรอบ ; again = ยังลองใหม่ได้ไหม: ภาพอุบัติเหตุไม่สำเร็จในครั้งสุดท้าย = ส่งภาพแรกภาพเดียวและบอกใต้ภาพ (กรณีอื่นส่งแต่ภาพ) */
 async function send(cfg: Config, { accident }: Settings, day: Day, at: number, again: () => boolean): Promise<Sent> {
   const p = await picture(dateOf(day, at));
   if (p.error !== null) return notSent(p.error);
   const second = accident ? await accidentPicture(at) : { png: null, error: null };
   if (second.error !== null && again()) return notSent(second.error);
-  const caption = second.error === null ? p.caption : `${p.caption}\n\n${second.error}`;
   const album = second.error === null ? second.png : null;
   const form = new FormData();
   const photo = (name: string, png: Buffer) => form.set(name, new Blob([new Uint8Array(png)], { type: "image/png" }), `${name}.png`);
@@ -94,8 +93,8 @@ async function send(cfg: Config, { accident }: Settings, day: Day, at: number, a
   photo("photo", p.png);
   if (album) {
     photo("accident", album);
-    form.set("media", JSON.stringify([{ type: "photo", media: "attach://photo", caption }, { type: "photo", media: "attach://accident" }]));
-  } else form.set("caption", caption);
+    form.set("media", JSON.stringify([{ type: "photo", media: "attach://photo" }, { type: "photo", media: "attach://accident" }]));
+  } else if (second.error !== null) form.set("caption", second.error);
   const body = new Response(form); // ให้ Content-Type มี boundary ตรงกับเนื้อหา
   return callTelegram(cfg, album ? "sendMediaGroup" : "sendPhoto", { "Content-Type": body.headers.get("content-type")! }, await body.arrayBuffer(), PHOTO_MS);
 }
