@@ -1,12 +1,11 @@
 import { formatCount } from "@/lib/number-format";
 import { formatThaiDate } from "@/lib/thai-date";
 import { addDays, thaiDay } from "../../wait-moph/schedule/schedule";
-import { tooLong, windowOf, type Case, type Range, type RunLog, type Schedule } from "../accident";
+import { failText, nextRun, tooLong, windowOf, type Case, type Range, type RunLog, type Schedule } from "../accident";
 
 // ข้อความสรุปเข้ากลุ่ม Telegram และเวลาของรอบ (pure) ; ในข้อความมีได้แค่ยอดรวม ห้ามมีชื่อ HN VN เลขบัตร ที่อยู่ หรืออาการ
 
 export const HOUR = 3_600_000;
-const SLOTS = ["06:00", "18:00"];
 /** รอบ สสจ. เป็นรายชั่วโมง เงียบเกินนี้ = เตือน */
 const STALE_MS = 2 * HOUR;
 
@@ -17,15 +16,47 @@ export function messageRange(s: Window, day: string): Range | null {
   return r && !tooLong(r) ? r : null;
 }
 
+/** every null = ตามเวลาใน times ; มีค่า = ทุก every ชั่วโมงตลอดวัน เริ่ม times[0] (เวลาไทย HH:MM) */
+export type Timing = { times: string[]; every: number | null };
+export const EVERY = [1, 2, 3, 4, 6, 8, 12];
+export const MAX_TIMES = 12;
+
+/** null = ใช้ได้ */
+export function timingError({ times, every }: Record<keyof Timing, unknown>): string | null {
+  if (every !== null && !EVERY.includes(every as number)) return `ส่งทุกกี่ชั่วโมง เลือกได้ ${EVERY.join(", ")}`;
+  if (!Array.isArray(times) || !times.every((t) => typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t))) return "เวลาส่งต้องเป็น HH:MM";
+  if (every !== null) return times.length === 1 ? null : "ต้องมีเวลาเริ่มเวลาเดียว";
+  if (times.length < 1 || times.length > MAX_TIMES) return `ตั้งเวลาส่งได้ 1 ถึง ${MAX_TIMES} เวลา`;
+  const again = times.find((t, i) => times.indexOf(t) !== i);
+  return again ? `มีเวลา ${again} น. ซ้ำกัน` : null;
+}
+
+/** เวลาส่งของหนึ่งวัน เรียงแล้ว */
+export function dayTimes({ times, every }: Timing): string[] {
+  if (every === null) return [...times].sort();
+  const [h, m] = times[0].split(":");
+  return Array.from({ length: 24 / every }, (_, i) => `${String((Number(h) + i * every) % 24).padStart(2, "0")}:${m}`).sort();
+}
+
 const slotAt = (day: string, time: string) => Date.parse(`${day}T${time}:00+07:00`);
-/** รอบที่ส่งได้ตอนนี้ (epoch ms) ; ส่งได้ภายใน 1 ชั่วโมงจากเวลาของรอบ หลังจากนั้นข้าม */
-export const dueSlot = (now: number) => SLOTS.map((t) => slotAt(thaiDay(now), t)).find((at) => now >= at && now < at + HOUR) ?? null;
+/** เวลาของทุกรอบเมื่อวานถึงพรุ่งนี้ เรียงแล้ว (รอบใกล้เที่ยงคืนส่งข้ามวันได้) */
+const slotsNear = (t: Timing, now: number) => [-1, 0, 1].flatMap((d) => dayTimes(t).map((time) => slotAt(addDays(thaiDay(now), d), time)));
+
+/** รอบที่ส่งได้ตอนนี้ (epoch ms) ; ส่งได้ภายใน 1 ชั่วโมงและก่อนรอบถัดไป หลังจากนั้นข้าม ; รอบก่อนบันทึกการตั้งค่า (savedAt) ไม่ส่ง */
+export function dueSlot(t: Timing, now: number, savedAt: number): { at: number; until: number } | null {
+  const all = slotsNear(t, now);
+  const i = all.findLastIndex((at) => at <= now);
+  const until = Math.min(all[i] + HOUR, all[i + 1]);
+  return all[i] >= savedAt && now < until ? { at: all[i], until } : null;
+}
+/** เวลาของรอบก่อน now */
+export const prevSlot = (t: Timing, now: number) => slotsNear(t, now).findLast((at) => at < now)!;
 
 /** เวลาของรอบถัดไป "YYYY-MM-DD HH:MM" ; null = ไม่มีแล้ว */
-export function nextSlot(s: Window, now: number): string | null {
+export function nextSlot(s: Window, timing: Timing, now: number): string | null {
   const today = thaiDay(now);
   const from = today < s.start_date ? s.start_date : today;
-  for (const day of [from, addDays(from, 1)]) for (const t of SLOTS) if (slotAt(day, t) > now && messageRange(s, day)) return `${day} ${t}`;
+  for (const day of [from, addDays(from, 1)]) for (const t of dayTimes(timing)) if (slotAt(day, t) > now && messageRange(s, day)) return `${day} ${t}`;
   return null;
 }
 
@@ -48,6 +79,8 @@ const esc = (s: string) => s.slice(0, 200).replace(/&/g, "&amp;").replace(/</g, 
 /** ข้อความที่ผู้รับเห็น (ไม่มี tag) */
 export const plainText = (html: string) => html.replace(/<[^>]*>/g, "").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 
+/** เวลาไทยของ epoch ms ในรูปที่ dateTime อ่านได้ */
+const thaiIso = (ms: number) => new Date(ms + 7 * HOUR).toISOString();
 const dateTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
 const days = (r: Range) => `${formatThaiDate(r.start)} ถึง ${formatThaiDate(r.end)}`;
 const split = (list: Case[]) => {
@@ -76,6 +109,8 @@ export type MessageInput = {
   hosname: string | null;
   range: Range;
   now: number;
+  /** ช่วงเวลา (epoch ms) ของยอดตั้งแต่รอบก่อน ; ไม่รวม to เพราะรอบถัดไปเริ่มนับที่ to */
+  since: { from: number; to: number };
   cases: Case[];
   /** จำนวน visit ที่ยังไม่มีรหัส V ; null = ตรวจไม่ได้ */
   missingV: number | null;
@@ -85,11 +120,11 @@ export type MessageInput = {
 };
 
 /** HTML ของ sendMessage ; จำนวนบรรทัดและความยาวของทุกส่วนจำกัด จึงไม่ถึง 4,096 ตัวอักษรที่ Telegram รับ */
-export function buildMessage({ hosname, range, now, cases, missingV, schedule, runs }: MessageInput): string {
+export function buildMessage({ hosname, range, now, since, cases, missingV, schedule, runs }: MessageInput): string {
   const total = cases.length;
   const share = (n: number) => `${formatCount(n)}${total ? ` (${((n / total) * 100).toFixed(1)}%)` : ""}`;
   const at = (c: Case) => Date.parse(`${c.visit_date}T${c.visit_time}+07:00`);
-  const recent = cases.filter((c) => at(c) > now - 12 * HOUR && at(c) <= now);
+  const recent = cases.filter((c) => at(c) >= since.from && at(c) < since.to);
   const lastDays = Array.from({ length: 7 }, (_, i) => addDays(range.end, i - 6)).filter((d) => d >= range.start);
   const vehicles = VEHICLES.map(([, name]) => ({ name, n: cases.filter((c) => vehicleOf(c.dx_list) === name).length }))
     .filter((v) => v.n)
@@ -97,12 +132,15 @@ export function buildMessage({ hosname, range, now, cases, missingV, schedule, r
   return [
     "🚨 <b>อุบัติเหตุทางถนน ช่วงปีใหม่</b>",
     ...(hosname ? [`<b>${esc(hosname)}</b>`] : []),
-    `ข้อมูล ณ ${dateTime(new Date(now + 7 * HOUR).toISOString())}`,
+    `ข้อมูล ณ ${dateTime(thaiIso(now))}`,
     `วันรับบริการ ${days(range)}`,
     "",
     `📊 <b>สะสม ${formatCount(total)} ราย</b>`,
     split(cases),
-    `12 ชั่วโมงล่าสุด ${formatCount(recent.length)} ราย: ${split(recent)}`,
+    "",
+    `🕒 <b>ตั้งแต่รอบก่อน ${formatCount(recent.length)} ราย</b>`,
+    `${dateTime(thaiIso(since.from))} ถึง ${dateTime(thaiIso(since.to))}`,
+    split(recent),
     "",
     "📅 <b>รายวัน (7 วันล่าสุด)</b>",
     ...lastDays.map((d) => `${formatThaiDate(d)}: ${split(cases.filter((c) => c.visit_date === d))}`),
@@ -120,12 +158,46 @@ export function buildMessage({ hosname, range, now, cases, missingV, schedule, r
   ].join("\n");
 }
 
+/** รอบอัตโนมัติที่จบแล้ว (รวมที่หยุดกลางทาง) */
+export type Round = Pick<RunLog, "id" | "status" | "message" | "failed_n" | "started_at"> & {
+  failed: boolean;
+  /** เริ่มใน 2 ชั่วโมงล่าสุดและหลังบันทึกการตั้งค่าครั้งล่าสุด */
+  fresh: boolean;
+  /** ที่พบมากสุดของรายที่ไม่สำเร็จ ; null = ไม่ได้รับคำตอบ */
+  http_status: number | null;
+};
+/** ระบบปิดส่งอัตโนมัติเอง (รอบเดียวก็ปิด จึงไม่รอครบ 2 รอบ) */
+export const isAutoOff = (s: Pick<Schedule, "enabled" | "off_reason">) => !s.enabled && !!s.off_reason;
+/** rounds = 2 รอบล่าสุด ใหม่สุดก่อน */
+export const needsAlert = (s: Schedule, rounds: Round[], now: number) =>
+  windowOf(s, thaiDay(now)) !== null && (isAutoOff(s) || (s.enabled && rounds.length === 2 && rounds.every((r) => r.failed) && rounds[0].fresh));
+
+/** HTML แจ้งเตือน ; ไม่ใช้ HOSxP เพราะ HOSxP ล่มเป็นเหตุหนึ่งที่ส่งไม่ได้ */
+export function buildAlert(s: Schedule, rounds: Round[], goodAt: string | null, now: number): string {
+  const off = isAutoOff(s);
+  const next = nextRun(s, now);
+  const why = (r: Round) =>
+    r.status === "done" ? `สำเร็จ 0 ไม่สำเร็จ ${formatCount(r.failed_n)} ราย (ส่วนใหญ่ ${failText(r)})` : r.message && r.message !== s.off_reason ? esc(r.message) : RUN_TEXT[r.status];
+  const failed = rounds[0]?.failed ? rounds.filter((r) => r.failed).reverse() : [];
+  return [
+    `⚠️ <b>${off ? "ระบบปิดการส่งข้อมูลให้ สสจ.พิษณุโลก อัตโนมัติ" : "ส่งข้อมูลให้ สสจ.พิษณุโลก ไม่สำเร็จ 2 รอบติดกัน"}</b>`,
+    ...(off ? [`เหตุ: ${esc(s.off_reason!)}`] : []),
+    ...(failed.length ? ["", ...failed.map((r) => `รอบ ${dateTime(r.started_at)}: ${why(r)}`)] : []),
+    "",
+    `รอบที่สำเร็จล่าสุด: ${goodAt ? dateTime(goodAt) : "ไม่มี"}`,
+    `รอบถัดไป: ${next ? dateTime(next) : s.enabled ? "ไม่มี" : "ปิดอยู่"}`,
+    "ดูรายละเอียดใน BKH Insight หน้า /opd/accident",
+  ].join("\n");
+}
+
 /* ---------- API ---------- */
 
 export type TelegramLog = {
   id: string;
-  /** null = ส่งเอง */
+  /** null = ส่งเอง หรือแจ้งเตือน */
   slot: string | null;
+  /** แจ้งเตือนส่ง สสจ. ไม่สำเร็จ */
+  alert: boolean;
   status: "pending" | "sent" | "failed";
   tries: number;
   retry_at: string | null;
@@ -134,9 +206,14 @@ export type TelegramLog = {
   sent_by: string;
   started_at: string;
 };
+export type Settings = Timing & {
+  enabled: boolean;
+  /** ใช้ตรวจว่ามีคนแก้ก่อน ; null = ยังไม่ได้รัน 202612311030 */
+  updated_at: string | null;
+};
 export type TelegramResponse = {
   /** null = อ่านไม่ได้ (เหตุอยู่ใน error) */
-  enabled: boolean | null;
+  settings: Settings | null;
   error: string | null;
   next: string | null;
   /** ใหม่สุดก่อน */
