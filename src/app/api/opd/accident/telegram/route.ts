@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { insightQuery } from "@/lib/db";
 import { badRequest, unauthorized } from "@/app/api/fund/_lib/fund";
+import { isStamp } from "../../_lib/telegram";
 import { isMissingTable } from "../../wait-board/job";
 import { loadSchedule } from "../job";
 import { loadSettings, LOGS_SQL, MIGRATION, preview, sendNow, telegramConfig } from "./job";
@@ -52,9 +53,7 @@ export async function PUT(request: Request) {
   if (session.user.role !== "admin") return forbidden();
   const { enabled, times, every, updated_at } = (await request.json().catch(() => null)) ?? {};
   // แท็บที่เปิดก่อนมีการตั้งเวลาส่งมาแค่ enabled ; null = ยังไม่ได้รัน migration ให้ SQL ตอบ
-  if (updated_at !== null && (typeof updated_at !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}$/.test(updated_at))) {
-    return badRequest("หน้านี้เก่าแล้ว โหลดหน้าใหม่ก่อนบันทึก");
-  }
+  if (updated_at !== null && !isStamp(updated_at)) return badRequest("หน้านี้เก่าแล้ว โหลดหน้าใหม่ก่อนบันทึก");
   if (typeof enabled !== "boolean") return badRequest("enabled ต้องเป็น true หรือ false");
   const invalid = timingError({ times, every });
   if (invalid) return badRequest(invalid);

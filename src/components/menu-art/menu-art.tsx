@@ -442,6 +442,14 @@ const ARTS = {
       <circle className={A} cx="38" cy="35" r="6"/>
     </>
   ),
+  telegram: (
+    <>
+      <rect x="4" y="8" width="28" height="26" rx="3"/>
+      <path d="M10 27v-5M17 27V16M24 27v-8"/>
+      <path className={A} d="m21 33 23-11-7 21-6-7z"/>
+      <path d="m31 36 13-14"/>
+    </>
+  ),
   backup: (
     <>
       <ellipse cx="18" cy="10" rx="12" ry="4.5"/>

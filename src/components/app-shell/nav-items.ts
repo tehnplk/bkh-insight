@@ -193,6 +193,7 @@ export const adminSection: NavSection = {
     { label: "หน่วยบริการใน CUP", href: "/admin/cup", art: "cup", desc: "เพิ่มหรือนำหน่วยบริการออกจาก CUP", tags: ["admin"] },
     { label: "บันทึกการเข้าถึง", href: "/admin/access-log", art: "accessLog", desc: "ใครเรียกดูข้อมูลใดเมื่อไร", tags: ["admin", "PDPA"] },
     { label: "ตั้งค่า AI", href: "/admin/ai", art: "ai", desc: "ค่าย AI และ API key ของช่องสั่งงาน", tags: ["admin", "AI"], keywords: "deepseek openai gemini anthropic claude โมเดล" },
+    { label: "ภาพผู้รับบริการเข้า Telegram", href: "/admin/telegram", art: "telegram", desc: "เวลาส่งภาพยอดผู้รับบริการรายวันเข้ากลุ่ม", tags: ["admin", "HOSxP"], keywords: "dashboard แดชบอร์ด ระดับคัดแยก er อุบัติเหตุ opd ipd รูป" },
     { label: "สำรองข้อมูล", href: "/admin/backup", art: "backup", desc: "สำรองฐานข้อมูลและผลทดสอบกู้คืน", tags: ["admin"] },
   ],
 };

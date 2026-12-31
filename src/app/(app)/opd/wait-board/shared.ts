@@ -1,5 +1,6 @@
 import { formatThaiDate } from "@/lib/thai-date";
 import { focusRing } from "@/app/(app)/fund/_components/ui";
+import type { TelegramReply } from "@/app/api/opd/_lib/telegram";
 
 export const primary = `inline-flex h-9 items-center justify-center rounded-md bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;
 
@@ -18,3 +19,18 @@ export async function saveSettings(api: string, body: object): Promise<Saved> {
 
 /** เวลาไทยจาก API ("YYYY-MM-DD HH:mm…") */
 export const thaiTime = (s: string) => `${formatThaiDate(s)} ${s.slice(11, 16)} น.`;
+
+export type Notice = { tone: "success" | "warning" | "danger"; text: string };
+/** POST ส่งเข้ากลุ่ม Telegram ตอนนี้ */
+export async function sendNow(api: string, body?: object): Promise<Notice> {
+  const lost: Notice = { tone: "warning", text: "ไม่ได้รับคำตอบจากระบบ ข้อความอาจส่งแล้ว ดูในกลุ่มก่อนส่งซ้ำ" };
+  try {
+    const res = await fetch(api, { method: "POST", ...(body && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+    const reply = (await res.json().catch(() => null)) as (Partial<TelegramReply> & { error?: string }) | null;
+    if (reply?.error) return { tone: "danger", text: reply.error };
+    if (!reply?.status) return lost;
+    return reply.status === "sent" ? { tone: "success", text: "ส่งเข้ากลุ่มแล้ว" } : { tone: "danger", text: `ไม่สำเร็จ: ${reply.message}` };
+  } catch {
+    return lost;
+  }
+}
