@@ -1,12 +1,12 @@
 import type { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { hisQuery, InsightBusyError, insightQuery } from "@/lib/db";
+import { InsightBusyError, insightQuery } from "@/lib/db";
 import { facetRows, filterRows, parseColumnFilters, parseGridQuery, type RowGetters } from "@/lib/grid-query";
 import { xlsxResponse, type XlsxColumn } from "@/lib/xlsx";
 import { badRequest, parseRange, unauthorized } from "@/app/api/fund/_lib/fund";
 import { isMissingTable } from "../wait-board/job";
-import { MAX_DAYS, MISSING_V_SQL, missingOf, overwrites, RESULT_LABEL, resultText, START_MIN, type CasePage, type CaseRow, type MissingV, type Range } from "./accident";
-import { loadCases, MIGRATION, runSend } from "./job";
+import { MAX_DAYS, missingOf, overwrites, RESULT_LABEL, resultText, START_MIN, type CasePage, type CaseRow, type MissingV, type Range } from "./accident";
+import { loadCases, loadMissingV, MIGRATION, runSend } from "./job";
 import { tokenConfig } from "./send";
 
 // ผู้บาดเจ็บจราจรที่ส่งให้ สสจ.: ดู (ทุกคนที่ login) และส่งเอง (admin) ; ส่งอัตโนมัติและประวัติรอบส่งอยู่ใน schedule/
@@ -25,12 +25,6 @@ async function loadLast(r: Range) {
     return { last: null, error: "อ่านผลการส่งไม่สำเร็จ จึงส่งไม่ได้" };
   }
 }
-
-const loadMissingV = (r: Range) =>
-  hisQuery<MissingV>(MISSING_V_SQL, [r.start, r.end]).catch((e) => {
-    console.error("opd/accident missing V", e);
-    return null;
-  });
 
 const SORTABLE = ["visit_date", "vn", "hn", "patient_name", "triage", "status", "pdx"] as const;
 const FILTER_GET = {

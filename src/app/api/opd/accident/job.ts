@@ -1,16 +1,17 @@
-import { hisQuery, insightExclusive, type InsightTx } from "@/lib/db";
+import { hisQuery, insightExclusive, insightQuery, type InsightTx } from "@/lib/db";
+import { isMissingTable } from "../wait-board/job";
 import { NO_HOSPCODE, validHospcode } from "../wait-moph/job";
-import { CASES_SQL, dueRun, MAX_DAYS, missingOf, tooLong, type Case, type Range, type Schedule, type SendReply, type SendRow } from "./accident";
+import { CASES_SQL, dueRun, MAX_DAYS, MISSING_V_SQL, missingOf, tooLong, type Case, type MissingV, type Range, type RunLog, type Schedule, type SendReply, type SendRow } from "./accident";
 import { postCase, postSync, TIMEOUT_MS } from "./send";
 
 // หนึ่งรอบส่ง (ส่งเองและอัตโนมัติใช้ lock เดียวกัน) ; บันทึกแค่ VN วันรับบริการ และผล
 
-const JOB_MS = 600_000; // RUNS_SQL ใน schedule/route.ts ถือว่ารอบที่เกิน 11 นาทีหยุดไปแล้ว
+const JOB_MS = 600_000; // RUNS_SQL ถือว่ารอบที่เกิน 11 นาทีหยุดไปแล้ว
 export const MIGRATION = "ยังไม่ได้รัน migration 202612221900_opd_accident.sql";
 export const REFUSED = "สสจ. ไม่รับ token (HTTP 401) ตรวจ PLK_ACCIDENT_TOKEN กับ สสจ.พิษณุโลก แล้วเปิดใหม่";
 export const TOO_LONG = `ช่วงที่ส่งยาวเกิน ${MAX_DAYS} วันนับจากวันเริ่ม ตั้งวันเริ่มหรือวันสิ้นสุดใหม่แล้วเปิดอีกครั้ง`;
 const SENDER = "ระบบส่งอัตโนมัติ";
-const HOSP_SQL = "SELECT hospitalcode AS hoscode, hospitalname AS hosname FROM opdconfig LIMIT 1";
+export const HOSP_SQL = "SELECT hospitalcode AS hoscode, hospitalname AS hosname FROM opdconfig LIMIT 1";
 
 export const SCHEDULE_SQL = `SELECT s.enabled, s.start_date, s.end_date, s.off_reason, s.updated_by, s.updated_at,
   l.started_at AS last_at, (EXTRACT(EPOCH FROM l.started_at) * 1000)::float8 AS last_ms
@@ -25,6 +26,37 @@ ON CONFLICT (send_id, vn) DO UPDATE SET result = EXCLUDED.result, http_status = 
 const FINISH_SQL = "UPDATE opd_accident_send SET status = $2, message = $3, sync_ok = $4, finished_at = now() WHERE id = $1";
 
 export const loadCases = (r: Range) => hisQuery<Case>(CASES_SQL, [r.start, r.end]);
+/** null = อ่านไม่ได้ */
+export const loadMissingV = (r: Range) =>
+  hisQuery<MissingV>(MISSING_V_SQL, [r.start, r.end]).catch((e) => {
+    console.error("opd/accident missing V", e);
+    return null;
+  });
+
+const RUNS_SQL = `SELECT s.id, s.auto, s.start_date, s.end_date, s.status, s.total_n, s.sync_ok, s.message, s.sent_by, s.started_at,
+  s.status = 'pending' AND s.started_at > now() - interval '11 minutes' AS running, n.sent_n, n.failed_n, n.skipped_n,
+  COALESCE((SELECT json_agg(p) FROM (
+    SELECT r.vn, r.visit_date, r.result, r.http_status, r.message FROM opd_accident_send_row r
+    WHERE r.send_id = s.id AND r.result <> 'sent' ORDER BY r.vn LIMIT 50) p), '[]') AS problems
+FROM (SELECT * FROM opd_accident_send ORDER BY id DESC LIMIT 24) s
+CROSS JOIN LATERAL (
+  SELECT (count(*) FILTER (WHERE r.result = 'sent'))::int AS sent_n, (count(*) FILTER (WHERE r.result = 'failed'))::int AS failed_n,
+    (count(*) FILTER (WHERE r.result = 'skipped'))::int AS skipped_n
+  FROM opd_accident_send_row r WHERE r.send_id = s.id
+) n
+ORDER BY s.id DESC`;
+
+/** การตั้งค่าและ 24 รอบล่าสุด (ใหม่สุดก่อน) ; s null = อ่านไม่ได้ */
+export async function loadSchedule(): Promise<{ s: Schedule | null; runs: RunLog[]; error: string | null }> {
+  try {
+    const [[s], runs] = await Promise.all([insightQuery<Schedule>(SCHEDULE_SQL), insightQuery<RunLog>(RUNS_SQL)]);
+    return { s: s ?? null, runs, error: s ? null : "ไม่พบแถวตั้งค่าใน opd_accident_schedule" };
+  } catch (e) {
+    if (isMissingTable(e)) return { s: null, runs: [], error: MIGRATION };
+    console.error("opd/accident schedule", e);
+    return { s: null, runs: [], error: "อ่านการตั้งส่งอัตโนมัติและประวัติไม่สำเร็จ" };
+  }
+}
 
 /** null = รอบอัตโนมัติ (อ่านช่วงและเวลาจากการตั้งค่าใหม่ใน lock) */
 export type SendInput = { range: Range; by: string; userId?: string } | null;

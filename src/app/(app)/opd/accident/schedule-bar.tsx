@@ -8,6 +8,7 @@ import { formatThaiDate } from "@/lib/thai-date";
 import { btn, focusRing } from "@/app/(app)/fund/_components/ui";
 import { AFTER_END, lastDay, MAX_DAYS, START_MIN, type ScheduleResponse } from "@/app/api/opd/accident/accident";
 import { primary, saveSettings, thaiTime, type Saved } from "../wait-board/shared";
+import { TelegramBar } from "./telegram-bar";
 
 // ส่งให้ สสจ. อัตโนมัติทุกชั่วโมง: แถบสถานะ (ทุกคนเห็น) กับ modal ตั้งค่า (admin)
 
@@ -109,6 +110,7 @@ export function ScheduleBar({ data, error, retry }: { data?: ScheduleResponse; e
       </div>
       {schedule?.off_reason && <p className="mt-1 text-danger">ระบบปิดเอง: {schedule.off_reason}</p>}
       {schedule?.enabled && data?.target_error && <p className="mt-1 text-warning">จะยังไม่ส่ง: {data.target_error}</p>}
+      <TelegramBar />
 
       <DetailModal open={open} onClose={() => setOpen(false)} title="ส่งให้ สสจ. อัตโนมัติ">
         <div className="space-y-4">
