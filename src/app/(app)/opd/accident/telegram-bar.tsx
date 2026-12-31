@@ -4,48 +4,15 @@ import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { AuthNotice } from "@/components/auth-card/auth-card";
 import { DetailModal } from "@/components/detail-modal/detail-modal";
+import { HOURS, TimeSelect, timeSelectCls } from "@/components/time-select/time-select";
 import { btn, focusRing, useJson } from "@/app/(app)/fund/_components/ui";
-import { dayTimes, EVERY, MAX_TIMES, timingError, type Settings, type TelegramLog, type TelegramReply, type TelegramResponse } from "@/app/api/opd/accident/telegram/message";
-import { primary, saveSettings, thaiTime, type Saved } from "../wait-board/shared";
+import { dayTimes, EVERY, MAX_TIMES, timingError, type Settings, type TelegramLog, type TelegramResponse } from "@/app/api/opd/accident/telegram/message";
+import { primary, saveSettings, sendNow, thaiTime, type Notice, type Saved } from "../wait-board/shared";
 
 // สรุปเข้ากลุ่ม Telegram ตามเวลาที่ตั้ง: บรรทัดสถานะ (ทุกคนเห็น) กับ modal ตั้งค่าและส่งเอง (admin)
 
 const API = "/api/opd/accident/telegram";
-const selectCls = `h-9 rounded-md border border-line bg-surface pl-2 text-sm font-medium tabular-nums disabled:cursor-not-allowed disabled:opacity-60 ${focusRing}`;
-const upTo = (n: number) => Array.from({ length: n }, (_, i) => String(i).padStart(2, "0"));
-const HOURS = upTo(24);
-const MINUTES = upTo(60);
 type Busy = "save" | "send" | null;
-type Notice = { tone: "success" | "warning" | "danger"; text: string };
-
-async function sendNow(): Promise<Notice> {
-  const lost: Notice = { tone: "warning", text: "ไม่ได้รับคำตอบจากระบบ ข้อความอาจส่งแล้ว ดูในกลุ่มก่อนส่งซ้ำ" };
-  try {
-    const res = await fetch(API, { method: "POST" });
-    const body = (await res.json().catch(() => null)) as (Partial<TelegramReply> & { error?: string }) | null;
-    if (body?.error) return { tone: "danger", text: body.error };
-    if (!body?.status) return lost;
-    return body.status === "sent" ? { tone: "success", text: "ส่งเข้ากลุ่มแล้ว" } : { tone: "danger", text: `ไม่สำเร็จ: ${body.message}` };
-  } catch {
-    return lost;
-  }
-}
-
-/** select สองช่องแทน <input type="time"> เพราะตัวนั้นแสดง AM/PM ตามภาษาของ browser */
-function TimeSelect({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  return (
-    <span className="flex items-center gap-1">
-      <select aria-label={`ชั่วโมงของ${label}`} className={selectCls} value={value.slice(0, 2)} onChange={(e) => onChange(e.target.value + value.slice(2))}>
-        {HOURS.map((h) => <option key={h}>{h}</option>)}
-      </select>
-      <span aria-hidden>:</span>
-      <select aria-label={`นาทีของ${label}`} className={selectCls} value={value.slice(3)} onChange={(e) => onChange(value.slice(0, 3) + e.target.value)}>
-        {MINUTES.map((m) => <option key={m}>{m}</option>)}
-      </select>
-      <span>น.</span>
-    </span>
-  );
-}
 
 function SettingsForm({ settings: s, blocked, busy, onSave }: { settings: Settings; blocked: boolean; busy: Busy; onSave: (body: Settings) => void }) {
   const [enabled, setEnabled] = useState(s.enabled);
@@ -83,7 +50,7 @@ function SettingsForm({ settings: s, blocked, busy, onSave }: { settings: Settin
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <label className="flex items-center gap-2">
               ทุก
-              <select className={selectCls} value={every} onChange={(e) => setEvery(Number(e.target.value))}>
+              <select className={timeSelectCls} value={every} onChange={(e) => setEvery(Number(e.target.value))}>
                 {EVERY.map((n) => <option key={n}>{n}</option>)}
               </select>
               ชั่วโมง
@@ -148,7 +115,7 @@ function Form({ data, settings, onSaved, onSent }: { data: TelegramResponse; set
   async function send() {
     setBusy("send");
     setNotice(null);
-    setNotice(await sendNow());
+    setNotice(await sendNow(API));
     setBusy(null);
     onSent();
   }
@@ -177,7 +144,7 @@ function Form({ data, settings, onSaved, onSent }: { data: TelegramResponse; set
   );
 }
 
-function Last({ log: l }: { log: TelegramLog }) {
+export function Last({ log: l }: { log: TelegramLog }) {
   return (
     <span className="wrap-anywhere text-muted tabular-nums">
       {` · ล่าสุด${l.alert ? " (แจ้งเตือน)" : ""} ${thaiTime(l.started_at)} `}
