@@ -2,39 +2,15 @@ import { auth } from "@/auth";
 import { insightQuery } from "@/lib/db";
 import { badRequest, unauthorized } from "@/app/api/fund/_lib/fund";
 import { isMissingTable } from "../../wait-board/job";
-import { nextRun, settingsError, type RunLog, type Schedule, type ScheduleResponse } from "../accident";
-import { MIGRATION, SCHEDULE_SQL } from "../job";
+import { nextRun, settingsError, type ScheduleResponse } from "../accident";
+import { loadSchedule, MIGRATION } from "../job";
 import { tokenConfig } from "../send";
-
-const RUNS_SQL = `SELECT s.id, s.auto, s.start_date, s.end_date, s.status, s.total_n, s.sync_ok, s.message, s.sent_by, s.started_at,
-  s.status = 'pending' AND s.started_at > now() - interval '11 minutes' AS running, n.sent_n, n.failed_n, n.skipped_n,
-  COALESCE((SELECT json_agg(p) FROM (
-    SELECT r.vn, r.visit_date, r.result, r.http_status, r.message FROM opd_accident_send_row r
-    WHERE r.send_id = s.id AND r.result <> 'sent' ORDER BY r.vn LIMIT 50) p), '[]') AS problems
-FROM (SELECT * FROM opd_accident_send ORDER BY id DESC LIMIT 24) s
-CROSS JOIN LATERAL (
-  SELECT (count(*) FILTER (WHERE r.result = 'sent'))::int AS sent_n, (count(*) FILTER (WHERE r.result = 'failed'))::int AS failed_n,
-    (count(*) FILTER (WHERE r.result = 'skipped'))::int AS skipped_n
-  FROM opd_accident_send_row r WHERE r.send_id = s.id
-) n
-ORDER BY s.id DESC`;
-
-async function load(): Promise<{ s: Schedule | null; runs: RunLog[]; error: string | null }> {
-  try {
-    const [[s], runs] = await Promise.all([insightQuery<Schedule>(SCHEDULE_SQL), insightQuery<RunLog>(RUNS_SQL)]);
-    return { s: s ?? null, runs, error: s ? null : "ไม่พบแถวตั้งค่าใน opd_accident_schedule" };
-  } catch (e) {
-    if (isMissingTable(e)) return { s: null, runs: [], error: MIGRATION };
-    console.error("opd/accident schedule", e);
-    return { s: null, runs: [], error: "อ่านการตั้งส่งอัตโนมัติและประวัติไม่สำเร็จ" };
-  }
-}
 
 /** การตั้งส่งอัตโนมัติและ 24 รอบล่าสุด (ทุกคนที่ login) */
 export async function GET() {
   const session = await auth();
   if (!session) return unauthorized();
-  const { s, runs, error } = await load();
+  const { s, runs, error } = await loadSchedule();
   return Response.json({
     schedule: s && { enabled: s.enabled, start_date: s.start_date, end_date: s.end_date, off_reason: s.off_reason, updated_by: s.updated_by, updated_at: s.updated_at, last_at: s.last_at },
     runs,
