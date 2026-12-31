@@ -5,9 +5,9 @@ import { isMissingTable } from "../wait-board/job";
 import { dueRun, type Schedule } from "./accident";
 import { runSend, SCHEDULE_SQL } from "./job";
 import { tokenConfig } from "./send";
-import { tickTelegram } from "./telegram/job";
+import { tickAlert, tickTelegram } from "./telegram/job";
 
-// ส่งให้ สสจ. ทุกชั่วโมง และสรุปเข้า Telegram วันละ 2 รอบ เริ่มจาก src/instrumentation.ts
+// ส่งให้ สสจ. ทุกชั่วโมง แจ้งเตือนและสรุปเข้า Telegram เริ่มจาก src/instrumentation.ts
 
 async function tickSend() {
   const { token } = tokenConfig();
@@ -24,7 +24,7 @@ async function tickSend() {
 /** สสจ. ก่อน เพราะข้อความ Telegram บอกผลของรอบที่เพิ่งจบ ; งานหนึ่งล้มอีกงานยังทำ */
 export async function tick() {
   const errors: unknown[] = [];
-  for (const job of [tickSend, tickTelegram]) await job().catch((e) => errors.push(e));
+  for (const job of [tickSend, tickAlert, tickTelegram]) await job().catch((e) => errors.push(e));
   if (errors.length) throw errors.length > 1 ? new AggregateError(errors, errors.join(" ; ")) : errors[0];
 }
 

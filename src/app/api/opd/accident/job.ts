@@ -10,6 +10,8 @@ const JOB_MS = 600_000; // RUNS_SQL ถือว่ารอบที่เก�
 export const MIGRATION = "ยังไม่ได้รัน migration 202612221900_opd_accident.sql";
 export const REFUSED = "สสจ. ไม่รับ token (HTTP 401) ตรวจ PLK_ACCIDENT_TOKEN กับ สสจ.พิษณุโลก แล้วเปิดใหม่";
 export const TOO_LONG = `ช่วงที่ส่งยาวเกิน ${MAX_DAYS} วันนับจากวันเริ่ม ตั้งวันเริ่มหรือวันสิ้นสุดใหม่แล้วเปิดอีกครั้ง`;
+/** รอบที่หยุดเพราะ admin ปิด ; telegram/job.ts ใช้แยกจากรอบที่ล้ม ห้ามเปลี่ยนข้อความ */
+export const ADMIN_OFF = "มีผู้ปิดการส่งอัตโนมัติระหว่างรอบ";
 const SENDER = "ระบบส่งอัตโนมัติ";
 export const HOSP_SQL = "SELECT hospitalcode AS hoscode, hospitalname AS hosname FROM opdconfig LIMIT 1";
 
@@ -101,7 +103,7 @@ async function work(query: InsightTx, token: string, input: SendInput): Promise<
   for (const c of cases) {
     // เหลือเวลาพอรอคำตอบของรายนี้และ sync-log
     if (Date.now() + 2 * TIMEOUT_MS + 5_000 > until) return finish("stopped", `หมดเวลาของรอบ (${JOB_MS / 60_000} นาที) ก่อนส่งครบ`);
-    if (!input && !(await schedule()).enabled) return finish("stopped", "มีผู้ปิดการส่งอัตโนมัติระหว่างรอบ");
+    if (!input && !(await schedule()).enabled) return finish("stopped", ADMIN_OFF);
     const missing = missingOf(c);
     if (missing.length) {
       await save(c, "skipped", null, `ไม่มี${missing.join(", ")}`);

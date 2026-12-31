@@ -76,7 +76,7 @@ const { tick } = await import("./runner.ts");
 const telegram = await import("./telegram/route.ts");
 const { telegramConfig } = await import("./telegram/job.ts");
 const tg = await import("./telegram/message.ts");
-const { REFUSED, TOO_LONG } = await import("./job.ts");
+const { ADMIN_OFF, REFUSED, TOO_LONG } = await import("./job.ts");
 const { safeMessage, tokenConfig } = await import("./send.ts");
 const { CASES_SQL, MISSING_V_SQL, dueRun, missingOf, nextRun, overwrites, payloadOf, settingsError, tooLong, windowOf } = await import("./accident.ts");
 
@@ -91,20 +91,29 @@ const at = (iso) => Date.parse(`${iso}:00+07:00`);
 const logged = [];
 console.error = (...a) => logged.push(a.map((x) => (x instanceof Error ? x.stack : String(x))).join(" "));
 
-/** ตาราง opd_accident_telegram จำลอง ; retry เป็น epoch ms */
+/** ตาราง opd_accident_telegram จำลอง ; retry เป็น epoch ms ; t.tg null = ก่อน 202612311000, t.tg.old = ก่อน 202612311030 */
 function telegramDb(sql, p) {
-  if (t.tg === null) throw Object.assign(new Error("no column"), { code: "42703" });
+  const key = sql.match(/^INSERT INTO opd_accident_telegram AS t \((\w+)/)?.[1];
+  if (t.tg === null || (t.tg.old && (key === "alert_key" || sql.startsWith("WITH saved")))) throw Object.assign(new Error("no column"), { code: "42703" });
   const { rows } = t.tg;
   const add = (r) => rows.push({ id: String(rows.length + 1), slot: null, status: "pending", tries: 1, retry: null, ...r });
-  if (sql.startsWith("SELECT telegram_enabled")) return [{ telegram_enabled: t.tg.enabled }];
-  if (sql.startsWith("SELECT id, slot")) return rows.map((r) => ({ ...r, retry_at: null, started_at: "2026-12-31 18:00:00+07" })).reverse();
-  if (sql.startsWith("UPDATE opd_accident_schedule SET telegram_enabled")) {
-    t.tg.enabled = p[0];
+  if (sql.startsWith("SELECT s.telegram_enabled")) {
+    const { enabled, times, every, updated_ms, old } = t.tg;
+    return [{ enabled, times: times.split(","), every, updated_ms, updated_at: old ? null : t.tg.updated_at }];
+  }
+  if (sql.startsWith("SELECT (EXTRACT")) {
+    const sent = rows.filter((r) => r.slot && r.status === "sent" && r.slot < p[0]).map((r) => Date.parse(r.slot));
+    return [{ ms: sent.length ? Math.max(...sent) : null }];
+  }
+  if (sql.startsWith("SELECT id, slot")) return rows.map((r) => ({ ...r, alert: !!r.alert_key, retry_at: null, started_at: "2026-12-31 18:00:00+07" })).reverse();
+  if (sql.startsWith("WITH saved")) {
+    if (p[3] !== t.tg.updated_at) return [];
+    Object.assign(t.tg, { enabled: p[0], times: p[1], every: p[2], updated_ms: Date.now(), updated_at: `2026-12-31 00:00:00.${String(Date.now()).slice(4, 10)}+07` });
     return [{ id: 1 }];
   }
-  if (sql.startsWith("INSERT INTO opd_accident_telegram AS t (slot")) {
-    const old = rows.find((r) => r.slot === p[0]);
-    if (!old) add({ slot: p[0] });
+  if (key) {
+    const old = rows.find((r) => r[key] === p[0]);
+    if (!old) add({ [key]: p[0] });
     else if (old.status === "failed" && old.retry !== null && old.retry <= Date.now() && old.tries < p[1]) Object.assign(old, { status: "pending", tries: old.tries + 1, retry: null });
     else return [];
     return [structuredClone(old ?? rows.at(-1))];
@@ -118,6 +127,14 @@ function telegramDb(sql, p) {
   return [];
 }
 
+/** รอบอัตโนมัติแบบเดียวกับ ROUNDS ใน telegram/job.ts ใหม่สุดก่อน (ตัว SQL ตรวจกับ PostgreSQL แยก) */
+const rounds = () =>
+  t.runs
+    .map((r, i) => ({ ...r, id: String(i + 1), failed_n: r.rows.filter((x) => x.result === "failed").length, started_at: new Date(r.started + 7 * 3_600_000).toISOString().replace("T", " ") }))
+    .filter((r) => r.auto && !(r.status === "pending" && r.started > Date.now() - 11 * 60_000))
+    .map((r) => ({ ...r, failed: r.status === "done" ? r.failed_n > 0 && !r.rows.some((x) => x.result === "sent") : r.status !== "stopped" || r.message !== ADMIN_OFF, fresh: r.started > Date.now() - 2 * 3_600_000, http_status: r.rows.find((x) => x.result === "failed")?.http ?? null }))
+    .reverse();
+
 let t;
 beforeEach(() => {
   process.env.PLK_ACCIDENT_TOKEN = TOKEN;
@@ -129,7 +146,7 @@ beforeEach(() => {
     session: { user: { name: "ผู้ดูแล", role: "admin" } }, // super user: ไม่มี userId
     rows: [row(0), row(1), row(2)], noV: () => [], noVReads: [], sent: [], sync: [], runs: [], db: [], locked: false, busy: false,
     onSend: created, onSync: created,
-    tg: { enabled: false, rows: [] }, tgSent: [], onTelegram: () => Response.json({ ok: true, result: {} }),
+    tg: { enabled: false, times: "06:00,18:00", every: null, updated_ms: 0, updated_at: "1970-01-01 07:00:00+07", rows: [] }, tgSent: [], onTelegram: () => Response.json({ ok: true, result: {} }),
     schedule: { enabled: true, start_date: "2026-12-22", end_date: null, off_reason: null, updated_by: null, updated_at: "2026-12-22 09:00:00.123456+07", last_at: null, last_ms: null },
     his(sql, params) {
       if (sql === MISSING_V_SQL) {
@@ -146,6 +163,11 @@ beforeEach(() => {
     query(sql, p) {
       if (t.schedule === null) throw Object.assign(new Error("no table"), { code: "42P01" });
       t.db.push([sql, p]);
+      if (sql.startsWith("SELECT q.*")) return rounds().slice(0, 2);
+      if (sql.startsWith("SELECT (SELECT max(id)")) {
+        const good = rounds().filter((r) => !r.failed);
+        return [{ last_id: String(t.runs.length), good_id: good[0]?.id ?? null, good_at: good.find((r) => r.status === "done")?.started_at ?? null }];
+      }
       if (sql.includes("telegram")) return telegramDb(sql, p);
       if (sql.startsWith("SELECT s.enabled")) return [structuredClone(t.schedule)];
       if (sql.startsWith("SELECT DISTINCT")) return t.last ?? [];
@@ -161,7 +183,7 @@ beforeEach(() => {
       }
       if (sql.startsWith("INSERT INTO opd_accident_send (")) {
         const [auto, start, end, by, user] = p;
-        t.runs.push({ auto, start, end, by, user, status: "pending", rows: [] });
+        t.runs.push({ auto, start, end, by, user, status: "pending", rows: [], started: Date.now() });
         if (auto) t.schedule.last_ms = Date.now();
         return [{ id: String(t.runs.length) }];
       }
@@ -286,7 +308,7 @@ test("ส่งเอง: ตามลำดับทีละราย แจ�
   assert.deepEqual(t.sent, t.rows.map(payloadOf));
   assert.deepEqual(t.range, ["2026-12-22", "2026-12-23"]);
   assert.deepEqual(t.sync, [{ hoscode: "11251", hosname: "รพ.ทดสอบ", num_pt_case: 3 }]);
-  assert.deepEqual(t.runs[0], { auto: false, start: "2026-12-22", end: "2026-12-23", by: "ผู้ดูแล", user: null, status: "done", message: null, sync: true, total: 3, rows: t.rows.map((r) => ({ vn: r.vn, day: r.visit_date, result: "sent", http: 201, message: null })) });
+  assert.deepEqual(t.runs[0], { auto: false, start: "2026-12-22", end: "2026-12-23", by: "ผู้ดูแล", user: null, started: Date.now(), status: "done", message: null, sync: true, total: 3, rows: t.rows.map((r) => ({ vn: r.vn, day: r.visit_date, result: "sent", http: 201, message: null })) });
 });
 
 test("400/500/timeout ทำรายถัดไป ; ขาดช่องบังคับ = ข้าม ; ไม่มีข้อมูลผู้ป่วยในฐานหรือ log", async () => {
@@ -452,10 +474,10 @@ const autoRun = (o = {}) => ({
   id: "9", auto: true, start_date: "2026-12-22", end_date: "2026-12-31", status: "done", total_n: 4, sync_ok: true, message: null, sent_by: "ระบบส่งอัตโนมัติ",
   started_at: "2026-12-31 18:00:03.12+07", running: false, sent_n: 4, failed_n: 0, skipped_n: 0, problems: [], ...o,
 });
-const build = (o = {}) => tg.buildMessage({ hosname: "รพ.ทดสอบ", range: { start: "2026-12-22", end: "2026-12-31" }, now: at("2026-12-31T18:00"), cases: [], missingV: 0, schedule: { ...t.schedule, last_ms: at("2026-12-31T18:00") }, runs: [autoRun()], ...o });
+const build = (o = {}) => tg.buildMessage({ hosname: "รพ.ทดสอบ", range: { start: "2026-12-22", end: "2026-12-31" }, now: at("2026-12-31T18:00"), since: { from: at("2026-12-31T06:00"), to: at("2026-12-31T18:00") }, cases: [], missingV: 0, schedule: { ...t.schedule, last_ms: at("2026-12-31T18:00") }, runs: [autoRun()], ...o });
 const has = (text, ...lines) => lines.forEach((l) => assert.ok(tg.plainText(text).split("\n").includes(l), `ไม่มีบรรทัด "${l}" ใน\n${text}`));
 const tgGet = (qs = "") => telegram.GET({ nextUrl: new URL(`http://x/${qs}`) });
-const tgPut = (body) => telegram.PUT(new Request("http://x/", { method: "PUT", body: JSON.stringify(body) }));
+const tgPut = (o) => telegram.PUT(new Request("http://x/", { method: "PUT", body: JSON.stringify({ times: ["06:00", "18:00"], every: null, updated_at: t.tg?.updated_at ?? null, ...o }) }));
 const tgAt = async (iso) => {
   mock.timers.setTime(at(iso));
   await tick();
@@ -467,21 +489,22 @@ const only = () => {
 };
 const reply = (status, o) => () => Response.json({ ok: false, error_code: status, ...o }, { status });
 
-test("Telegram ข้อความ: ยอดสะสม 12 ชั่วโมง รายวันรวมวันที่เป็น 0 สถานะ ยานพาหนะ แอลกอฮอล์", () => {
+test("Telegram ข้อความ: ยอดสะสม ตั้งแต่รอบก่อน รายวันรวมวันที่เป็น 0 สถานะ ยานพาหนะ แอลกอฮอล์", () => {
   const text = build({
     missingV: 3,
     cases: [
       row(0, { visit_date: "2026-12-22" }), // นอก 7 วันล่าสุด
-      row(1, { visit_date: "2026-12-31", visit_time: "06:00:00", status: "ส่งต่อ", dx_list: "S010 | V435 | V234" }), // ครบ 12 ชั่วโมงพอดี ไม่นับ
-      row(2, { visit_date: "2026-12-31", visit_time: "06:00:01", status: "เสียชีวิต", dx_list: "V499", alcohol: 1 }),
+      row(1, { visit_date: "2026-12-31", visit_time: "05:59:59", status: "ส่งต่อ", dx_list: "S010 | V435 | V234" }), // ของรอบก่อน
+      row(2, { visit_date: "2026-12-31", visit_time: "06:00:00", status: "เสียชีวิต", dx_list: "V499", alcohol: 1 }),
       row(3, { visit_date: "2026-12-30", visit_time: null, status: null, dx_list: "V8" }),
       row(4, { visit_date: "2026-12-31", visit_time: "17:59:00" }),
+      row(5, { visit_date: "2026-12-31", visit_time: "18:00:00" }), // ของรอบถัดไป
     ],
   });
   has(
-    text, "รพ.ทดสอบ", "ข้อมูล ณ 31 ธ.ค. 2569 18:00 น.", "วันรับบริการ 22 ธ.ค. 2569 ถึง 31 ธ.ค. 2569", "📊 สะสม 5 ราย", "บาดเจ็บ 4 · เสียชีวิต 1", "12 ชั่วโมงล่าสุด 2 ราย: บาดเจ็บ 1 · เสียชีวิต 1",
-    "25 ธ.ค. 2569: บาดเจ็บ 0 · เสียชีวิต 0", "30 ธ.ค. 2569: บาดเจ็บ 1 · เสียชีวิต 0", "31 ธ.ค. 2569: บาดเจ็บ 2 · เสียชีวิต 1",
-    "กลับบ้าน 2 (40.0%)", "รับไว้รักษา 0 (0.0%)", "ส่งต่อ 1 (20.0%)", "เสียชีวิต 1 (20.0%)", "ไม่ระบุ 1 (20.0%)", "จักรยานยนต์ 3", "รถยนต์นั่ง 1", "อื่นๆ 1",
+    text, "รพ.ทดสอบ", "ข้อมูล ณ 31 ธ.ค. 2569 18:00 น.", "วันรับบริการ 22 ธ.ค. 2569 ถึง 31 ธ.ค. 2569", "📊 สะสม 6 ราย", "บาดเจ็บ 5 · เสียชีวิต 1", "🕒 ตั้งแต่รอบก่อน 2 ราย", "31 ธ.ค. 2569 06:00 น. ถึง 31 ธ.ค. 2569 18:00 น.", "บาดเจ็บ 1 · เสียชีวิต 1",
+    "25 ธ.ค. 2569: บาดเจ็บ 0 · เสียชีวิต 0", "30 ธ.ค. 2569: บาดเจ็บ 1 · เสียชีวิต 0", "31 ธ.ค. 2569: บาดเจ็บ 3 · เสียชีวิต 1",
+    "กลับบ้าน 3 (50.0%)", "รับไว้รักษา 0 (0.0%)", "ส่งต่อ 1 (16.7%)", "เสียชีวิต 1 (16.7%)", "ไม่ระบุ 1 (16.7%)", "จักรยานยนต์ 4", "รถยนต์นั่ง 1", "อื่นๆ 1",
     "🍺 ดื่มแอลกอฮอล์ 1 ราย (ที่เหลือรวมไม่ทราบและไม่ได้บันทึก)", "📝 ยังไม่มีรหัส V: 3 ราย รอลงรหัส ไม่รวมในยอดข้างต้น",
   );
   assert.equal(text.match(/^\d+ \S+ 2569: /gm).length, 7);
@@ -525,10 +548,11 @@ test("Telegram สถานะส่ง สสจ.: ผลรอบ ปิดเ
 });
 
 test("Telegram เวลาของรอบ", () => {
-  const due = (hm) => tg.dueSlot(at(`2026-12-31T${hm}`));
+  const LIVE = { times: ["06:00", "18:00"], every: null };
+  const due = (hm) => tg.dueSlot(LIVE, at(`2026-12-31T${hm}`), 0)?.at ?? null;
   assert.deepEqual(["05:59", "06:00", "06:59", "07:00", "17:59", "18:00", "18:59", "19:00"].map(due), [null, at("2026-12-31T06:00"), at("2026-12-31T06:00"), null, null, at("2026-12-31T18:00"), at("2026-12-31T18:00"), null]);
   const s = { start_date: "2026-12-22", end_date: "2026-12-30" }; // ส่งถึง 6 ม.ค.
-  const next = (iso, o) => tg.nextSlot({ ...s, ...o }, at(iso));
+  const next = (iso, o) => tg.nextSlot({ ...s, ...o }, LIVE, at(iso));
   assert.equal(next("2026-12-31T05:59"), "2026-12-31 06:00");
   assert.equal(next("2026-12-31T06:00"), "2026-12-31 18:00");
   assert.equal(next("2026-12-31T18:00"), "2027-01-01 06:00");
@@ -688,7 +712,8 @@ test("Telegram: ก่อนรัน migration งานเดิมทำต�
   assert.deepEqual([t.runs[0].status, t.sync.length, t.tgSent.length], ["done", 1, 0]);
   assert.equal((await (await settings.GET()).json()).error, null);
   const body = await (await tgGet()).json();
-  assert.deepEqual([body.enabled, body.next, body.logs], [null, null, []]);
+  assert.deepEqual([body.settings, body.next, body.logs], [null, null, []]);
+  assert.match((await (await tgGet("?preview=1")).json()).preview.error, /migration/);
   assert.match(body.error, /202612311000/);
   assert.equal((await tgPut({ enabled: true })).status, 503);
   assert.equal((await telegram.POST()).status, 503);
@@ -723,10 +748,240 @@ test("Telegram API: 401/403, ตั้งค่า, ตัวอย่าง แ
   assert.equal((await tgPut({ enabled: "yes" })).status, 400);
   assert.equal((await tgPut({ enabled: true })).status, 200);
   const page = await (await tgGet("?preview=1")).json();
-  assert.deepEqual([page.enabled, page.next, page.target_error, page.can_edit], [true, "2026-12-23 18:00", null, true]);
+  assert.deepEqual([page.settings.enabled, page.next, page.target_error, page.can_edit], [true, "2026-12-23 18:00", null, true]);
   assert.match(page.preview.text, /^🚨 อุบัติเหตุทางถนน ช่วงปีใหม่\nรพ\.ทดสอบ\n/);
   assert.equal((await (await tgGet()).json()).preview, null);
   assert.deepEqual(await (await telegram.POST()).json(), { status: "sent", message: null });
   assert.deepEqual([t.tg.rows[0].slot, t.tg.rows[0].by, t.tg.rows[0].user], [null, "ผู้ดูแล", "1"]);
   assert.ok(!t.tgSent[0].text.includes("สมชาย"));
+});
+
+/* ---------- Telegram: ตั้งเวลา ---------- */
+
+const daily = (...times) => ({ times, every: null });
+const each = (every, first) => ({ times: [first], every });
+const setTimes = (o) => Object.assign(t.tg, { times: o.times.join(), every: o.every, enabled: true });
+
+test("Telegram ตั้งเวลา: รายการเวลาต่อวันของทั้งสองแบบ", () => {
+  assert.deepEqual(tg.dayTimes(daily("18:00", "06:00")), ["06:00", "18:00"]);
+  assert.deepEqual(tg.dayTimes(each(8, "06:30")), ["06:30", "14:30", "22:30"]);
+  assert.deepEqual(tg.dayTimes(each(12, "23:05")), ["11:05", "23:05"]);
+  assert.deepEqual(tg.dayTimes(each(6, "06:00")), ["00:00", "06:00", "12:00", "18:00"]);
+  for (const n of tg.EVERY) {
+    const all = tg.dayTimes(each(n, "05:07"));
+    assert.equal(new Set(all).size, 24 / n);
+    all.forEach((x, i) => assert.equal((Number(all[(i + 1) % all.length].slice(0, 2)) - Number(x.slice(0, 2)) + 24) % 24, n % 24)); // ห่างเท่ากันข้ามเที่ยงคืนด้วย
+  }
+  const twelve = Array.from({ length: 12 }, (_, i) => `${10 + i}:00`);
+  for (const ok of [daily("06:00"), daily(...twelve), each(1, "00:00")]) assert.equal(tg.timingError(ok), null);
+  for (const bad of [daily(), daily(...twelve, "23:00"), daily("06:00", "06:00"), daily("6:00"), daily("24:00"), daily("06:60"), daily(600), each(5, "06:00"), each("6", "06:00"), each(0, "06:00"), { times: ["06:00", "07:00"], every: 6 }, { times: "06:00", every: null }, {}]) {
+    assert.ok(tg.timingError(bad), JSON.stringify(bad));
+  }
+});
+
+test("Telegram ตั้งเวลา: ข้ามเที่ยงคืน รอบชิดกัน และรอบก่อนบันทึก", () => {
+  const late = daily("10:00", "10:20", "23:30");
+  const due = (iso, saved = 0, x = late) => {
+    const d = tg.dueSlot(x, at(iso), saved);
+    return d && [d.at, d.until].map((ms) => new Date(ms + 7 * 3_600_000).toISOString().slice(5, 16));
+  };
+  assert.deepEqual(due("2026-12-31T10:19"), ["12-31T10:00", "12-31T10:20"]);
+  assert.deepEqual(due("2026-12-31T10:20"), ["12-31T10:20", "12-31T11:20"]);
+  assert.equal(due("2026-12-31T11:20"), null);
+  assert.deepEqual(due("2027-01-01T00:29"), ["12-31T23:30", "01-01T00:30"]);
+  assert.equal(due("2027-01-01T00:30"), null);
+  assert.deepEqual(due("2027-01-01T00:05", 0, each(1, "00:10")), ["12-31T23:10", "01-01T00:10"]);
+  assert.equal(due("2026-12-31T10:05", at("2026-12-31T10:01")), null);
+  assert.deepEqual(due("2026-12-31T10:20", at("2026-12-31T10:01")), ["12-31T10:20", "12-31T11:20"]);
+  assert.equal(tg.prevSlot(late, at("2026-12-31T10:00")), at("2026-12-30T23:30"));
+  assert.equal(tg.nextSlot({ start_date: "2026-12-22", end_date: null }, late, at("2026-12-31T23:30")), "2027-01-01 10:00");
+});
+
+test("Telegram ตั้งเวลา: รอบ 23:30 ส่งหลังเที่ยงคืนของวันสุดท้ายได้ แต่ก่อนวันเริ่มไม่ส่ง", async () => {
+  only();
+  setTimes(daily("23:30"));
+  t.schedule.end_date = "2026-12-24"; // ส่งถึง 31 ธ.ค.
+  await tgAt("2027-01-01T00:10");
+  await tgAt("2027-01-01T00:20");
+  assert.equal(t.tgSent.length, 1);
+  assert.match(t.tgSent[0].text, /30 ธ.ค. 2569 23:30 น. ถึง 31 ธ.ค. 2569 23:30 น./);
+  await tgAt("2027-01-01T23:30");
+  t.schedule.start_date = "2027-01-05";
+  t.schedule.end_date = null;
+  await tgAt("2027-01-05T00:10");
+  assert.equal(t.tgSent.length, 1);
+});
+
+test("Telegram ตั้งแต่รอบก่อน: แต่ละรอบต่อกันพอดี รอบที่ล้มหรือเปลี่ยนเวลาไม่ทำให้ช่วงหาย", async () => {
+  only();
+  const span = () => tg.plainText(t.tgSent.at(-1).text).split("\n")[9].replaceAll(" 2569", "").replaceAll(" 2570", "").replaceAll(" น.", "");
+  await tgAt("2026-12-31T06:03"); // ส่งช้า ยังนับถึงเวลาของรอบ
+  assert.equal(span(), "30 ธ.ค. 18:00 ถึง 31 ธ.ค. 06:00");
+  mock.timers.setTime(at("2026-12-31T09:00"));
+  await telegram.POST();
+  assert.equal(span(), "31 ธ.ค. 06:00 ถึง 31 ธ.ค. 09:00"); // ส่งเองไม่เลื่อนจุดเริ่มของรอบถัดไป
+  t.onTelegram = reply(400, { description: "x" });
+  await tgAt("2026-12-31T18:00");
+  t.onTelegram = () => Response.json({ ok: true });
+  assert.equal((await tgPut(each(1, "00:00"))).status, 400); // ไม่มี enabled
+  assert.equal((await tgPut({ enabled: true, ...each(1, "00:00") })).status, 200);
+  await tgAt("2026-12-31T19:00");
+  assert.equal(span(), "31 ธ.ค. 06:00 ถึง 31 ธ.ค. 19:00");
+  await tgAt("2026-12-31T20:00");
+  assert.equal(span(), "31 ธ.ค. 19:00 ถึง 31 ธ.ค. 20:00");
+});
+
+test("Telegram บันทึกเวลา: รอบที่ผ่านไปแล้วไม่ส่ง รอบเดิมที่รอลองใหม่ไม่ส่งซ้ำ ; 409 และแท็บเก่า 400", async () => {
+  only();
+  t.onTelegram = reply(500, {});
+  await tgAt("2026-12-31T18:00");
+  assert.notEqual(t.tg.rows[0].retry, null);
+  t.onTelegram = () => Response.json({ ok: true });
+  mock.timers.setTime(at("2026-12-31T18:02"));
+  const stale = t.tg.updated_at;
+  assert.equal((await tgPut({ enabled: true, ...daily("18:20", "17:50") })).status, 200);
+  assert.equal(t.tg.times, "17:50,18:20");
+  for (const m of ["03", "05", "19"]) await tgAt(`2026-12-31T18:${m}`);
+  assert.equal(t.tgSent.length, 1);
+  await tgAt("2026-12-31T18:20");
+  await tgAt("2026-12-31T18:25");
+  assert.equal(t.tgSent.length, 2);
+  // ปิดแล้วเปิดหลังเวลาของรอบ = รอรอบถัดไป
+  mock.timers.setTime(at("2027-01-01T17:55"));
+  await tgPut({ enabled: false });
+  await tgPut({ enabled: true, ...daily("17:50") });
+  await tgAt("2027-01-01T17:56");
+  assert.equal(t.tgSent.length, 2);
+
+  const before = structuredClone(t.tg);
+  assert.equal((await tgPut({ enabled: true, updated_at: stale })).status, 409);
+  const old = await telegram.PUT(new Request("http://x/", { method: "PUT", body: JSON.stringify({ enabled: false }) }));
+  assert.equal(old.status, 400);
+  assert.match((await old.json()).error, /โหลดหน้าใหม่/);
+  for (const bad of [daily(), daily("06:00", "06:00"), daily("25:00"), each(7, "06:00")]) assert.equal((await tgPut({ enabled: true, ...bad })).status, 400);
+  assert.deepEqual(t.tg, before);
+});
+
+test("Telegram ก่อนรัน 202612311030: ส่ง 06:00 และ 18:00 ตามเดิม ส่งเองได้ บันทึกได้ 503 ไม่แจ้งเตือน", async () => {
+  t.tg.old = true;
+  t.tg.enabled = true;
+  t.onSend = () => new Response("", { status: 500 });
+  await tgAt("2026-12-31T16:00");
+  await tgAt("2026-12-31T17:00");
+  assert.equal(t.tgSent.length, 0);
+  await tgAt("2026-12-31T18:00");
+  assert.deepEqual([t.tgSent.length, t.runs.length], [1, 3]);
+  assert.equal((await (await telegram.POST()).json()).status, "sent");
+  const body = await (await tgGet()).json();
+  assert.deepEqual([body.settings.times, body.next, body.error], [["06:00", "18:00"], "2027-01-01 06:00", null]);
+  assert.equal((await tgPut({ enabled: false, updated_at: null })).status, 503);
+});
+
+/* ---------- Telegram: แจ้งเตือนส่ง สสจ. ไม่สำเร็จ ---------- */
+
+const fail = () => new Response("", { status: 500 });
+const alerts = () => t.tgSent.filter((m) => m.text.startsWith("⚠️"));
+/** รอบ สสจ. ทุกชั่วโมงของ 30 ธ.ค. ; ใช้ชั่วโมงที่ไม่ใช่เวลาสรุป */
+const hour = (h, onSend) => {
+  t.onSend = onSend;
+  return tgAt(`2026-12-30T${h}:00`);
+};
+
+test("แจ้งเตือน: ล้ม 2 รอบติดกันแจ้งครั้งเดียว รอบดีแล้วล้มใหม่แจ้งอีก", async () => {
+  t.tg.enabled = true;
+  await hour("07", created);
+  await hour("08", fail);
+  assert.equal(alerts().length, 0);
+  await hour("09", fail);
+  assert.equal(alerts().length, 1);
+  has(alerts()[0].text, "⚠️ ส่งข้อมูลให้ สสจ.พิษณุโลก ไม่สำเร็จ 2 รอบติดกัน", "รอบ 30 ธ.ค. 2569 08:00 น.: สำเร็จ 0 ไม่สำเร็จ 3 ราย (ส่วนใหญ่ HTTP 500)", "รอบ 30 ธ.ค. 2569 09:00 น.: สำเร็จ 0 ไม่สำเร็จ 3 ราย (ส่วนใหญ่ HTTP 500)", "รอบที่สำเร็จล่าสุด: 30 ธ.ค. 2569 07:00 น.", "รอบถัดไป: 30 ธ.ค. 2569 10:00 น.");
+  await tgAt("2026-12-30T09:01");
+  await hour("10", fail);
+  await hour("11", fail);
+  assert.equal(alerts().length, 1);
+  await hour("12", (b, n) => (n % 3 === 0 ? created() : fail())); // สำเร็จบางราย = ไม่ล้ม
+  await hour("13", fail);
+  assert.equal(alerts().length, 1);
+  await hour("14", fail);
+  assert.equal(alerts().length, 2);
+  assert.deepEqual(t.tg.rows.map((r) => r.alert_key), ["fail:1", "fail:6"]);
+  const { logs } = await (await tgGet()).json();
+  assert.deepEqual([logs[0].alert, logs[0].slot], [true, null]);
+  for (const x of [BOT, CHAT, "สมชาย", "ใจกล้า", "00012", "6912221", "16501"]) assert.ok(!alerts().some((m) => m.text.includes(x)), x);
+});
+
+test("แจ้งเตือน: HOSxP ล่มก็แจ้ง ; แจ้งเตือนกับสรุปใน tick เดียวกันแยกแถว", async () => {
+  t.tg.enabled = true;
+  const his = t.his;
+  t.his = () => { throw new Error("ECONNREFUSED"); };
+  await hour("17", created);
+  t.onTelegram = () => {
+    t.his = his; // สรุปที่ตามหลังอ่าน HOSxP ได้
+    return Response.json({ ok: true });
+  };
+  await hour("18", created);
+  assert.deepEqual([t.tgSent.length, alerts().length], [2, 1]);
+  assert.match(alerts()[0].text, /อ่านข้อมูลจาก HOSxP ไม่สำเร็จ/);
+  assert.deepEqual(t.tg.rows.map((r) => [!!r.slot, !!r.alert_key, r.status]), [[false, true, "sent"], [true, false, "sent"]]);
+});
+
+test("แจ้งเตือน: 401 และช่วงเกิน 31 วันแจ้งทันที ; admin ปิดเองไม่แจ้ง", async () => {
+  t.tg.enabled = true;
+  await hour("08", () => new Response("", { status: 401 }));
+  await tgAt("2026-12-30T08:01");
+  assert.equal(alerts().length, 1);
+  has(alerts()[0].text, "⚠️ ระบบปิดการส่งข้อมูลให้ สสจ.พิษณุโลก อัตโนมัติ", `เหตุ: ${REFUSED}`, "รอบที่สำเร็จล่าสุด: ไม่มี", "รอบถัดไป: ปิดอยู่");
+
+  Object.assign(t.schedule, { enabled: true, off_reason: null, last_ms: null });
+  t.runs = [];
+  t.tg.rows = [];
+  await tgAt("2027-01-22T08:00"); // ไม่มีรอบใหม่ใน opd_accident_send
+  assert.equal(t.runs.length, 0);
+  assert.equal(alerts().length, 2);
+  has(alerts()[1].text, `เหตุ: ${TOO_LONG}`);
+});
+
+test("แจ้งเตือน: รอบที่ admin ปิด กำลังส่ง ปิด Telegram หรือพ้นช่วงแล้ว ไม่แจ้ง ; ค้าง pending เกิน 11 นาทีนับว่าล้ม", async () => {
+  const run = (o) => ({ auto: true, status: "error", message: "x", rows: [], started: Date.now() - 20 * 60_000, ...o });
+  const check = async (runs, n, why) => {
+    t.runs = runs;
+    t.tg.rows = [];
+    t.tgSent = [];
+    await tick();
+    assert.equal(alerts().length, n, why);
+  };
+  t.tg.enabled = true;
+  mock.timers.setTime(at("2026-12-30T10:20"));
+  t.schedule.last_ms = Date.now(); // ไม่มีรอบใหม่แทรก
+  await check([run(), run({ status: "stopped", message: ADMIN_OFF })], 0, "admin ปิด");
+  await check([run(), run({ status: "pending", started: Date.now() - 60_000 })], 0, "กำลังส่ง");
+  await check([run(), run({ status: "pending" })], 1, "ค้าง");
+  await check([run(), run({ auto: false, status: "done" }), run({ status: "stopped" })], 1, "ส่งเองไม่คั่น");
+  await check([run(), run({ started: Date.now() - 3 * 3_600_000 })], 0, "เก่าเกิน 2 ชั่วโมง");
+  t.schedule.enabled = false;
+  await check([run(), run()], 0, "admin ปิดแล้ว");
+  t.schedule.off_reason = REFUSED;
+  t.schedule.end_date = "2026-12-22";
+  await check([run()], 0, "พ้นช่วงแล้ว");
+  t.schedule.end_date = null;
+  t.tg.enabled = false;
+  await check([run()], 0, "ปิด Telegram");
+});
+
+test("แจ้งเตือน: ลองใหม่ไม่เกิน 3 ครั้ง อาจส่งถึงแล้วไม่ลอง สองโปรเซสส่งครั้งเดียว", async () => {
+  t.tg.enabled = true;
+  t.schedule.enabled = false;
+  t.schedule.off_reason = REFUSED;
+  t.onTelegram = reply(502, {});
+  for (const m of ["20", "24", "25", "30", "35", "50"]) await tgAt(`2026-12-30T10:${m}`);
+  assert.deepEqual([t.tgSent.length, t.tg.rows.length, t.tg.rows[0].retry], [3, 1, null]);
+  t.tg.rows = [];
+  t.onTelegram = () => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); };
+  await tgAt("2026-12-30T11:20");
+  await tgAt("2026-12-30T11:30");
+  assert.equal(t.tgSent.length, 4);
+  t.tg.rows = [];
+  t.onTelegram = () => Response.json({ ok: true });
+  await Promise.all([tick(), tick()]);
+  assert.equal(t.tgSent.length, 5);
 });
